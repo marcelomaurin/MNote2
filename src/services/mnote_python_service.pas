@@ -5,7 +5,7 @@ unit mnote_python_service;
 interface
 
 uses
-  Classes, SysUtils, pythonconnector, aipythonruntime, setmain;
+  Classes, SysUtils, Process, pythonconnector, aipythonruntime, setmain;
 
 type
   TMNotePythonExecutionMode = (
@@ -46,6 +46,9 @@ type
     property Python: TPythonConnector read FPython;
     property Runtime: TAIPythonRuntime read FRuntime;
   end;
+
+function DetectSystemPythons(AExecutionMode: Integer; AResults: TStrings): Boolean;
+function ResolvePythonExecutable(const AConfiguredPath: string): string;
 
 implementation
 
@@ -242,6 +245,218 @@ begin
     FPython.GetDiagnosticReport(AReport)
   else
     AReport.Add('TPythonConnector não criado.');
+end;
+
+function RunCommandCapture(const AExe: string; const AArgs: array of string;
+  out AOutput: string): Boolean;
+var
+  P: TProcess;
+  I: Integer;
+  SL: TStringList;
+begin
+  Result := False;
+  AOutput := '';
+  P := TProcess.Create(nil);
+  SL := TStringList.Create;
+  try
+    P.Executable := AExe;
+    for I := Low(AArgs) to High(AArgs) do
+      P.Parameters.Add(AArgs[I]);
+    P.Options := [poWaitOnExit, poUsePipes, poNoConsole, poStderrToOutPut];
+    try
+      P.Execute;
+      SL.LoadFromStream(P.Output);
+      AOutput := SL.Text;
+      Result := (P.ExitStatus = 0);
+    except
+      Result := False;
+    end;
+  finally
+    SL.Free;
+    P.Free;
+  end;
+end;
+
+function QueryPythonVersionLabel(const APythonExe: string): string;
+var
+  OutStr: string;
+begin
+  Result := '';
+  if not FileExists(APythonExe) then
+    Exit;
+  if RunCommandCapture(APythonExe, ['--version'], OutStr) then
+    Result := Trim(OutStr);
+  if Result = '' then
+    Result := ExtractFileName(APythonExe);
+end;
+
+function DetectSystemPythons(AExecutionMode: Integer; AResults: TStrings): Boolean;
+var
+  Seen: TStringList;
+
+  procedure AddCandidatePath(const ACandidatePath, ALabelHint: string);
+  var
+    TargetPath, ExePath, DirPath, LabelStr, Key: string;
+  begin
+    TargetPath := Trim(ACandidatePath);
+    if TargetPath = '' then
+      Exit;
+
+    if DirectoryExists(TargetPath) then
+      DirPath := IncludeTrailingPathDelimiter(TargetPath)
+    else if FileExists(TargetPath) then
+      DirPath := IncludeTrailingPathDelimiter(ExtractFileDir(TargetPath))
+    else
+      Exit;
+
+    ExePath := ResolvePythonFileInDir(DirPath, 1);
+    if AExecutionMode = 0 then
+    begin
+      TargetPath := ResolvePythonFileInDir(DirPath, 0);
+      if TargetPath = '' then
+        TargetPath := ExePath;
+    end
+    else
+      TargetPath := ExePath;
+
+    if (TargetPath = '') or (not FileExists(TargetPath)) then
+      Exit;
+
+    Key := LowerCase(TargetPath);
+    if Seen.IndexOf(Key) >= 0 then
+      Exit;
+    Seen.Add(Key);
+
+    if ALabelHint <> '' then
+      LabelStr := ALabelHint
+    else if (ExePath <> '') and FileExists(ExePath) then
+      LabelStr := QueryPythonVersionLabel(ExePath)
+    else
+      LabelStr := ExtractFileName(TargetPath);
+
+    AResults.Add(LabelStr + ' - ' + TargetPath + '=' + TargetPath);
+  end;
+
+  procedure ScanWildcardDirs(const ABasedir, APattern: string);
+  var
+    SR: TSearchRec;
+  begin
+    if not DirectoryExists(ABasedir) then
+      Exit;
+    if FindFirst(IncludeTrailingPathDelimiter(ABasedir) + APattern, faDirectory, SR) = 0 then
+    begin
+      try
+        repeat
+          if ((SR.Attr and faDirectory) <> 0) and (SR.Name <> '.') and (SR.Name <> '..') then
+            AddCandidatePath(IncludeTrailingPathDelimiter(ABasedir) + SR.Name, '');
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+    end;
+  end;
+
+var
+  Bundled, OutStr, LineStr, ExePart: string;
+  Lines: TStringList;
+  I, DashPos: Integer;
+begin
+  Result := False;
+  if AResults = nil then
+    Exit;
+  AResults.Clear;
+  Seen := TStringList.Create;
+  Lines := TStringList.Create;
+  try
+    Bundled := ResolveBundledPythonPath(AExecutionMode);
+    if Bundled <> '' then
+      AddCandidatePath(Bundled, 'Runtime Embutido (CHATGPT-AI)');
+
+    {$IFDEF WINDOWS}
+    if RunCommandCapture('py', ['-0p'], OutStr) then
+    begin
+      Lines.Text := OutStr;
+      for I := 0 to Lines.Count - 1 do
+      begin
+        LineStr := Trim(Lines[I]);
+        if LineStr = '' then
+          Continue;
+        DashPos := Pos(':', LineStr);
+        if DashPos > 1 then
+        begin
+          ExePart := Trim(Copy(LineStr, DashPos - 1, Length(LineStr)));
+          if FileExists(ExePart) then
+            AddCandidatePath(ExePart, '');
+        end;
+      end;
+    end;
+
+    if RunCommandCapture('where', ['python'], OutStr) then
+    begin
+      Lines.Text := OutStr;
+      for I := 0 to Lines.Count - 1 do
+        if FileExists(Trim(Lines[I])) then
+          AddCandidatePath(Trim(Lines[I]), '');
+    end;
+
+    ScanWildcardDirs(SysUtils.GetEnvironmentVariable('LocalAppData') + '\Programs\Python', 'Python*');
+    ScanWildcardDirs('C:\', 'Python*');
+    ScanWildcardDirs(SysUtils.GetEnvironmentVariable('ProgramFiles'), 'Python*');
+    {$ELSE}
+    if RunCommandCapture('which', ['-a', 'python3'], OutStr) then
+    begin
+      Lines.Text := OutStr;
+      for I := 0 to Lines.Count - 1 do
+        if FileExists(Trim(Lines[I])) then
+          AddCandidatePath(Trim(Lines[I]), '');
+    end;
+    AddCandidatePath('/usr/bin/python3', '');
+    AddCandidatePath('/usr/local/bin/python3', '');
+    {$ENDIF}
+
+    Result := AResults.Count > 0;
+  finally
+    Lines.Free;
+    Seen.Free;
+  end;
+end;
+
+function ResolvePythonExecutable(const AConfiguredPath: string): string;
+var
+  DirPath, Candidate: string;
+  Detected: TStringList;
+begin
+  Result := '';
+  Candidate := Trim(AConfiguredPath);
+  if Candidate <> '' then
+  begin
+    if FileExists(Candidate) then
+    begin
+      if Pos('python', LowerCase(ExtractFileName(Candidate))) > 0 then
+      begin
+        if (ExtractFileExt(Candidate) = '.exe') or (ExtractFileExt(Candidate) = '') then
+          Exit(Candidate);
+      end;
+      DirPath := ExtractFileDir(Candidate);
+      Candidate := ResolvePythonFileInDir(DirPath, 1);
+      if (Candidate <> '') and FileExists(Candidate) then
+        Exit(Candidate);
+    end
+    else if DirectoryExists(Candidate) then
+    begin
+      Candidate := ResolvePythonFileInDir(Candidate, 1);
+      if (Candidate <> '') and FileExists(Candidate) then
+        Exit(Candidate);
+    end;
+  end;
+
+  Detected := TStringList.Create;
+  try
+    if DetectSystemPythons(1, Detected) and (Detected.Count > 0) then
+      Result := Detected.ValueFromIndex[0];
+  finally
+    Detected.Free;
+  end;
 end;
 
 end.

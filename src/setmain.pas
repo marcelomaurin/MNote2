@@ -109,6 +109,7 @@ type
     FWhisperCliPath: string;
     FWhisperModelPath: string;
     FWhisperLanguage: string;
+    FUILanguage: string;
     FWhisperThreads: Integer;
     FWhisperGPU: Boolean;
 
@@ -254,6 +255,7 @@ type
     property WhisperCliPath: string read FWhisperCliPath write FWhisperCliPath;
     property WhisperModelPath: string read FWhisperModelPath write FWhisperModelPath;
     property WhisperLanguage: string read FWhisperLanguage write FWhisperLanguage;
+    property UILanguage: string read FUILanguage write FUILanguage;
     property WhisperThreads: Integer read FWhisperThreads write FWhisperThreads;
     property WhisperGPU: Boolean read FWhisperGPU write FWhisperGPU;
 
@@ -520,6 +522,7 @@ begin
   FWhisperCliPath := '';
   FWhisperModelPath := '';
   FWhisperLanguage := 'pt';
+  FUILanguage := 'pt';
   FWhisperThreads := 0;
   FWhisperGPU := False;
 
@@ -868,6 +871,9 @@ begin
   if BuscaChave(arquivo,'WHISPERLANGUAGE:',posicao) then
     FWhisperLanguage := RetiraInfo(arquivo.Strings[posicao]);
   if Trim(FWhisperLanguage) = '' then FWhisperLanguage := 'pt';
+  if BuscaChave(arquivo,'UILANGUAGE:',posicao) then
+    FUILanguage := RetiraInfo(arquivo.Strings[posicao]);
+  if Trim(FUILanguage) = '' then FUILanguage := 'pt';
   if BuscaChave(arquivo,'WHISPERTHREADS:',posicao) then
     FWhisperThreads := StrToIntDef(RetiraInfo(arquivo.Strings[posicao]), 0);
   if BuscaChave(arquivo,'WHISPERGPU:',posicao) then
@@ -1078,6 +1084,7 @@ begin
   arquivo.Append('WHISPERCLIPATH:'+FWhisperCliPath);
   arquivo.Append('WHISPERMODELPATH:'+FWhisperModelPath);
   arquivo.Append('WHISPERLANGUAGE:'+FWhisperLanguage);
+  arquivo.Append('UILANGUAGE:'+FUILanguage);
   arquivo.Append('WHISPERTHREADS:'+IntToStr(FWhisperThreads));
   arquivo.Append('WHISPERGPU:'+iif(FWhisperGPU,'1','0'));
 

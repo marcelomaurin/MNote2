@@ -44,7 +44,6 @@ type
     procedure LanguageSQLClick(Sender: TObject);
     procedure LanguagePHPClick(Sender: TObject);
     procedure LanguageJavaClick(Sender: TObject);
-    procedure LogViewClick(Sender: TObject);
     procedure DeveloperAgentClick(Sender: TObject);
     procedure CreateDeveloperMenu;
   public
@@ -127,7 +126,7 @@ procedure TMNoteLegacyUIBridge.Bind;
 begin
   BindClick('miSelectAll', @SelectAllClick); BindClick('miSelectCmd', @SelectCommandClick); BindClick('miSelectBlock', @SelectBlockClick);
   BindClick('mnNone', @LanguageNoneClick); BindClick('mnLazarus', @LanguagePascalClick); BindClick('mnPython', @LanguagePythonClick); BindClick('mnC', @LanguageCppClick); BindClick('mnSQL', @LanguageSQLClick); BindClick('mnPHP', @LanguagePHPClick); BindClick('mnJava', @LanguageJavaClick);
-  BindClick('MenuItem16', @LogViewClick); CreateDeveloperMenu;
+  CreateDeveloperMenu;
 end;
 
 procedure TMNoteLegacyUIBridge.DeveloperAgentClick(Sender: TObject);
@@ -243,18 +242,6 @@ procedure TMNoteLegacyUIBridge.LanguageCppClick(Sender: TObject); begin ApplyLan
 procedure TMNoteLegacyUIBridge.LanguageSQLClick(Sender: TObject); begin ApplyLanguage('sql'); end;
 procedure TMNoteLegacyUIBridge.LanguagePHPClick(Sender: TObject); begin ApplyLanguage('php'); end;
 procedure TMNoteLegacyUIBridge.LanguageJavaClick(Sender: TObject); begin ApplyLanguage('java'); end;
-
-procedure TMNoteLegacyUIBridge.LogViewClick(Sender: TObject);
-var LogForm: TForm; LogMemo, SourceMemo: TMemo; C: TComponent;
-begin
-  LogForm := TForm.Create(FMainForm);
-  try
-    LogForm.Caption := 'Log / Output do MNote2'; LogForm.Position := poMainFormCenter; LogForm.Width := 820; LogForm.Height := 520;
-    LogMemo := TMemo.Create(LogForm); LogMemo.Parent := LogForm; LogMemo.Align := alClient; LogMemo.ReadOnly := True; LogMemo.ScrollBars := ssAutoBoth; LogMemo.WordWrap := False;
-    C := FMainForm.FindComponent('meResult'); if C is TMemo then begin SourceMemo := TMemo(C); LogMemo.Lines.Assign(SourceMemo.Lines); end;
-    if LogMemo.Lines.Count = 0 then LogMemo.Lines.Add('Nenhuma saída registrada nesta sessão.'); LogForm.ShowModal;
-  finally LogForm.Free; end;
-end;
 
 procedure InitializeMNoteLegacyUIBridge(AMainForm: TForm);
 begin FinalizeMNoteLegacyUIBridge; if AMainForm = nil then Exit; GBridge := TMNoteLegacyUIBridge.CreateFor(AMainForm); GBridge.Bind; end;

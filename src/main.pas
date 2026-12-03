@@ -28,7 +28,7 @@ uses
   mnote_git_read_service, mnote_files_panel, mnote_components_lab_panel,
   mnote_project_context, mnote_solution_explorer_panel,
   mnote_neural_api_bootstrap, mnote_memory_map_panel,
-  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity;
+  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_cmd_window, mnote_hash_tools, mnote_i18n, Clipbrd;
 
 type
 
@@ -47,7 +47,6 @@ type
     meDialog: TMemo;
     MenuItem19: TMenuItem;
     MenuItem20: TMenuItem;
-    MenuItem21: TMenuItem;
     MenuItem22: TMenuItem;
     MenuItem23: TMenuItem;
     MenuItem24: TMenuItem;
@@ -57,7 +56,6 @@ type
     mequestion: TMemo;
     miIAThisSource: TMenuItem;
     mnCompile: TMenuItem;
-    miToolsFalar: TMenuItem;
     miIMGJSON: TMenuItem;
     MenuItem14: TMenuItem;
     MenuItem17: TMenuItem;
@@ -138,6 +136,23 @@ type
     mnfont: TMenuItem;
     mnSetup: TMenuItem;
     mnScript: TMenuItem;
+    mnSepW: TMenuItem;
+    mnWindowManagerW: TMenuItem;
+    miPromptCMD: TMenuItem;
+    miHashToolsSep: TMenuItem;
+    miMD5Tool: TMenuItem;
+    miMD5FromEditor: TMenuItem;
+    miMD5FromFile: TMenuItem;
+    miSHA1Tool: TMenuItem;
+    miSHA1FromEditor: TMenuItem;
+    miSHA1FromFile: TMenuItem;
+    miSHA256Tool: TMenuItem;
+    miSHA256FromEditor: TMenuItem;
+    miSHA256FromFile: TMenuItem;
+    miSHA512Tool: TMenuItem;
+    miSHA512FromEditor: TMenuItem;
+    miSHA512FromFile: TMenuItem;
+    miHashGenerator: TMenuItem;
     mnFechar: TMenuItem;
     mnCarregar: TMenuItem;
     MenuItem3: TMenuItem;
@@ -191,7 +206,6 @@ type
     procedure MenuItem18Click(Sender: TObject);
     procedure MenuItem19Click(Sender: TObject);
     procedure MenuItem20Click(Sender: TObject);
-    procedure MenuItem21Click(Sender: TObject);
     procedure MenuItem23Click(Sender: TObject);
     procedure MenuItem24Click(Sender: TObject);
     procedure MenuItem25Click(Sender: TObject);
@@ -209,7 +223,6 @@ type
     procedure miSelectAllClick(Sender: TObject);
     procedure miSelectBlockClick(Sender: TObject);
     procedure miSelectCmdClick(Sender: TObject);
-    procedure miToolsFalarClick(Sender: TObject);
     procedure mncleanClick(Sender: TObject);
     procedure mnCompileClick(Sender: TObject);
     procedure mndebugClick(Sender: TObject);
@@ -277,6 +290,11 @@ type
       var Handled: Boolean);
 
     procedure MudaTodasaFontes();
+    procedure mnWindowManagerWClick(Sender: TObject);
+    procedure miPromptCMDClick(Sender: TObject);
+    procedure miHashFromEditorClick(Sender: TObject);
+    procedure miHashFromFileClick(Sender: TObject);
+    procedure miHashGeneratorClick(Sender: TObject);
   private
     { private declarations }
     FIDEShell: TMNoteIDEShell;
@@ -285,6 +303,8 @@ type
     FSearchPanel: TMNoteSearchPanel;
     FThemeService: TMNoteEditorThemeService;
     FThemeMenu: TMenuItem;
+    FTopBarPopup: TPopupMenu;
+    FTopBarMenuItem: TMenuItem;
     FThemeItems: array[0..2] of TMenuItem;
     FLanguageToolbar: TMNoteLanguageToolbar;
     FPythonService: TMNotePythonService;
@@ -378,6 +398,7 @@ type
     procedure OpenTaskCommit(Sender: TObject; const ACommit: string);
     procedure ChangesApplied(Sender: TObject);
     procedure CommandShowOutput(Sender: TObject);
+    procedure RefreshLogOutput;
     procedure CommandShowProperties(Sender: TObject);
     procedure CommandShowOutline(Sender: TObject);
     procedure CommandWebPreview(Sender: TObject);
@@ -429,6 +450,15 @@ type
     function SubmeteChatGPT( info : string) : string;
 
     function FindFilePage(const Arquivo: string): Integer;  // helper
+    procedure ModelessFormClose(Sender: TObject; var CloseAction: TCloseAction);
+    function ShowOrFocusModelessForm(AFormClass: TFormClass): TForm;
+    procedure OnPythonDebugLocation(Sender: TObject; const AFileName: string; ALine: Integer);
+    procedure AttachTopBarHideMenu;
+    procedure BuildLanguageMenu;
+    procedure RefreshPropertiesInspector;
+    procedure UILanguageMenuClick(Sender: TObject);
+    procedure TopBarHideClick(Sender: TObject);
+    procedure TopBarViewToggleClick(Sender: TObject);
   public
     { public declarations }
     function NovoItem():TTabSheet;
@@ -939,6 +969,7 @@ begin
   PageItem := TItem(pgMain.ActivePage.Tag);
   Profile := MNoteLanguages.FindByExtension(PageItem.FileExt);
   FLanguageToolbar.SetProfile(Profile);
+  RefreshPropertiesInspector;
 end;
 
 procedure TfrmMNote.SynEditkey(Sender: TObject; var Key: char);
@@ -1742,6 +1773,11 @@ procedure TfrmMNote.CommandPythonEnvironment(Sender: TObject);
 begin
   if FPythonService = nil then Exit;
   FPythonService.GetDiagnosticReport(meResult.Lines);
+  if FOutputPanel <> nil then
+  begin
+    FOutputPanel.SetText(mocPython, meResult.Text);
+    FOutputPanel.Select(mocPython);
+  end;
   CommandShowOutput(Sender);
 end;
 
@@ -2068,6 +2104,39 @@ begin
     FIDEShell.ShowToolWindow(twkOutput);
 end;
 
+procedure TfrmMNote.RefreshLogOutput;
+var
+  LogPath: string;
+  AllLines, TailLines: TStringList;
+  StartIdx, I: Integer;
+begin
+  if FOutputPanel = nil then Exit;
+  LogPath := ExtractFilePath(Application.ExeName) + 'EVENTOS.LOG';
+  if not FileExists(LogPath) then
+    LogPath := GetCurrentDir + PathDelim + 'EVENTOS.LOG';
+  if FileExists(LogPath) then
+  begin
+    AllLines := TStringList.Create;
+    TailLines := TStringList.Create;
+    try
+      AllLines.LoadFromFile(LogPath);
+      StartIdx := AllLines.Count - 500;
+      if StartIdx < 0 then StartIdx := 0;
+      for I := StartIdx to AllLines.Count - 1 do
+        TailLines.Add(AllLines[I]);
+      if TailLines.Count = 0 then
+        FOutputPanel.SetText(mocLog, 'Nenhuma saída registrada nesta sessão.')
+      else
+        FOutputPanel.SetText(mocLog, TailLines.Text);
+    finally
+      TailLines.Free;
+      AllLines.Free;
+    end;
+  end
+  else
+    FOutputPanel.SetText(mocLog, 'Nenhuma saída registrada nesta sessão.');
+end;
+
 procedure TfrmMNote.CommandShowProperties(Sender: TObject);
 begin
   if FIDEShell <> nil then
@@ -2318,12 +2387,7 @@ end;
 
 procedure TfrmMNote.CommandAIProfiles(Sender: TObject);
 begin
-  with TfrmIAConfig.Create(Self) do
-  try
-    ShowModal;
-  finally
-    Free;
-  end;
+  ShowOrFocusModelessForm(TfrmIAConfig);
 end;
 
 procedure TfrmMNote.CommandAIComponentsLab(Sender: TObject);
@@ -2759,6 +2823,8 @@ end;
 procedure TfrmMNote.CommandProjectNew(Sender: TObject);
 var
   Location, ProjectName, Description: string;
+  I: Integer;
+  WTask: TWizardTaskItem;
 begin
   if frmNewProject = nil then
     Application.CreateForm(TfrmNewProject, frmNewProject);
@@ -2784,9 +2850,20 @@ begin
     begin
       FTasksPanel.Service.Project.Goal := Description;
       FTasksPanel.Service.Project.Scope := frmNewProject.mespec.Text;
+      for I := 0 to frmNewProject.WizardTaskCount - 1 do
+      begin
+        WTask := frmNewProject.WizardTaskAt(I);
+        FTasksPanel.Service.Tasks.AddTask(WTask.Title, WTask.Description,
+          WTask.Priority, WTask.OwnerRole, '', I + 1);
+      end;
       FTasksPanel.Service.Save;
       FTasksPanel.Refresh;
-      FTasksPanel.ShowObjectivesTab;
+      if frmNewProject.WizardTaskCount > 0 then
+        FTasksPanel.ShowTasksTab
+      else
+        FTasksPanel.ShowObjectivesTab;
+      if FIDEShell <> nil then
+        FIDEShell.ShowToolWindow(twkTaskList);
     end;
   end;
 end;
@@ -3080,6 +3157,7 @@ begin
   FSolutionExplorer.Initialize(FIDEShell.SolutionPage);
   FOutputPanel := TMNoteOutputPanel.Create(Self);
   FOutputPanel.Initialize(FIDEShell.OutputPage, meResult);
+  RefreshLogOutput;
   FProblemsPanel := TMNoteProblemsPanel.Create(Self);
   FProblemsPanel.OnNavigate := @NavigateSearchResult;
   FProblemsPanel.Initialize(FIDEShell.ProblemsPage, FIDEShell.ProblemsList);
@@ -3112,6 +3190,9 @@ begin
   FCommandPalette.Initialize(Panel1, MainMenu1, FCommandRegistry);
   FLanguageToolbar := TMNoteLanguageToolbar.Create(Self);
   FLanguageToolbar.Initialize(Panel1, FCommandRegistry);
+  AttachTopBarHideMenu;
+  BuildLanguageMenu;
+  RefreshPropertiesInspector;
   FSearchPanel := TMNoteSearchPanel.Create(Self);
   FSearchPanel.OnCollectDocuments := @CollectSearchDocuments;
   FSearchPanel.OnNavigate := @NavigateSearchResult;
@@ -3685,11 +3766,8 @@ begin
   {$ELSE}
     plataforma := plataforma + '32 bits';
   {$ENDIF}
-  frmSobre := TfrmSobre.Create(self);
+  frmSobre := TfrmSobre(ShowOrFocusModelessForm(TfrmSobre));
   frmSobre.lbversao.Caption := MNOTE_APP_VERSION + ' - ' + plataforma;
-  frmSobre.showmodal();
-  frmSobre.destroy();
-  frmSobre := nil;
 end;
 
 procedure TfrmMNote.MenuItem12Click(Sender: TObject);
@@ -3723,13 +3801,6 @@ end;
 procedure TfrmMNote.MenuItem20Click(Sender: TObject);
 begin
   NewContext();
-end;
-
-procedure TfrmMNote.MenuItem21Click(Sender: TObject);
-begin
-  if (frmToolsOuvir= nil) then
-    frmToolsOuvir := TfrmToolsOuvir.create(self);
-  frmToolsOuvir.show();
 end;
 
 procedure TfrmMNote.MenuItem23Click(Sender: TObject);
@@ -3795,10 +3866,7 @@ end;
 
 procedure TfrmMNote.miporradaClick(Sender: TObject);
 begin
-  frmporradawebapi := Tfrmporradawebapi.Create(self);
-  frmporradawebapi.ShowModal;
-  frmporradawebapi.free;
-  frmporradawebapi:= nil;
+  ShowOrFocusModelessForm(Tfrmporradawebapi);
 end;
 
 procedure TfrmMNote.miRedoClick(Sender: TObject);
@@ -3821,13 +3889,6 @@ end;
 
 procedure TfrmMNote.miSelectCmdClick(Sender: TObject);
 begin
-end;
-
-procedure TfrmMNote.miToolsFalarClick(Sender: TObject);
-begin
-  if (frmToolsFalar= nil) then
-    frmToolsFalar := TfrmToolsFalar.create(self);
-  frmToolsFalar.show();
 end;
 
 procedure TfrmMNote.mncleanClick(Sender: TObject);
@@ -3865,34 +3926,94 @@ begin
   CommandProjectBuild(Sender);
 end;
 
+procedure TfrmMNote.OnPythonDebugLocation(Sender: TObject;
+  const AFileName: string; ALine: Integer);
+var
+  tb: TTabSheet;
+  item: TItem;
+begin
+  if (pgMain = nil) or (pgMain.ActivePage = nil) then Exit;
+  tb := pgMain.ActivePage;
+  if tb.Tag = 0 then Exit;
+  item := TItem(tb.Tag);
+  if (item <> nil) and (item.syn <> nil) and (ALine >= 1) and (ALine <= item.syn.Lines.Count) then
+  begin
+    item.syn.CaretY := ALine;
+    item.syn.EnsureCursorPosVisible;
+  end;
+end;
+
 procedure TfrmMNote.mndebugClick(Sender: TObject);
 var
-     Output : string;
-     filename : string;
+  Output: string;
+  filename, PyExe, ScriptPath: string;
+  tb: TTabSheet;
+  item: TItem;
+  IsPy: Boolean;
 begin
-   mnSalvarClick(self);
-   filename := FSetMain.DebugScript;
-   if (filename <> '') then
-   begin
-      {$IFDEF WINDOWS}
-        if(Callprg(filename,'', Output)=true) then
-        begin
-             MessageHint('Debug script '+ filename);
-             meResult.Lines.Text:= Output;
-             pnResult.Visible:= true;
-        end
-        else
-        begin
-             MessageHint('fail debug script '+ filename);
-             pnResult.Visible:= false;
-        end;
-      {$ENDIF}
-   end
-   else
-   begin
-       MessageHint('Config Debug need! '+ filename);
-       pnResult.Visible:= false;
-   end;
+  if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+  begin
+    tb := pgMain.ActivePage;
+    item := TItem(tb.Tag);
+    IsPy := (item <> nil) and (
+      (item.PythonCtrl <> nil) or
+      (LowerCase(ExtractFileExt(item.Nome)) = '.py') or
+      (LowerCase(ExtractFileExt(tb.Caption)) = '.py')
+    );
+    if IsPy then
+    begin
+      if (Trim(item.Nome) <> '') and FileExists(item.Nome) then
+      begin
+        mnSalvarClick(Self);
+        ScriptPath := item.Nome;
+      end
+      else
+      begin
+        ScriptPath := GetTempDir + 'mnote2_debug_tmp.py';
+        if item.syn <> nil then
+          item.syn.Lines.SaveToFile(ScriptPath);
+      end;
+
+      PyExe := ResolvePythonExecutable(FSetMain.DLLPath);
+      if PyExe = '' then
+      begin
+        MessageDlg('Debug Python',
+          'Nenhuma instalação Python foi encontrada. Configure em Setup > Python (Auto Detectar).',
+          mtWarning, [mbOK], 0);
+        Exit;
+      end;
+
+      if item.syn <> nil then
+        ShowPythonDebugger(Self, PyExe, ScriptPath, item.syn.CaretY, @OnPythonDebugLocation)
+      else
+        ShowPythonDebugger(Self, PyExe, ScriptPath, 1, @OnPythonDebugLocation);
+      Exit;
+    end;
+  end;
+
+  mnSalvarClick(self);
+  filename := FSetMain.DebugScript;
+  if (filename <> '') then
+  begin
+    {$IFDEF WINDOWS}
+    if (Callprg(filename, '', Output) = true) then
+    begin
+      MessageHint('Debug script ' + filename);
+      meResult.Lines.Text := Output;
+      pnResult.Visible := true;
+    end
+    else
+    begin
+      MessageHint('fail debug script ' + filename);
+      pnResult.Visible := false;
+    end;
+    {$ENDIF}
+  end
+  else
+  begin
+    MessageHint('Config Debug need! ' + filename);
+    pnResult.Visible := false;
+  end;
 end;
 
 procedure TfrmMNote.mnHideResultClick(Sender: TObject);
@@ -4015,6 +4136,10 @@ end;
 
 procedure TfrmMNote.MenuItem16Click(Sender: TObject);
 begin
+  RefreshLogOutput;
+  if FOutputPanel <> nil then
+    FOutputPanel.Select(mocLog);
+  CommandShowOutput(Sender);
 end;
 
 procedure TfrmMNote.mnrunClick(Sender: TObject);
@@ -4056,22 +4181,12 @@ end;
 
 procedure TfrmMNote.miScriptsConfigClick(Sender: TObject);
 begin
-  with TfrmScriptsConfig.Create(Self) do
-  try
-    ShowModal;
-  finally
-    Free;
-  end;
+  ShowOrFocusModelessForm(TfrmScriptsConfig);
 end;
 
 procedure TfrmMNote.miDatabaseConfigClick(Sender: TObject);
 begin
-  with TfrmDatabaseConfig.Create(Self) do
-  try
-    ShowModal;
-  finally
-    Free;
-  end;
+  ShowOrFocusModelessForm(TfrmDatabaseConfig);
 end;
 
 procedure TfrmMNote.miUndoClick(Sender: TObject);
@@ -4334,42 +4449,330 @@ end;
 
 procedure TfrmMNote.miIAConfigClick(Sender: TObject);
 begin
-  with TfrmIAConfig.Create(Self) do
-  try
-    ShowModal;
-  finally
-    Free;
-  end;
+  ShowOrFocusModelessForm(TfrmIAConfig);
 end;
 
 procedure TfrmMNote.miVoiceOutputConfigClick(Sender: TObject);
 begin
-  with TfrmVoiceOutputConfig.Create(Self) do
-  try
-    ShowModal;
-  finally
-    Free;
-  end;
+  ShowOrFocusModelessForm(TfrmVoiceOutputConfig);
 end;
 
 procedure TfrmMNote.miVoiceRecognitionConfigClick(Sender: TObject);
 begin
-  with TfrmVoiceRecognitionConfig.Create(Self) do
-  try
-    ShowModal;
-  finally
-    Free;
-  end;
+  ShowOrFocusModelessForm(TfrmVoiceRecognitionConfig);
 end;
 
 procedure TfrmMNote.miPythonConfigClick(Sender: TObject);
 begin
-  with TfrmconfPython.Create(Self) do
-  try
-    ShowModal;
-  finally
-    Free;
+  ShowOrFocusModelessForm(TfrmconfPython);
+end;
+
+procedure TfrmMNote.ModelessFormClose(Sender: TObject;
+  var CloseAction: TCloseAction);
+begin
+  CloseAction := caFree;
+  if Sender = frmSobre then
+    frmSobre := nil;
+end;
+
+function TfrmMNote.ShowOrFocusModelessForm(AFormClass: TFormClass): TForm;
+var
+  I: Integer;
+begin
+  Result := nil;
+  for I := 0 to Screen.FormCount - 1 do
+  begin
+    if Screen.Forms[I].ClassType = AFormClass then
+    begin
+      Result := Screen.Forms[I];
+      Break;
+    end;
   end;
+
+  if Result = nil then
+  begin
+    Result := AFormClass.Create(Self);
+    if not Assigned(Result.OnClose) then
+      Result.OnClose := @ModelessFormClose;
+  end;
+
+  if Result.WindowState = wsMinimized then
+    Result.WindowState := wsNormal;
+  Result.Show;
+  Result.BringToFront;
+  Result.SetFocus;
+end;
+
+procedure TfrmMNote.mnWindowManagerWClick(Sender: TObject);
+begin
+  ShowOpenWindowsManager(Self);
+end;
+
+procedure TfrmMNote.RefreshPropertiesInspector;
+var
+  tb: TTabSheet;
+  item: TItem;
+  syn: TSynEdit;
+  Profile: TMNoteLanguageProfile;
+  LangName, PyPath, FileSizeStr: string;
+  SR: TSearchRec;
+
+  procedure PutProp(AList: TValueListEditor; const AKey, AValue: string);
+  begin
+    if Assigned(AList) then
+      AList.InsertRow(AKey, AValue, True);
+  end;
+
+begin
+  if pnInspector <> nil then
+    pnInspector.Visible := True;
+
+  if Assigned(vlGlobal) then
+  begin
+    vlGlobal.Strings.Clear;
+    if (FProjectContext <> nil) and FProjectContext.IsOpen then
+      PutProp(vlGlobal, 'Projeto', FProjectContext.DisplayName)
+    else
+      PutProp(vlGlobal, 'Projeto', '(sem projeto)');
+
+    if (FProjectContext <> nil) and (Trim(FProjectContext.RootPath) <> '') then
+      PutProp(vlGlobal, 'Pasta do Projeto', FProjectContext.RootPath)
+    else
+      PutProp(vlGlobal, 'Pasta do Projeto', GetCurrentDir);
+
+    PutProp(vlGlobal, 'Idioma UI', MNoteUILanguageDisplayName(MNoteGetUILanguage));
+    if FThemeService <> nil then
+      PutProp(vlGlobal, 'Tema', FThemeService.Current.Name);
+
+    PyPath := Trim(FSetMain.DLLPath);
+    if PyPath = '' then
+      PyPath := '(auto-detectar)';
+    PutProp(vlGlobal, 'Python', PyPath);
+    if FSetMain.PythonExecutionMode = 0 then
+      PutProp(vlGlobal, 'Modo Python', 'DLL/SO')
+    else
+      PutProp(vlGlobal, 'Modo Python', 'Processo');
+    PutProp(vlGlobal, 'Banco SQLite', FSetMain.BancoSQLite);
+    if pgMain <> nil then
+      PutProp(vlGlobal, 'Abas Abertas', IntToStr(pgMain.PageCount));
+  end;
+
+  if Assigned(vlLocal) then
+  begin
+    vlLocal.Strings.Clear;
+    if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+    begin
+      tb := pgMain.ActivePage;
+      item := TItem(tb.Tag);
+      if item <> nil then
+      begin
+        if Trim(item.Nome) <> '' then
+          PutProp(vlLocal, 'Arquivo', item.Nome)
+        else
+          PutProp(vlLocal, 'Arquivo', tb.Caption);
+        PutProp(vlLocal, 'Diretório', ExtractFileDir(item.Nome));
+
+        Profile := MNoteLanguages.FindByExtension(ExtractFileExt(item.Nome));
+        if Profile <> nil then
+          LangName := Profile.Name
+        else
+          LangName := 'Text';
+        PutProp(vlLocal, 'Linguagem', LangName);
+
+        FileSizeStr := '-';
+        if (Trim(item.Nome) <> '') and (FindFirst(item.Nome, faAnyFile, SR) = 0) then
+        begin
+          FileSizeStr := IntToStr(SR.Size) + ' bytes';
+          SysUtils.FindClose(SR);
+        end;
+        PutProp(vlLocal, 'Tamanho', FileSizeStr);
+
+        syn := item.syn;
+        if syn <> nil then
+        begin
+          PutProp(vlLocal, 'Linhas', IntToStr(syn.Lines.Count));
+          PutProp(vlLocal, 'Caracteres', IntToStr(Length(syn.Lines.Text)));
+          PutProp(vlLocal, 'Cursor', Format('Ln %d, Col %d', [syn.CaretY, syn.CaretX]));
+          if syn.Modified then
+            PutProp(vlLocal, 'Modificado', 'Sim')
+          else
+            PutProp(vlLocal, 'Modificado', 'Não');
+          if syn.ReadOnly then
+            PutProp(vlLocal, 'Somente Leitura', 'Sim')
+          else
+            PutProp(vlLocal, 'Somente Leitura', 'Não');
+        end;
+      end;
+    end;
+  end;
+end;
+
+procedure TfrmMNote.BuildLanguageMenu;
+var
+  L, ActiveLang: TMNoteUILanguage;
+  Item: TMenuItem;
+begin
+  if MenuItem5 = nil then
+    Exit;
+
+  ActiveLang := MNoteUILanguageFromCode(FSetMain.UILanguage);
+  MNoteSetUILanguage(ActiveLang);
+
+  MenuItem5.Clear;
+  for L := Low(TMNoteUILanguage) to High(TMNoteUILanguage) do
+  begin
+    Item := TMenuItem.Create(Self);
+    Item.Caption := MNoteUILanguageDisplayName(L);
+    Item.ImageIndex := 14;
+    Item.RadioItem := True;
+    Item.GroupIndex := 43;
+    Item.Tag := Ord(L);
+    Item.Checked := (L = ActiveLang);
+    Item.OnClick := @UILanguageMenuClick;
+    MenuItem5.Add(Item);
+  end;
+
+  MNoteTranslateMainMenu(MainMenu1);
+end;
+
+procedure TfrmMNote.UILanguageMenuClick(Sender: TObject);
+var
+  Lang: TMNoteUILanguage;
+  I: Integer;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Lang := TMNoteUILanguage(TMenuItem(Sender).Tag);
+  MNoteSetUILanguage(Lang);
+  FSetMain.UILanguage := MNoteUILanguageCode(Lang);
+  FSetMain.SalvaContexto(False);
+
+  for I := 0 to MenuItem5.Count - 1 do
+    MenuItem5.Items[I].Checked := (MenuItem5.Items[I].Tag = Ord(Lang));
+
+  MNoteTranslateMainMenu(MainMenu1);
+  MessageHint('Idioma / Language: ' + MNoteUILanguageDisplayName(Lang));
+end;
+
+procedure TfrmMNote.AttachTopBarHideMenu;
+var
+  I: Integer;
+begin
+  FTopBarPopup := TPopupMenu.Create(Self);
+  with FTopBarPopup.Items do
+  begin
+    Add(TMenuItem.Create(FTopBarPopup));
+    Items[0].Caption := 'Hide';
+    Items[0].OnClick := @TopBarHideClick;
+  end;
+  Panel1.PopupMenu := FTopBarPopup;
+  if FLanguageToolbar.Panel <> nil then
+    FLanguageToolbar.Panel.PopupMenu := FTopBarPopup;
+
+  for I := 0 to MainMenu1.Items.Count - 1 do
+    if SameText(StringReplace(MainMenu1.Items[I].Caption, '&', '', [rfReplaceAll]), 'View') then
+    begin
+      FTopBarMenuItem := TMenuItem.Create(Self);
+      FTopBarMenuItem.Caption := 'Toolbar';
+      FTopBarMenuItem.Checked := Panel1.Visible;
+      FTopBarMenuItem.OnClick := @TopBarViewToggleClick;
+      MainMenu1.Items[I].Insert(0, FTopBarMenuItem);
+      Break;
+    end;
+end;
+
+procedure TfrmMNote.TopBarHideClick(Sender: TObject);
+begin
+  Panel1.Visible := False;
+  if FTopBarMenuItem <> nil then
+    FTopBarMenuItem.Checked := False;
+end;
+
+procedure TfrmMNote.TopBarViewToggleClick(Sender: TObject);
+begin
+  Panel1.Visible := not Panel1.Visible;
+  if FTopBarMenuItem <> nil then
+    FTopBarMenuItem.Checked := Panel1.Visible;
+end;
+
+procedure TfrmMNote.miPromptCMDClick(Sender: TObject);
+var
+  WorkDir: string;
+begin
+  WorkDir := '';
+  if FProjectContext <> nil then
+    WorkDir := FProjectContext.RootPath;
+  if (Trim(WorkDir) = '') or (not DirectoryExists(WorkDir)) then
+    WorkDir := GetCurrentDir;
+  ShowPromptCMDWindow(Self, WorkDir);
+end;
+
+procedure TfrmMNote.miHashFromEditorClick(Sender: TObject);
+var
+  Kind: TMNoteHashKind;
+  SrcText, Digest: string;
+  item: TItem;
+begin
+  Kind := TMNoteHashKind(TMenuItem(Sender).Tag);
+  SrcText := '';
+  if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+  begin
+    item := TItem(pgMain.ActivePage.Tag);
+    if (item <> nil) and (item.syn <> nil) then
+    begin
+      if item.syn.SelAvail then
+        SrcText := item.syn.SelText
+      else
+        SrcText := item.syn.Lines.Text;
+    end;
+  end;
+  Digest := ComputeHashString(Kind, SrcText);
+  Clipboard.AsText := Digest;
+  meResult.Lines.Text := HashKindName(Kind) + ': ' + Digest;
+  pnResult.Visible := True;
+  MessageHint(HashKindName(Kind) + ' copiado: ' + Digest);
+end;
+
+procedure TfrmMNote.miHashFromFileClick(Sender: TObject);
+var
+  Kind: TMNoteHashKind;
+  Dlg: TOpenDialog;
+  Digest: string;
+begin
+  Kind := TMNoteHashKind(TMenuItem(Sender).Tag);
+  Dlg := TOpenDialog.Create(Self);
+  try
+    if Dlg.Execute then
+    begin
+      Digest := ComputeHashFile(Kind, Dlg.FileName);
+      Clipboard.AsText := Digest;
+      meResult.Lines.Text := HashKindName(Kind) + ' (' + ExtractFileName(Dlg.FileName) + '): ' + Digest;
+      pnResult.Visible := True;
+      MessageHint(HashKindName(Kind) + ' copiado: ' + Digest);
+    end;
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TfrmMNote.miHashGeneratorClick(Sender: TObject);
+var
+  SrcText: string;
+  item: TItem;
+begin
+  SrcText := '';
+  if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+  begin
+    item := TItem(pgMain.ActivePage.Tag);
+    if (item <> nil) and (item.syn <> nil) then
+    begin
+      if item.syn.SelAvail then
+        SrcText := item.syn.SelText
+      else
+        SrcText := item.syn.Lines.Text;
+    end;
+  end;
+  ShowHashToolsWindow(Self, SrcText);
 end;
 
 procedure TfrmMNote.mnfontClick(Sender: TObject);
@@ -4749,10 +5152,11 @@ end;
 procedure TfrmMNote.TestarPythonConnector;
 var
   Py: TMNotePythonService;
-  Report: TStringList;
+  Report, OutLines: TStringList;
 begin
   Py := TMNotePythonService.Create(Self);
   Report := TStringList.Create;
+  OutLines := TStringList.Create;
   try
     if Py.ExecuteCode(
       'print("MNOTE2_PYTHON_OK")' + LineEnding +
@@ -4760,26 +5164,29 @@ begin
       'print("x=", x)'
     ) then
     begin
-      if Assigned(meResult) then
-      begin
-        meResult.Lines.Add('Python executado com sucesso.');
-        meResult.Lines.Add(Py.LastOutput);
-        meResult.Lines.Add('x = ' + Py.GetVar('x'));
-      end;
+      OutLines.Add('Python executado com sucesso.');
+      OutLines.Add(Py.LastOutput);
+      OutLines.Add('x = ' + Py.GetVar('x'));
     end
     else
     begin
       Py.GetDiagnosticReport(Report);
-
-      if Assigned(meResult) then
-      begin
-        meResult.Lines.Add('Erro no Python Connector:');
-        meResult.Lines.Add(Py.LastError);
-        meResult.Lines.Add('');
-        meResult.Lines.AddStrings(Report);
-      end;
+      OutLines.Add('Erro no Python Connector:');
+      OutLines.Add(Py.LastError);
+      OutLines.Add('');
+      OutLines.AddStrings(Report);
     end;
+
+    if Assigned(meResult) then
+      meResult.Lines.Assign(OutLines);
+    if FOutputPanel <> nil then
+    begin
+      FOutputPanel.SetText(mocPython, OutLines.Text);
+      FOutputPanel.Select(mocPython);
+    end;
+    CommandShowOutput(Self);
   finally
+    OutLines.Free;
     Report.Free;
     Py.Free;
   end;
@@ -4789,18 +5196,32 @@ procedure TfrmMNote.DiagnosticoPythonConnector;
 var
   Py: TMNotePythonService;
   Report: TStringList;
+  Started: Boolean;
 begin
   Py := TMNotePythonService.Create(Self);
   Report := TStringList.Create;
   try
-    Py.Start;
+    Started := Py.Start;
     Py.GetDiagnosticReport(Report);
+    if (not Started) and (Trim(Py.LastError) <> '') then
+    begin
+      Report.Insert(0, 'Status de inicialização: FALHA - ' + Py.LastError);
+      Report.Insert(1, '');
+    end
+    else if Started then
+    begin
+      Report.Insert(0, 'Status de inicialização: OK');
+      Report.Insert(1, '');
+    end;
 
     if Assigned(meResult) then
+      meResult.Lines.Assign(Report);
+    if FOutputPanel <> nil then
     begin
-      meResult.Lines.Clear;
-      meResult.Lines.AddStrings(Report);
+      FOutputPanel.SetText(mocPython, Report.Text);
+      FOutputPanel.Select(mocPython);
     end;
+    CommandShowOutput(Self);
   finally
     Report.Free;
     Py.Free;

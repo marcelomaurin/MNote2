@@ -10,9 +10,9 @@ uses
 
 type
   TMNoteAIRole = (airTriage, airLightWork, airRecovery, airArbiter,
-    airDatabase, airManagement);
+    airDatabase, airManagement, airImage);
   TMNoteAIRequestKind = (aikClassify, aikExtract, aikSmallWork,
-    aikDatabase, aikPlanning, aikArbitrate, aikConversation);
+    aikDatabase, aikPlanning, aikArbitrate, aikConversation, aikImage);
   TMNoteAIErrorClass = (aieNone, aiePermanent, aieTransient,
     aieInvalidContract, aieLowConfidence);
 
@@ -64,6 +64,7 @@ begin
     airRecovery: Result := 'Recuperação';
     airArbiter: Result := 'Árbitro';
     airDatabase: Result := 'Banco';
+    airImage: Result := 'Imagem';
   else
     Result := 'Gestão';
   end;
@@ -77,6 +78,7 @@ begin
     airRecovery: Result := 'recovery';
     airArbiter: Result := 'arbiter';
     airDatabase: Result := 'database';
+    airImage: Result := 'image';
   else
     Result := 'management';
   end;
@@ -150,6 +152,7 @@ begin
     airRecovery: begin InputBudget := 16000; OutputBudget := 3000; end;
     airArbiter: begin InputBudget := 8000; OutputBudget := 1000; end;
     airDatabase: begin InputBudget := 32000; OutputBudget := 4000; end;
+    airImage: begin InputBudget := 32000; OutputBudget := 4000; end;
   else
     begin InputBudget := 48000; OutputBudget := 4000; end;
   end;

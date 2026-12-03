@@ -9,7 +9,7 @@ uses
   ExtCtrls, Menus, StdCtrls, GifAnim, funcoes, hint, setmain,
   Types, StrUtils, LConvEncoding, base, DateUtils, LazFileUtils,
   fpjson, jsonparser, jsonscanner, Math, uDocText , uPdfText, item,
-  mnote_ai_service;
+  mnote_ai_service, mnote_language_registry, mnote_language_profile, mnote_visual_identity, mnote_hash_tools, Clipbrd;
 
 type
 
@@ -95,6 +95,14 @@ type
      edSearchTerm: TEdit;
      lstSearchResults: TListBox;
 
+     // Modernização: barra de ações e aba de Classificação & Análise
+     pnModernActions: TPanel;
+     tsClassificacao: TTabSheet;
+     cbCatFilter: TComboBox;
+     lblClassSummary: TLabel;
+     lvClassified: TListView;
+     meContentPreview: TMemo;
+
      procedure tvOutlineDblClick(Sender: TObject);
      procedure LimparRIAPIA_NaPasta(const Dir: string);
      procedure edSearchTermKeyPress(Sender: TObject; var Key: char);
@@ -172,7 +180,18 @@ type
     function FonteMudouAposCache(const FonteArquivo, CacheArquivo: string): Boolean;
     procedure ExcluiCacheSeFonteMudou(const FonteArquivo, CacheArquivo: string);
 
-   public
+      procedure InitializeModernFoldersUI;
+     function SelectedShellPath: string;
+     procedure ClassifyFileMeta(const AFullPath: string; out ATypeLabel, ACategory: string);
+     procedure PopulateClassification(const ARootDir: string);
+     procedure BtnNewFileClick(Sender: TObject);
+     procedure BtnRenameClick(Sender: TObject);
+     procedure BtnCopyPathClick(Sender: TObject);
+     procedure BtnClassifyFolderClick(Sender: TObject);
+     procedure BtnAnalyzeContentClick(Sender: TObject);
+     procedure CatFilterChange(Sender: TObject);
+     procedure ClassifiedDblClick(Sender: TObject);
+  public
 
      // <<< NOVO FLAG PÚBLICO >>>
      // Se True, força regerar o .RIA mesmo que já exista.
@@ -991,6 +1010,7 @@ begin
   lstSearchResults.Parent := tsSearch;
   lstSearchResults.Align := alClient;
   lstSearchResults.OnDblClick := @lstSearchResultsDblClick;
+  InitializeModernFoldersUI;
 end;
 
 procedure TfrmFolders.edFolderKeyPress(Sender: TObject; var Key: char);
@@ -2781,6 +2801,410 @@ begin
       end;
     end;
   end;
+end;
+
+procedure TfrmFolders.InitializeModernFoldersUI;
+var
+  TopClassPanel: TPanel;
+  Lbl: TLabel;
+  Btn: TButton;
+  X: Integer;
+
+  function AddActionBtn(const ACaption: string; AWidth: Integer; AOnClick: TNotifyEvent): TButton;
+  begin
+    Result := TButton.Create(Self);
+    Result.Parent := pnModernActions;
+    Result.Caption := ACaption;
+    Result.SetBounds(X, 5, AWidth, 26);
+    Result.OnClick := AOnClick;
+    Inc(X, AWidth + 6);
+  end;
+
+begin
+  pnModernActions := TPanel.Create(Self);
+  pnModernActions.Parent := tsFolders;
+  pnModernActions.Align := alTop;
+  pnModernActions.Top := 0;
+  pnModernActions.Height := 36;
+  pnModernActions.BevelOuter := bvNone;
+
+  X := 6;
+  AddActionBtn('+ Pasta', 76, @miCreatedirClick);
+  AddActionBtn('+ Arquivo', 84, @BtnNewFileClick);
+  AddActionBtn('Renomear', 82, @BtnRenameClick);
+  AddActionBtn('Copiar Caminho', 110, @BtnCopyPathClick);
+  AddActionBtn('Excluir', 68, @miDeleteClick);
+  AddActionBtn('Atualizar', 76, @mirefreshClick);
+  AddActionBtn('Classificar Pasta', 116, @BtnClassifyFolderClick);
+  AddActionBtn('Analisar Conteúdo', 124, @BtnAnalyzeContentClick);
+
+  tsClassificacao := PageControl1.AddTabSheet;
+  tsClassificacao.Caption := 'Classificação & Análise';
+
+  TopClassPanel := TPanel.Create(Self);
+  TopClassPanel.Parent := tsClassificacao;
+  TopClassPanel.Align := alTop;
+  TopClassPanel.Height := 38;
+  TopClassPanel.BevelOuter := bvNone;
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := TopClassPanel;
+  Lbl.Caption := 'Categoria:';
+  Lbl.SetBounds(8, 11, 64, 16);
+
+  cbCatFilter := TComboBox.Create(Self);
+  cbCatFilter.Parent := TopClassPanel;
+  cbCatFilter.Style := csDropDownList;
+  cbCatFilter.SetBounds(76, 7, 170, 24);
+  cbCatFilter.Items.Add('Todas');
+  cbCatFilter.Items.Add('Código-Fonte');
+  cbCatFilter.Items.Add('Dados/Config');
+  cbCatFilter.Items.Add('Documento');
+  cbCatFilter.Items.Add('Imagem');
+  cbCatFilter.Items.Add('Compactado');
+  cbCatFilter.Items.Add('Binário/Executável');
+  cbCatFilter.Items.Add('Outros');
+  cbCatFilter.ItemIndex := 0;
+  cbCatFilter.OnChange := @CatFilterChange;
+
+  lblClassSummary := TLabel.Create(Self);
+  lblClassSummary.Parent := TopClassPanel;
+  lblClassSummary.Caption := 'Clique em "Classificar Pasta" para analisar e classificar os arquivos.';
+  lblClassSummary.SetBounds(258, 11, 520, 16);
+
+  meContentPreview := TMemo.Create(Self);
+  meContentPreview.Parent := tsClassificacao;
+  meContentPreview.Align := alBottom;
+  meContentPreview.Height := 165;
+  meContentPreview.ReadOnly := True;
+  meContentPreview.ScrollBars := ssBoth;
+
+  lvClassified := TListView.Create(Self);
+  lvClassified.Parent := tsClassificacao;
+  lvClassified.Align := alClient;
+  lvClassified.ViewStyle := vsReport;
+  lvClassified.ReadOnly := True;
+  lvClassified.RowSelect := True;
+  lvClassified.OnDblClick := @ClassifiedDblClick;
+
+  with lvClassified.Columns.Add do begin Caption := 'Arquivo'; Width := 200; end;
+  with lvClassified.Columns.Add do begin Caption := 'Extensão'; Width := 70; end;
+  with lvClassified.Columns.Add do begin Caption := 'Tipo / Linguagem'; Width := 140; end;
+  with lvClassified.Columns.Add do begin Caption := 'Categoria'; Width := 120; end;
+  with lvClassified.Columns.Add do begin Caption := 'Tamanho'; Width := 85; end;
+  with lvClassified.Columns.Add do begin Caption := 'Linhas'; Width := 65; end;
+  with lvClassified.Columns.Add do begin Caption := 'Caminho'; Width := 280; end;
+
+  MNoteApplyVisualIdentity(Self);
+end;
+
+function TfrmFolders.SelectedShellPath: string;
+var
+  BaseDir: string;
+begin
+  Result := '';
+  if (ShellListView1 <> nil) and (ShellListView1.Selected <> nil) then
+  begin
+    BaseDir := IncludeTrailingPathDelimiter(ShellTreeView1.Path);
+    Result := BaseDir + ShellListView1.Selected.Caption;
+  end
+  else if (ShellTreeView1 <> nil) and (ShellTreeView1.Selected <> nil) then
+    Result := ShellTreeView1.Path;
+end;
+
+procedure TfrmFolders.ClassifyFileMeta(const AFullPath: string;
+  out ATypeLabel, ACategory: string);
+var
+  Ext: string;
+  Prof: TMNoteLanguageProfile;
+begin
+  Ext := LowerCase(ExtractFileExt(AFullPath));
+  Prof := MNoteLanguages.FindByExtension(Ext);
+  if Prof <> nil then
+  begin
+    ATypeLabel := Prof.Name;
+    if (Ext = '.json') or (Ext = '.xml') or (Ext = '.yaml') or (Ext = '.yml') or
+       (Ext = '.ini') or (Ext = '.cfg') or (Ext = '.sql') then
+      ACategory := 'Dados/Config'
+    else
+      ACategory := 'Código-Fonte';
+    Exit;
+  end;
+
+  if (Ext = '.txt') or (Ext = '.md') or (Ext = '.pdf') or (Ext = '.doc') or
+     (Ext = '.docx') or (Ext = '.rtf') or (Ext = '.csv') or (Ext = '.xlsx') then
+  begin
+    ATypeLabel := UpperCase(Copy(Ext, 2, 10));
+    ACategory := 'Documento';
+  end
+  else if (Ext = '.png') or (Ext = '.jpg') or (Ext = '.jpeg') or (Ext = '.gif') or
+          (Ext = '.bmp') or (Ext = '.webp') or (Ext = '.svg') or (Ext = '.ico') then
+  begin
+    ATypeLabel := 'Imagem ' + UpperCase(Copy(Ext, 2, 10));
+    ACategory := 'Imagem';
+  end
+  else if (Ext = '.zip') or (Ext = '.rar') or (Ext = '.7z') or (Ext = '.tar') or (Ext = '.gz') then
+  begin
+    ATypeLabel := 'Pacote ' + UpperCase(Copy(Ext, 2, 10));
+    ACategory := 'Compactado';
+  end
+  else if (Ext = '.exe') or (Ext = '.dll') or (Ext = '.so') or (Ext = '.o') or
+          (Ext = '.ppu') or (Ext = '.res') or (Ext = '.bin') then
+  begin
+    ATypeLabel := 'Binário ' + UpperCase(Copy(Ext, 2, 10));
+    ACategory := 'Binário/Executável';
+  end
+  else
+  begin
+    if Ext <> '' then
+      ATypeLabel := UpperCase(Copy(Ext, 2, 10))
+    else
+      ATypeLabel := 'Sem extensão';
+    ACategory := 'Outros';
+  end;
+end;
+
+procedure TfrmFolders.PopulateClassification(const ARootDir: string);
+var
+  SL: TStringList;
+  I, TotalFiles, MatchCount, LineCnt: Integer;
+  TotalBytes: Int64;
+  FullPath, TypeLabel, CatLabel, FilterCat, LineStr: string;
+  SR: TSearchRec;
+  Item: TListItem;
+  TmpLines: TStringList;
+begin
+  if not DirectoryExists(ARootDir) then
+    Exit;
+
+  FilterCat := cbCatFilter.Text;
+  lvClassified.Items.BeginUpdate;
+  SL := TStringList.Create;
+  TmpLines := TStringList.Create;
+  try
+    lvClassified.Items.Clear;
+    TotalFiles := 0;
+    MatchCount := 0;
+    TotalBytes := 0;
+
+    if FindFirst(IncludeTrailingPathDelimiter(ARootDir) + '*', faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if (SR.Attr and faDirectory) = 0 then
+            SL.Add(IncludeTrailingPathDelimiter(ARootDir) + SR.Name);
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+    end;
+
+    for I := 0 to SL.Count - 1 do
+    begin
+      FullPath := SL[I];
+      Inc(TotalFiles);
+      ClassifyFileMeta(FullPath, TypeLabel, CatLabel);
+      if (FilterCat <> 'Todas') and (not SameText(FilterCat, CatLabel)) then
+        Continue;
+
+      Inc(MatchCount);
+      LineStr := '-';
+      if FindFirst(FullPath, faAnyFile, SR) = 0 then
+      begin
+        TotalBytes := TotalBytes + SR.Size;
+        if (SR.Size <= 512 * 1024) and ((CatLabel = 'Código-Fonte') or (CatLabel = 'Dados/Config') or (CatLabel = 'Documento')) then
+        begin
+          try
+            TmpLines.LoadFromFile(FullPath);
+            LineCnt := TmpLines.Count;
+            LineStr := IntToStr(LineCnt);
+          except
+            LineStr := '-';
+          end;
+        end;
+        SysUtils.FindClose(SR);
+      end;
+
+      Item := lvClassified.Items.Add;
+      Item.Caption := ExtractFileName(FullPath);
+      Item.SubItems.Add(ExtractFileExt(FullPath));
+      Item.SubItems.Add(TypeLabel);
+      Item.SubItems.Add(CatLabel);
+      Item.SubItems.Add(IntToStr(SR.Size) + ' B');
+      Item.SubItems.Add(LineStr);
+      Item.SubItems.Add(FullPath);
+    end;
+
+    lblClassSummary.Caption := Format('%d de %d arquivo(s) exibido(s) | Total: %.1f KB',
+      [MatchCount, TotalFiles, TotalBytes / 1024.0]);
+  finally
+    TmpLines.Free;
+    SL.Free;
+    lvClassified.Items.EndUpdate;
+  end;
+end;
+
+procedure TfrmFolders.BtnNewFileClick(Sender: TObject);
+var
+  DirPath, FileName, FullPath: string;
+  SL: TStringList;
+begin
+  DirPath := Trim(ShellTreeView1.Path);
+  if not DirectoryExists(DirPath) then
+    DirPath := Trim(edFolder.Text);
+  if not DirectoryExists(DirPath) then
+    Exit;
+
+  FileName := '';
+  if not InputQuery('Novo Arquivo', 'Nome do arquivo:', FileName) then
+    Exit;
+  FileName := Trim(FileName);
+  if FileName = '' then
+    Exit;
+
+  FullPath := IncludeTrailingPathDelimiter(DirPath) + FileName;
+  if FileExists(FullPath) then
+  begin
+    ShowMessage('Arquivo já existe: ' + FullPath);
+    Exit;
+  end;
+
+  SL := TStringList.Create;
+  try
+    SL.SaveToFile(FullPath);
+  finally
+    SL.Free;
+  end;
+  mirefreshClick(Sender);
+end;
+
+procedure TfrmFolders.BtnRenameClick(Sender: TObject);
+var
+  OldPath, NewName, NewPath: string;
+begin
+  OldPath := SelectedShellPath;
+  if (OldPath = '') or ((not FileExists(OldPath)) and (not DirectoryExists(OldPath))) then
+  begin
+    ShowMessage('Selecione um arquivo ou pasta para renomear.');
+    Exit;
+  end;
+
+  NewName := ExtractFileName(ExcludeTrailingPathDelimiter(OldPath));
+  if not InputQuery('Renomear', 'Novo nome:', NewName) then
+    Exit;
+  NewName := Trim(NewName);
+  if NewName = '' then
+    Exit;
+
+  NewPath := IncludeTrailingPathDelimiter(ExtractFileDir(ExcludeTrailingPathDelimiter(OldPath))) + NewName;
+  if RenameFile(OldPath, NewPath) then
+    mirefreshClick(Sender)
+  else
+    ShowMessage('Não foi possível renomear para: ' + NewPath);
+end;
+
+procedure TfrmFolders.BtnCopyPathClick(Sender: TObject);
+var
+  P: string;
+begin
+  P := SelectedShellPath;
+  if P = '' then
+    P := edFolder.Text;
+  Clipboard.AsText := P;
+  meLog.Lines.Add('Caminho copiado: ' + P);
+end;
+
+procedure TfrmFolders.BtnClassifyFolderClick(Sender: TObject);
+var
+  DirPath: string;
+begin
+  DirPath := Trim(ShellTreeView1.Path);
+  if not DirectoryExists(DirPath) then
+    DirPath := Trim(edFolder.Text);
+  PageControl1.ActivePage := tsClassificacao;
+  PopulateClassification(DirPath);
+end;
+
+procedure TfrmFolders.BtnAnalyzeContentClick(Sender: TObject);
+var
+  TargetPath, TypeLabel, CatLabel, MD5Str, SHA256Str: string;
+  SR: TSearchRec;
+  SL: TStringList;
+  I, MaxPreview: Integer;
+begin
+  TargetPath := SelectedShellPath;
+  if (TargetPath = '') or (not FileExists(TargetPath)) then
+  begin
+    ShowMessage('Selecione um arquivo na lista para analisar o conteúdo.');
+    Exit;
+  end;
+
+  PageControl1.ActivePage := tsClassificacao;
+  ClassifyFileMeta(TargetPath, TypeLabel, CatLabel);
+  MD5Str := ComputeHashFile(mhkMD5, TargetPath);
+  SHA256Str := ComputeHashFile(mhkSHA256, TargetPath);
+
+  meContentPreview.Lines.BeginUpdate;
+  try
+    meContentPreview.Lines.Clear;
+    meContentPreview.Lines.Add('=== Análise de Conteúdo ===');
+    meContentPreview.Lines.Add('Arquivo: ' + TargetPath);
+    meContentPreview.Lines.Add('Tipo / Linguagem: ' + TypeLabel + '  |  Categoria: ' + CatLabel);
+    if FindFirst(TargetPath, faAnyFile, SR) = 0 then
+    begin
+      meContentPreview.Lines.Add('Tamanho: ' + IntToStr(SR.Size) + ' bytes');
+      SysUtils.FindClose(SR);
+    end;
+    meContentPreview.Lines.Add('MD5: ' + MD5Str);
+    meContentPreview.Lines.Add('SHA-256: ' + SHA256Str);
+    meContentPreview.Lines.Add('--- Prévia ---');
+
+    if (CatLabel = 'Código-Fonte') or (CatLabel = 'Dados/Config') or (CatLabel = 'Documento') then
+    begin
+      SL := TStringList.Create;
+      try
+        try
+          SL.LoadFromFile(TargetPath);
+          meContentPreview.Lines.Add('Total de linhas: ' + IntToStr(SL.Count));
+          MaxPreview := SL.Count - 1;
+          if MaxPreview > 40 then
+            MaxPreview := 40;
+          for I := 0 to MaxPreview do
+            meContentPreview.Lines.Add(Format('%4d | %s', [I + 1, SL[I]]));
+        except
+          on E: Exception do
+            meContentPreview.Lines.Add('[Não foi possível ler texto diretamente: ' + E.Message + ']');
+        end;
+      finally
+        SL.Free;
+      end;
+    end
+    else
+      meContentPreview.Lines.Add('[Arquivo binário/mídia — prévia textual omitida]');
+  finally
+    meContentPreview.Lines.EndUpdate;
+  end;
+end;
+
+procedure TfrmFolders.CatFilterChange(Sender: TObject);
+var
+  DirPath: string;
+begin
+  DirPath := Trim(ShellTreeView1.Path);
+  if not DirectoryExists(DirPath) then
+    DirPath := Trim(edFolder.Text);
+  PopulateClassification(DirPath);
+end;
+
+procedure TfrmFolders.ClassifiedDblClick(Sender: TObject);
+var
+  FullPath: string;
+begin
+  if (lvClassified.Selected = nil) or (lvClassified.Selected.SubItems.Count < 6) then
+    Exit;
+  FullPath := lvClassified.Selected.SubItems[5];
+  if FileExists(FullPath) then
+    Clipboard.AsText := FullPath;
 end;
 
 end.

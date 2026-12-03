@@ -103,6 +103,9 @@ begin
     aikDatabase:
       begin Result.Role := airDatabase;
         Result.Reason := 'Pedido explicitamente relacionado a banco.'; end;
+    aikImage:
+      begin Result.Role := airImage;
+        Result.Reason := 'Tarefas de imagem e visão pertencem ao perfil Imagem.'; end;
     aikPlanning:
       begin Result.Role := airManagement;
         Result.Reason := 'Planejamento autônomo pertence à Gestão.'; end;

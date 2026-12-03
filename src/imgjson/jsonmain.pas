@@ -524,7 +524,11 @@ end;
 procedure TfrmmainJSON.LimpaGridPropriedades;
 begin
   StringGrid1.RowCount := 1;
-  StringGrid1.ColCount := 2;
+  if StringGrid1.Columns.Count = 0 then
+    StringGrid1.ColCount := 2
+  else
+    while StringGrid1.Columns.Count < 2 do
+      StringGrid1.Columns.Add;
   StringGrid1.Cells[0,0] := '';
   StringGrid1.Cells[1,0] := '';
 end;

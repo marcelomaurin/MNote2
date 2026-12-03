@@ -52,7 +52,6 @@ type
     FNextMenuItem: TMenuItem;
     FPreviousMenuItem: TMenuItem;
     FReplaceTabMenuItem: TMenuItem;
-    FReplaceFilesMenuItem: TMenuItem;
     FFileService: TMNoteFileSearchService;
     FFileReplaceService: TMNoteFileReplaceService;
     FFolderRoot: string;
@@ -74,7 +73,6 @@ type
     procedure FindFilesMenuClick(Sender: TObject);
     procedure FindDirMenuClick(Sender: TObject);
     procedure ReplaceTabMenuClick(Sender: TObject);
-    procedure ReplaceFilesMenuClick(Sender: TObject);
     procedure FileSearchCompleted(Sender: TObject; ACancelled: Boolean);
     procedure ResultsDblClick(Sender: TObject);
     procedure ApplyFileReplacePreview;
@@ -117,7 +115,8 @@ type
 implementation
 
 uses
-  Dialogs, Forms, LCLType, Types, SynEditTypes, LazUTF8, CheckLst;
+  Dialogs, Forms, LCLType, Types, SynEditTypes, LazUTF8, CheckLst,
+  mnote_find_in_files_dialog;
 
 constructor TMNoteSearchPanel.Create(AOwner: TComponent);
 begin
@@ -326,11 +325,6 @@ begin
   FReplaceTabMenuItem.OnClick := @ReplaceTabMenuClick;
   FSearchMenu.Add(FReplaceTabMenuItem);
 
-  FReplaceFilesMenuItem := TMenuItem.Create(Self);
-  FReplaceFilesMenuItem.Caption := 'Replace in Files...';
-  FReplaceFilesMenuItem.ShortCut := Menus.ShortCut(VK_H, [ssCtrl, ssShift]);
-  FReplaceFilesMenuItem.OnClick := @ReplaceFilesMenuClick;
-  FSearchMenu.Add(FReplaceFilesMenuItem);
   FFileService.OnCompleted := @FileSearchCompleted;
 end;
 
@@ -397,10 +391,24 @@ begin
 end;
 
 procedure TMNoteSearchPanel.ShowFindInFiles;
+var
+  InitialQuery, ProjectDir, ActiveDir: string;
 begin
-  if FScope <> nil then
-    FScope.ItemIndex := 2;
-  ShowFind;
+  InitialQuery := '';
+  if (FActiveEditor <> nil) and (Trim(FActiveEditor.SelText) <> '') then
+    InitialQuery := Trim(FActiveEditor.SelText);
+
+  ProjectDir := FFolderRoot;
+  if Assigned(FOnGetProjectFolder) then
+    if not FOnGetProjectFolder(ProjectDir) then
+      ProjectDir := FFolderRoot;
+
+  ActiveDir := '';
+  if Trim(FActiveFile) <> '' then
+    ActiveDir := ExtractFileDir(FActiveFile);
+
+  ShowFindInFilesDialog(Application.MainForm, InitialQuery, ProjectDir,
+    ActiveDir, FOnNavigate);
 end;
 
 procedure TMNoteSearchPanel.ShowFindInDirectory;
@@ -610,23 +618,6 @@ end;
 procedure TMNoteSearchPanel.PreviousMenuClick(Sender: TObject);
 begin
   FindPrevious;
-end;
-
-procedure TMNoteSearchPanel.ReplaceFilesMenuClick(Sender: TObject);
-var
-  ProjectFolder: string;
-begin
-  ShowReplace;
-  ProjectFolder := '';
-  if Assigned(FOnGetProjectFolder) and
-    FOnGetProjectFolder(ProjectFolder) then
-    FScope.ItemIndex := 2
-  else if SelectDirectory('Selecione a pasta para substituir', '',
-    FFolderRoot) then
-    FScope.ItemIndex := 3
-  else
-    FScope.ItemIndex := 0;
-  RunSearch;
 end;
 
 procedure TMNoteSearchPanel.FileSearchCompleted(Sender: TObject;

@@ -6,7 +6,7 @@ unit mnote_tasks_panel;
 interface
 
 uses
-  Classes, SysUtils, StrUtils, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Dialogs,
+  Classes, SysUtils, StrUtils, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Dialogs, Menus, Types,
   Graphics, Clipbrd, CheckLst, fpjson, jsonparser, mnote_project_service,
   mnote_ai_plan_contract, mnote_document_export_service, aiproject_core;
 
@@ -22,6 +22,8 @@ type
   private
     FService: TMNoteProjectService;
     FPages: TPageControl;
+    FTabPopup: TPopupMenu;
+    FPagesTargetTab: TTabSheet;
 
     // Aba 1: Tarefas & EAP
     FTasksTab: TTabSheet;
@@ -144,6 +146,9 @@ type
     function EditTaskDialog(ATask: TJSONObject; ANew: Boolean; const AKind: string = 'code'): Boolean;
     procedure SaveAndRefresh;
     function BuildTaskExecutionPrompt(ATask: TJSONObject): string;
+    procedure PagesContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure HideSubTabClick(Sender: TObject);
+    procedure ShowAllSubTabsClick(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -302,6 +307,19 @@ begin
   BuildDatabaseTab;
   BuildAPIsTab;
   BuildOrchestratorTab;
+
+  FTabPopup := TPopupMenu.Create(Self);
+  with FTabPopup.Items do
+  begin
+    Add(TMenuItem.Create(FTabPopup));
+    Items[0].Caption := 'Hide';
+    Items[0].OnClick := @HideSubTabClick;
+    Add(TMenuItem.Create(FTabPopup));
+    Items[1].Caption := 'Mostrar Todas as Abas';
+    Items[1].OnClick := @ShowAllSubTabsClick;
+  end;
+  FPages.PopupMenu := FTabPopup;
+  FPages.OnContextPopup := @PagesContextPopup;
 
   FPages.ActivePageIndex := 0;
 
@@ -1294,6 +1312,42 @@ begin
   finally
     Dialog.Free;
   end;
+end;
+
+procedure TMNoteTasksPanel.PagesContextPopup(Sender: TObject; MousePos: TPoint;
+  var Handled: Boolean);
+var
+  Idx: Integer;
+begin
+  Idx := FPages.IndexOfPageAt(MousePos.X, MousePos.Y);
+  if (Idx >= 0) and (Idx < FPages.PageCount) then
+    FPagesTargetTab := FPages.Pages[Idx]
+  else
+    FPagesTargetTab := FPages.ActivePage;
+  Handled := False;
+end;
+
+procedure TMNoteTasksPanel.HideSubTabClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  if FPagesTargetTab = nil then
+    Exit;
+  FPagesTargetTab.TabVisible := False;
+  for I := 0 to FPages.PageCount - 1 do
+    if FPages.Pages[I].TabVisible then
+    begin
+      FPages.ActivePage := FPages.Pages[I];
+      Break;
+    end;
+end;
+
+procedure TMNoteTasksPanel.ShowAllSubTabsClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to FPages.PageCount - 1 do
+    FPages.Pages[I].TabVisible := True;
 end;
 
 procedure TMNoteTasksPanel.NewTask(Sender: TObject);

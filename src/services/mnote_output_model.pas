@@ -9,7 +9,7 @@ uses
 
 type
   TMNoteOutputChannel = (mocBuild, mocAI, mocSearch, mocDatabase,
-    mocPython, mocAgent);
+    mocPython, mocAgent, mocLog);
   TMNoteOutputChangedEvent = procedure(Sender: TObject;
     AChannel: TMNoteOutputChannel) of object;
 
@@ -100,8 +100,9 @@ begin
     mocSearch: Result := 'Search';
     mocDatabase: Result := 'Database';
     mocPython: Result := 'Python';
+    mocAgent: Result := 'Agent';
   else
-    Result := 'Agent';
+    Result := 'Log';
   end;
 end;
 

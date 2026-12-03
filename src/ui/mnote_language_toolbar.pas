@@ -26,6 +26,7 @@ type
     procedure Initialize(AParent: TPanel; ARegistry: TMNoteCommandRegistry);
     procedure SetProfile(AProfile: TMNoteLanguageProfile);
     property ProfileID: string read FProfileID;
+    property Panel: TPanel read FPanel;
   end;
 
 implementation

@@ -83,10 +83,6 @@ object frmmainJSON: TfrmmainJSON
             Width = 228
             Align = alClient
             ColCount = 2
-            Columns = <            
-              item
-                Title.Caption = 'Name'
-              end>
             DefaultColWidth = 104
             FixedRows = 0
             RowCount = 1

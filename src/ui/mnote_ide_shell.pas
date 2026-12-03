@@ -35,6 +35,9 @@ type
     FBottomPanel: TPanel;
     FBottomSplitter: TSplitter;
     FBottomPages: TPageControl;
+    FPanelHidePopup: TPopupMenu;
+    FPopupTargetControl: TControl;
+    FPopupTargetTab: TTabSheet;
     FSearchPage: TTabSheet;
     FSearchResultsList: TListView;
     FProblemsPage: TTabSheet;
@@ -63,10 +66,14 @@ type
       AKind: TMNoteToolWindowKind; AVisible: Boolean);
     procedure ActivateToolWindow(AKind: TMNoteToolWindowKind);
     procedure UpdatePanelVisibility;
+    procedure PanelHidePopupHandler(Sender: TObject);
+    procedure PanelContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
     procedure CreateStatusBar;
     procedure EditorStatusChanged(Sender: TObject; Changes: TSynStatusChanges);
     procedure RefreshStatus;
     function LanguageFromFile(const AFileName: string): string;
+    function KindForTabSheet(ATab: TTabSheet; out AKind: TMNoteToolWindowKind): Boolean;
+    procedure TabHidePopupHandler(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -226,6 +233,83 @@ begin
     twkTerminal: FBottomPages.ActivePage := FTerminalPage;
     twkTaskList: FBottomPages.ActivePage := FTaskListPage;
   end;
+end;
+
+function TMNoteIDEShell.KindForTabSheet(ATab: TTabSheet;
+  out AKind: TMNoteToolWindowKind): Boolean;
+begin
+  Result := True;
+  if ATab = FSolutionPage then AKind := twkSolution
+  else if ATab = FFilesPage then AKind := twkFiles
+  else if ATab = FDatabasePage then AKind := twkDatabase
+  else if ATab = FAIPage then AKind := twkAI
+  else if ATab = FTasksPage then AKind := twkTasks
+  else if ATab = FPropertiesPage then AKind := twkProperties
+  else if ATab = FChangesPage then AKind := twkChanges
+  else if ATab = FMonitorPage then AKind := twkAIMonitor
+  else if ATab = FComponentsLabPage then AKind := twkComponentsLab
+  else if ATab = FSearchPage then AKind := twkSearch
+  else if ATab = FProblemsPage then AKind := twkProblems
+  else if ATab = FOutputPage then AKind := twkOutput
+  else if ATab = FTerminalPage then AKind := twkTerminal
+  else if ATab = FTaskListPage then AKind := twkTaskList
+  else Result := False;
+end;
+
+procedure TMNoteIDEShell.PanelContextPopup(Sender: TObject; MousePos: TPoint;
+  var Handled: Boolean);
+var
+  PC: TPageControl;
+  Idx: Integer;
+begin
+  FPopupTargetTab := nil;
+  if Sender is TControl then
+    FPopupTargetControl := TControl(Sender);
+  if Sender is TPageControl then
+  begin
+    PC := TPageControl(Sender);
+    Idx := PC.IndexOfPageAt(MousePos.X, MousePos.Y);
+    if (Idx >= 0) and (Idx < PC.PageCount) then
+      FPopupTargetTab := PC.Pages[Idx]
+    else
+      FPopupTargetTab := PC.ActivePage;
+  end;
+  if (FPanelHidePopup <> nil) and (FPanelHidePopup.Items.Count >= 2) then
+    FPanelHidePopup.Items[0].Visible := (FPopupTargetTab <> nil);
+  Handled := False;
+end;
+
+procedure TMNoteIDEShell.TabHidePopupHandler(Sender: TObject);
+var
+  Kind: TMNoteToolWindowKind;
+begin
+  if (FPopupTargetTab <> nil) and KindForTabSheet(FPopupTargetTab, Kind) then
+  begin
+    FWindowManager.Hide(Kind);
+    UpdatePanelVisibility;
+  end;
+end;
+
+procedure TMNoteIDEShell.PanelHidePopupHandler(Sender: TObject);
+var
+  Kind: TMNoteToolWindowKind;
+begin
+  if (FPopupTargetControl = FLeftPanel) or (FPopupTargetControl = FLeftPages) then
+  begin
+    for Kind in [twkSolution, twkFiles, twkDatabase] do
+      FWindowManager.Hide(Kind);
+  end
+  else if (FPopupTargetControl = FRightPanel) or (FPopupTargetControl = FRightPages) then
+  begin
+    for Kind in [twkAI, twkTasks, twkProperties, twkChanges, twkAIMonitor, twkComponentsLab] do
+      FWindowManager.Hide(Kind);
+  end
+  else if (FPopupTargetControl = FBottomPanel) or (FPopupTargetControl = FBottomPages) then
+  begin
+    for Kind in [twkSearch, twkProblems, twkOutput, twkTerminal, twkTaskList] do
+      FWindowManager.Hide(Kind);
+  end;
+  UpdatePanelVisibility;
 end;
 
 procedure TMNoteIDEShell.UpdatePanelVisibility;
@@ -678,6 +762,29 @@ begin
   FWindowManager.Show(twkTaskList);
   CreateStatusBar;
   UpdatePanelVisibility;
+
+    FPanelHidePopup := TPopupMenu.Create(Self);
+  with FPanelHidePopup.Items do
+  begin
+    Add(TMenuItem.Create(FPanelHidePopup));
+    Items[0].Caption := 'Hide Tab';
+    Items[0].OnClick := @TabHidePopupHandler;
+    Add(TMenuItem.Create(FPanelHidePopup));
+    Items[1].Caption := 'Hide Panel';
+    Items[1].OnClick := @PanelHidePopupHandler;
+  end;
+  FLeftPanel.PopupMenu := FPanelHidePopup;
+  FLeftPages.PopupMenu := FPanelHidePopup;
+  FLeftPanel.OnContextPopup := @PanelContextPopup;
+  FLeftPages.OnContextPopup := @PanelContextPopup;
+  FRightPanel.PopupMenu := FPanelHidePopup;
+  FRightPages.PopupMenu := FPanelHidePopup;
+  FRightPanel.OnContextPopup := @PanelContextPopup;
+  FRightPages.OnContextPopup := @PanelContextPopup;
+  FBottomPanel.PopupMenu := FPanelHidePopup;
+  FBottomPages.PopupMenu := FPanelHidePopup;
+  FBottomPanel.OnContextPopup := @PanelContextPopup;
+  FBottomPages.OnContextPopup := @PanelContextPopup;
 end;
 
 end.

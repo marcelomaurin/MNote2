@@ -1,82 +1,110 @@
 object frmconfPython: TfrmconfPython
   Left = 400
-  Height = 225
+  Height = 290
   Top = 300
-  Width = 370
+  Width = 460
   Caption = 'Configuração do Python'
-  ClientHeight = 225
-  ClientWidth = 370
+  ClientHeight = 290
+  ClientWidth = 460
   Position = poMainFormCenter
   LCLVersion = '4.4.0.0'
   OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  object Label1: TLabel
+    Left = 16
+    Height = 15
+    Top = 14
+    Width = 180
+    Caption = 'Versões Python detectadas:'
+    ParentColor = False
+  end
+  object cbDetectedPython: TComboBox
+    Left = 16
+    Height = 23
+    Top = 34
+    Width = 316
+    ItemHeight = 15
+    Style = csDropDownList
+    TabOrder = 0
+    OnChange = cbDetectedPythonChange
+  end
+  object btAutoDetect: TButton
+    Left = 340
+    Height = 25
+    Top = 33
+    Width = 104
+    Caption = 'Auto Detectar'
+    TabOrder = 1
+    OnClick = btAutoDetectClick
+  end
   object Label6: TLabel
     Left = 16
     Height = 15
-    Top = 16
-    Width = 64
-    Caption = 'DLL Python:'
+    Top = 70
+    Width = 140
+    Caption = 'DLL / Executável Python:'
     ParentColor = False
   end
   object edDLLPATH: TFileNameEdit
     Left = 16
     Height = 23
     Hint = 'DLL PATH Python'
-    Top = 36
-    Width = 336
+    Top = 90
+    Width = 428
     FilterIndex = 0
     HideDirectories = False
     ButtonWidth = 18
     NumGlyphs = 1
     MaxLength = 0
-    TabOrder = 0
-    TextHint = 'DLL PATH Python'
+    TabOrder = 2
+    TextHint = 'DLL ou executável Python'
   end
   object chkUsePythonConnector: TCheckBox
     Left = 16
     Height = 19
-    Top = 74
-    Width = 225
+    Top = 128
+    Width = 240
     Caption = 'Usar componente Python do CHATGPT'
-    TabOrder = 1
+    TabOrder = 3
   end
   object cbPythonExecutionMode: TComboBox
     Left = 16
     Height = 23
-    Top = 106
-    Width = 150
+    Top = 158
+    Width = 170
     ItemHeight = 15
     Items.Strings = (
       'DLL/SO'
       'Processo'
     )
     Style = csDropDownList
-    TabOrder = 2
+    TabOrder = 4
   end
   object btTestarPython: TButton
     Left = 16
     Height = 25
-    Top = 144
-    Width = 100
+    Top = 196
+    Width = 110
     Caption = 'Testar Python'
-    TabOrder = 3
+    TabOrder = 5
     OnClick = btTestarPythonClick
   end
   object btSave: TButton
-    Left = 277
+    Left = 369
     Height = 25
-    Top = 184
+    Top = 248
     Width = 75
     Caption = 'Salvar'
-    TabOrder = 4
+    TabOrder = 6
     OnClick = btSaveClick
   end
   object btCancel: TButton
-    Left = 190
+    Left = 282
     Height = 25
-    Top = 184
+    Top = 248
     Width = 75
     Caption = 'Cancelar'
-    TabOrder = 5
+    TabOrder = 7
     OnClick = btCancelClick
   end
 end

@@ -1499,14 +1499,6 @@ object frmMNote: TfrmMNote
         Caption = 'ImgJSON'
         OnClick = miIMGJSONClick
       end
-      object miToolsFalar: TMenuItem
-        Caption = 'ToolsFalar'
-        OnClick = miToolsFalarClick
-      end
-      object MenuItem21: TMenuItem
-        Caption = 'ToolsOuvir'
-        OnClick = MenuItem21Click
-      end
       object Separator4: TMenuItem
         Caption = '-'
       end
@@ -1529,6 +1521,69 @@ object frmMNote: TfrmMNote
       object miDiagnosticoPython: TMenuItem
         Caption = 'Diagnóstico Python'
         OnClick = miDiagnosticoPythonClick
+      end
+      object miPromptCMD: TMenuItem
+        Caption = 'Prompt CMD'
+        OnClick = miPromptCMDClick
+      end
+      object miHashToolsSep: TMenuItem
+        Caption = '-'
+      end
+      object miMD5Tool: TMenuItem
+        Caption = 'MD5'
+        object miMD5FromEditor: TMenuItem
+          Caption = 'Gerar da aba/seleção (copiar)'
+          OnClick = miHashFromEditorClick
+          Tag = 0
+        end
+        object miMD5FromFile: TMenuItem
+          Caption = 'Gerar de arquivo...'
+          OnClick = miHashFromFileClick
+          Tag = 0
+        end
+      end
+      object miSHA1Tool: TMenuItem
+        Caption = 'SHA-1'
+        object miSHA1FromEditor: TMenuItem
+          Caption = 'Gerar da aba/seleção (copiar)'
+          OnClick = miHashFromEditorClick
+          Tag = 1
+        end
+        object miSHA1FromFile: TMenuItem
+          Caption = 'Gerar de arquivo...'
+          OnClick = miHashFromFileClick
+          Tag = 1
+        end
+      end
+      object miSHA256Tool: TMenuItem
+        Caption = 'SHA-256'
+        object miSHA256FromEditor: TMenuItem
+          Caption = 'Gerar da aba/seleção (copiar)'
+          OnClick = miHashFromEditorClick
+          Tag = 2
+        end
+        object miSHA256FromFile: TMenuItem
+          Caption = 'Gerar de arquivo...'
+          OnClick = miHashFromFileClick
+          Tag = 2
+        end
+      end
+      object miSHA512Tool: TMenuItem
+        Caption = 'SHA-512'
+        object miSHA512FromEditor: TMenuItem
+          Caption = 'Gerar da aba/seleção (copiar)'
+          OnClick = miHashFromEditorClick
+          Tag = 3
+        end
+        object miSHA512FromFile: TMenuItem
+          Caption = 'Gerar de arquivo...'
+          OnClick = miHashFromFileClick
+          Tag = 3
+        end
+      end
+      object miHashGenerator: TMenuItem
+        Caption = 'Gerador de Hash Completo...'
+        OnClick = miHashGeneratorClick
       end
     end
     object mnSetup: TMenuItem
@@ -1592,6 +1647,13 @@ object frmMNote: TfrmMNote
       object mnDesktopCenterW: TMenuItem
         Caption = 'Desktop Center'
         OnClick = mnDesktopCenterWClick
+      end
+      object mnSepW: TMenuItem
+        Caption = '-'
+      end
+      object mnWindowManagerW: TMenuItem
+        Caption = 'Janelas Abertas...'
+        OnClick = mnWindowManagerWClick
       end
     end
     object MenuItem10: TMenuItem

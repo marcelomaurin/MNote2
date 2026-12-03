@@ -1,6 +1,7 @@
 unit confpython;
 
 {$mode ObjFPC}{$H+}
+{$codepage utf8}
 
 interface
 
@@ -13,18 +14,26 @@ type
   { TfrmconfPython }
 
   TfrmconfPython = class(TForm)
+    btAutoDetect: TButton;
     btSave: TButton;
     btCancel: TButton;
+    cbDetectedPython: TComboBox;
+    Label1: TLabel;
     Label6: TLabel;
     edDLLPATH: TFileNameEdit;
     chkUsePythonConnector: TCheckBox;
     cbPythonExecutionMode: TComboBox;
     btTestarPython: TButton;
+    procedure btAutoDetectClick(Sender: TObject);
     procedure btCancelClick(Sender: TObject);
     procedure btSaveClick(Sender: TObject);
+    procedure cbDetectedPythonChange(Sender: TObject);
     procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
     procedure btTestarPythonClick(Sender: TObject);
   private
+    FDetectedList: TStringList;
+    procedure PopulateDetectedPythons(AUpdatePathIfEmpty: Boolean);
     procedure PythonExecutionModeChange(Sender: TObject);
     function ValidateControls(out AError: string): Boolean;
   public
@@ -52,16 +61,59 @@ begin
 
   if chkUsePythonConnector.Checked and (Trim(edDLLPATH.Text) = '') then
   begin
-    if ResolveBundledPythonPath(cbPythonExecutionMode.ItemIndex) <> '' then
-      edDLLPATH.Text := ResolveBundledPythonPath(cbPythonExecutionMode.ItemIndex)
-    else
+    PopulateDetectedPythons(True);
+    if Trim(edDLLPATH.Text) = '' then
     begin
-      AError := 'Informe a DLL do Python ou o executável python/python3.';
-      Exit(False);
+      if ResolveBundledPythonPath(cbPythonExecutionMode.ItemIndex) <> '' then
+        edDLLPATH.Text := ResolveBundledPythonPath(cbPythonExecutionMode.ItemIndex)
+      else
+      begin
+        AError := 'Informe a DLL do Python ou o executável python/python3.';
+        Exit(False);
+      end;
     end;
   end;
 
   Result := True;
+end;
+
+procedure TfrmconfPython.PopulateDetectedPythons(AUpdatePathIfEmpty: Boolean);
+var
+  I: Integer;
+begin
+  if FDetectedList = nil then
+    FDetectedList := TStringList.Create;
+
+  cbDetectedPython.Items.Clear;
+  DetectSystemPythons(cbPythonExecutionMode.ItemIndex, FDetectedList);
+  for I := 0 to FDetectedList.Count - 1 do
+    cbDetectedPython.Items.Add(FDetectedList.Names[I]);
+
+  if cbDetectedPython.Items.Count > 0 then
+  begin
+    cbDetectedPython.ItemIndex := 0;
+    if AUpdatePathIfEmpty or (Trim(edDLLPATH.Text) = '') then
+      edDLLPATH.Text := FDetectedList.ValueFromIndex[0];
+  end;
+end;
+
+procedure TfrmconfPython.btAutoDetectClick(Sender: TObject);
+begin
+  PopulateDetectedPythons(True);
+  if FDetectedList.Count > 0 then
+    ShowMessage('Python detectado (' + IntToStr(FDetectedList.Count) + ' opção(ões)):' +
+      LineEnding + cbDetectedPython.Text)
+  else
+    ShowMessage('Nenhuma instalação Python foi encontrada automaticamente no sistema.');
+end;
+
+procedure TfrmconfPython.cbDetectedPythonChange(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  Idx := cbDetectedPython.ItemIndex;
+  if (FDetectedList <> nil) and (Idx >= 0) and (Idx < FDetectedList.Count) then
+    edDLLPATH.Text := FDetectedList.ValueFromIndex[Idx];
 end;
 
 procedure TfrmconfPython.btSaveClick(Sender: TObject);
@@ -92,10 +144,13 @@ begin
     if BundledPath <> '' then
       edDLLPATH.Text := BundledPath;
   end;
+  PopulateDetectedPythons(Trim(edDLLPATH.Text) = '');
 end;
 
 procedure TfrmconfPython.FormCreate(Sender: TObject);
 begin
+  FDetectedList := TStringList.Create;
+
   if (FSetMain.PythonExecutionMode >= 0) and
      (FSetMain.PythonExecutionMode <= 1) then
     cbPythonExecutionMode.ItemIndex := FSetMain.PythonExecutionMode
@@ -106,6 +161,13 @@ begin
     edDLLPATH.Text := ResolveBundledPythonPath(cbPythonExecutionMode.ItemIndex);
   chkUsePythonConnector.Checked := FSetMain.UsePythonConnector;
   cbPythonExecutionMode.OnChange := @PythonExecutionModeChange;
+
+  PopulateDetectedPythons(Trim(edDLLPATH.Text) = '');
+end;
+
+procedure TfrmconfPython.FormDestroy(Sender: TObject);
+begin
+  FreeAndNil(FDetectedList);
 end;
 
 procedure TfrmconfPython.btCancelClick(Sender: TObject);
