@@ -173,6 +173,8 @@ type
     function TestDatabaseConnection: Boolean;
     function CreateProjectFiles: Boolean;
     function LegacyDatabasePath: string;
+    function ProjectSQLitePath: string;
+    function AskAIResponsive(const APrompt, ADevMsg: string; out AResponse: string): Boolean;
     procedure SaveConnectionDefaults;
     procedure DatabaseTypeChange(Sender: TObject);
     procedure PopulateDefaultDatabaseFields;
@@ -574,6 +576,30 @@ begin
     Trim(edproject.Text) + '.db';
 end;
 
+function TfrmNewProject.ProjectSQLitePath: string;
+begin
+  { Banco da aplicação do projeto: <destino>\db\<nome>.db (não o banco global do MNote). }
+  if (Trim(deTarget.Text) = '') or (Trim(edproject.Text) = '') then
+    Exit(FSetMain.BancoSQLite);
+  Result := IncludeTrailingPathDelimiter(ExpandFileName(Trim(deTarget.Text))) +
+    'db' + PathDelim + LowerCase(Trim(edproject.Text)) + '.db';
+end;
+
+function TfrmNewProject.AskAIResponsive(const APrompt, ADevMsg: string; out AResponse: string): Boolean;
+var
+  OldCursor: TCursor;
+begin
+  OldCursor := Screen.Cursor;
+  Screen.Cursor := crHourGlass;
+  Enabled := False;
+  try
+    Result := MNoteAI.SendQuestionPumped(APrompt, ADevMsg, AResponse);
+  finally
+    Enabled := True;
+    Screen.Cursor := OldCursor;
+  end;
+end;
+
 function TfrmNewProject.ProjectFileName: string;
 begin
   Result := ChangeFileExt(LegacyDatabasePath, '.mnoteproj.json');
@@ -617,6 +643,8 @@ begin
     LibraryPath := ExpandFileName(ExeDir + '..\libs\sqlite\win32\sqlite3.dll');
   {$ENDIF}
 
+  if (cbDataBase.ItemIndex = 2) and (Trim(edBancoPost.Text) <> '') then
+    ForceDirectories(ExtractFileDir(ExpandFileName(Trim(edBancoPost.Text))));
   if not ForceDirectories(Root) or (CreateGUID(StageID) <> 0) then
   begin
     MessageHint(MNoteUI('Não foi possível preparar a pasta do projeto.'));
@@ -843,10 +871,7 @@ begin
       begin
         edHostNamePost.Text := '';
         edSchemaPost.Text := '';
-        if Trim(FSetMain.BancoSQLite) <> '' then
-          edBancoPost.Text := FSetMain.BancoSQLite
-        else
-          edBancoPost.Text := LegacyDatabasePath;
+        edBancoPost.Text := ProjectSQLitePath;
         edusuarioPost.Text := '';
         edPasswrdPost.Text := '';
       end;
@@ -989,8 +1014,8 @@ begin
   if CreateProjectFiles then
   begin
     SaveConnectionDefaults;
+    { Close em formulário modal redefine ModalResult para mrCancel; basta definir mrOk. }
     ModalResult := mrOk;
-    Close;
   end;
 end;
 
@@ -1018,7 +1043,7 @@ begin
     [Trim(edproject.Text), Trim(edPropose.Text), cbDataBase.Text, Trim(deTarget.Text)]);
   DevMsg := 'Responda em texto limpo estruturado, pronto para documentação técnica de projeto.';
 
-  if MNoteAI.SendQuestion(Prompt, DevMsg, Response) and (Trim(Response) <> '') then
+  if AskAIResponsive(Prompt, DevMsg, Response) and (Trim(Response) <> '') then
   begin
     mespec.Text := Trim(Response);
     FLblAISpecStatus.Caption := MNoteUI('Especificação gerada com IA. Revise ou edite antes de avançar.');
@@ -1092,7 +1117,7 @@ begin
       if not (Data is TJSONArray) then Exit;
       Arr := TJSONArray(Data);
       if Arr.Count = 0 then Exit;
-      if Arr.Count > 8 then Exit;
+      if Arr.Count > 12 then Exit;
       SetLength(Tasks, Arr.Count);
       for I := 0 to Arr.Count - 1 do
       begin
@@ -1153,14 +1178,15 @@ begin
     'Com base no projeto "%s" (modo: %s), proposta "%s", banco "%s", stack/infraestrutura:' + LineEnding +
     '%s' + LineEnding + 'e especificação:' + LineEnding +
     '%s' + LineEnding + LineEnding +
-    'Gere de 5 a 8 atividades práticas para o gerenciamento do projeto em JSON array puro, ' +
+    'Cubra TODOS os componentes citados (aplicações, portal web, banco, infraestrutura/implantação). ' +
+    'Gere de 5 a 10 atividades práticas para o gerenciamento do projeto em JSON array puro, ' +
     'com objetos contendo: "title", "description", "priority" ("alta"|"normal"|"baixa"), "area".',
     [Trim(edproject.Text),
      IfThen((FRgProjectMode <> nil) and (FRgProjectMode.ItemIndex = 1), 'Importar projeto existente', 'Novo projeto'),
      Trim(edPropose.Text), cbDataBase.Text, BuildStackSummaryText, Trim(mespec.Text)]);
   DevMsg := 'Retorne somente um array JSON válido sem markdown.';
 
-  if MNoteAI.SendQuestion(Prompt, DevMsg, Response) and ParseAITasksJSON(Response) then
+  if AskAIResponsive(Prompt, DevMsg, Response) and ParseAITasksJSON(Response) then
     FLblAITasksStatus.Caption := Format(MNoteUI('%d atividades geradas com IA.'), [Length(FWizardTasks)])
   else
   begin
@@ -1261,6 +1287,9 @@ begin
       end;
     2: // SQLite
       begin
+        if (Trim(edBancoPost.Text) = '') or SameText(Trim(edBancoPost.Text), Trim(FSetMain.BancoSQLite)) or
+          SameText(Trim(edBancoPost.Text), LegacyDatabasePath) then
+          edBancoPost.Text := ProjectSQLitePath;
         Label6.Visible := False;
         edHostNamePost.Visible := False;
         Label10.Visible := False;

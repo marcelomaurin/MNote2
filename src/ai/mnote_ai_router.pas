@@ -106,6 +106,9 @@ begin
     aikImage:
       begin Result.Role := airImage;
         Result.Reason := 'Tarefas de imagem e visão pertencem ao perfil Imagem.'; end;
+    aikTaskExecution:
+      begin Result.Role := airManagement;
+        Result.Reason := 'Execução de tarefa do projeto pertence à Gestão.'; end;
     aikPlanning:
       begin Result.Role := airManagement;
         Result.Reason := 'Planejamento autônomo pertence à Gestão.'; end;

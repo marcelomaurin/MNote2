@@ -63,10 +63,19 @@ type
     FlvAPIs: TListView;
     FmeAPISpec: TMemo;
 
+    // Aba: Servidores & Alvos de implantação
+    FServersTab: TTabSheet;
+    FlvServers: TListView;
+
     // Aba 6: Orquestrador IA
     FOrchestratorTab: TTabSheet;
     FlblOrchestratorStatus: TLabel;
     FmeOrchestratorLog: TMemo;
+    FAutoRun: Boolean;
+    FAutoRunSteps: Integer;
+    FAutoRunStartedQuietly: Boolean;
+    FConsecutiveFailures: Integer;
+    FRunningTaskID: string;
 
     // Eventos
     FOnPlanRequested: TMNotePlanRequestEvent;
@@ -83,6 +92,7 @@ type
     procedure BuildRequirementsTab;
     procedure BuildDatabaseTab;
     procedure BuildAPIsTab;
+    procedure BuildServersTab;
     procedure BuildOrchestratorTab;
 
     // Atualização de dados
@@ -91,6 +101,14 @@ type
     procedure RefreshRequirements;
     procedure RefreshDatabase;
     procedure RefreshAPIs;
+    procedure RefreshServers;
+    function ServersArray(ACreate: Boolean): TJSONArray;
+    function SelectedServerRef(out AServer, ATarget: Integer): Boolean;
+    procedure AddServerClick(Sender: TObject);
+    procedure AddServerTargetClick(Sender: TObject);
+    procedure EditServerClick(Sender: TObject);
+    procedure DeleteServerClick(Sender: TObject);
+    function ServersPromptText: string;
     procedure RefreshOrchestrator;
 
     // Handlers de tarefas
@@ -142,6 +160,25 @@ type
     procedure OrchestratorStep1Click(Sender: TObject);
     procedure OrchestratorStep2Click(Sender: TObject);
     procedure OrchestratorStep3Click(Sender: TObject);
+    procedure OrchestratorAutoRunClick(Sender: TObject);
+    procedure OrchestratorStopClick(Sender: TObject);
+    procedure AutoRunAsync(Data: PtrInt);
+    procedure RunNextTask;
+    function StartTaskExecution(AIndex: Integer): Boolean;
+    procedure RegisterTaskFailure(const ATaskID, AReason: string);
+    procedure OrchLog(const AText: string);
+    function ProjectRootDir: string;
+    function TaskIndexByID(const AID: string): Integer;
+    function LastDescendantIndex(AIndex: Integer): Integer;
+    function ParentTaskIndex(AIndex: Integer): Integer;
+    function NextTaskID: string;
+    function NextExecutableTaskIndex: Integer;
+    function EnsureTaskStatus(const AID, ATarget: string): Boolean;
+    procedure RollUpParents(AIndex: Integer);
+    function ListProjectFilesText(AMax: Integer): string;
+    function ProjectSchemaText(ALimit: Integer): string;
+    function FileOwnerTaskID(const ARelPath, AExceptTaskID: string): string;
+    function FilesOwnedByOtherTasks(const ATaskID: string): string;
 
     function SelectedTask: TJSONObject;
     function SelectedTaskIndex: Integer;
@@ -161,6 +198,12 @@ type
     procedure ShowObjectivesTab;
     procedure ShowTasksTab;
     function ReviewAndApplyPlan(const AJSON, AInput: string; ARevision: Boolean; out AError: string): Boolean;
+    { Execução de tarefas por IA: aplica o contrato JSON (arquivos + subtarefas). }
+    function ApplyTaskExecutionResult(const ATaskID, AResponse: string; out AMessage: string): Boolean;
+    procedure TaskExecutionFailed(const ATaskID, AError: string);
+    procedure ContinueAutoRun;
+    procedure StopAutoRun(const AReason: string);
+    property AutoRunning: Boolean read FAutoRun;
 
     property Service: TMNoteProjectService read FService;
     property OnPlanRequested: TMNotePlanRequestEvent read FOnPlanRequested write FOnPlanRequested;
@@ -174,7 +217,7 @@ type
 implementation
 
 uses
-  mquery2, setmain;
+  FileUtil, mquery2, setmain;
 
 procedure AddColumn(AList: TListView; const ACaption: string; AWidth: Integer);
 begin
@@ -309,6 +352,7 @@ begin
   BuildRequirementsTab;
   BuildDatabaseTab;
   BuildAPIsTab;
+  BuildServersTab;
   BuildOrchestratorTab;
 
   FTabPopup := TPopupMenu.Create(Self);
@@ -776,7 +820,7 @@ begin
   TopPnl := TPanel.Create(Self);
   TopPnl.Parent := FOrchestratorTab;
   TopPnl.Align := alTop;
-  TopPnl.Height := 90;
+  TopPnl.Height := 96;
   TopPnl.BevelOuter := bvNone;
 
   FlblOrchestratorStatus := TLabel.Create(Self);
@@ -796,8 +840,17 @@ begin
   Btn.Parent := TopPnl; Btn.Caption := '3️⃣ Executar Próxima Tarefa com IA';
   Btn.Left := 382; Btn.Top := 36; Btn.Width := 220; Btn.OnClick := @OrchestratorStep3Click;
 
+  Btn := TButton.Create(Self);
+  Btn.Parent := TopPnl; Btn.Caption := '▶ Executar Todas (automático)';
+  Btn.Left := 10; Btn.Top := 62; Btn.Width := 200; Btn.OnClick := @OrchestratorAutoRunClick;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := TopPnl; Btn.Caption := '■ Parar';
+  Btn.Left := 216; Btn.Top := 62; Btn.Width := 100; Btn.OnClick := @OrchestratorStopClick;
+
   Lbl := TLabel.Create(Self);
-  Lbl.Parent := FOrchestratorTab; Lbl.Align := alTop; Lbl.BorderSpacing.Around := 6;
+  Lbl.Parent := FOrchestratorTab; Lbl.Top := TopPnl.Top + TopPnl.Height + 1;
+  Lbl.Align := alTop; Lbl.BorderSpacing.Around := 6;
   Lbl.Caption := 'Log da Orquestração e Orientações da IA:';
 
   FmeOrchestratorLog := TMemo.Create(Self);
@@ -866,6 +919,7 @@ begin
   RefreshRequirements;
   RefreshDatabase;
   RefreshAPIs;
+  RefreshServers;
   RefreshOrchestrator;
 end;
 
@@ -1079,7 +1133,7 @@ begin
       begin
         Task := TasksArray.Objects[I];
         Status := LowerCase(Task.Get('status', ''));
-        if (Status = 'done') or (Status = 'concluida') then Inc(Done)
+        if (Status = 'done') or (Status = 'concluida') or (Status = 'completed') then Inc(Done)
         else if (Status = 'in_progress') or (Status = 'review') then Inc(InProg);
       end;
   end;
@@ -1087,13 +1141,17 @@ begin
   FlblOrchestratorStatus.Caption := Format('Projeto: %s | Total Tarefas: %d | Concluídas: %d | Em Andamento: %d',
     [FService.Project.Name, Total, Done, InProg]);
 
-  FmeOrchestratorLog.Lines.Clear;
+  if FAutoRun then
+    FlblOrchestratorStatus.Caption := FlblOrchestratorStatus.Caption + ' | EXECUÇÃO AUTOMÁTICA';
+  if FmeOrchestratorLog.Lines.Count > 0 then Exit;
   FmeOrchestratorLog.Lines.Add('=== FLUXO DE ORQUESTRAÇÃO POR IA ===');
   FmeOrchestratorLog.Lines.Add('1. Defina o Objetivo e Escopo na aba Objetivos.');
   FmeOrchestratorLog.Lines.Add('2. Cadastre ou gere os Requisitos Funcionais e Não Funcionais.');
   FmeOrchestratorLog.Lines.Add('3. Configure o Banco de Dados e as Web APIs para que a IA conheça o ecossistema.');
   FmeOrchestratorLog.Lines.Add('4. Gere a EAP e as tarefas usando o botão "Plano IA".');
   FmeOrchestratorLog.Lines.Add('5. Selecione qualquer tarefa e clique em "🤖 Implementar com IA" para gerar o código.');
+  FmeOrchestratorLog.Lines.Add('6. Ou use "Executar Todas": tarefas principais viram subtarefas e as subtarefas geram os arquivos.');
+  FmeOrchestratorLog.Lines.Add('');
 end;
 
 procedure TMNoteTasksPanel.SaveAndRefresh;
@@ -1503,96 +1561,6 @@ begin
   else SaveAndRefresh;
 end;
 
-function TMNoteTasksPanel.BuildTaskExecutionPrompt(ATask: TJSONObject): string;
-var
-  Lines: TStringList;
-  Agile: TJSONObject;
-  FRArray, NFRArray, DBArray, APIArray, FilesArray: TJSONArray;
-  I: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.Add('=== CONTEXTO DO PROJETO ===');
-    Lines.Add('Nome do Projeto: ' + FService.Project.Name);
-    if FService.Project.Goal <> '' then
-      Lines.Add('Objetivo Geral: ' + FService.Project.Goal);
-    if FService.Project.Scope <> '' then
-      Lines.Add('Escopo: ' + FService.Project.Scope);
-    if FService.Project.Constraints <> '' then
-      Lines.Add('Restrições / Não-Fazer: ' + FService.Project.Constraints);
-    if FService.Project.ExpectedDeliverables <> '' then
-      Lines.Add('Critérios de Sucesso: ' + FService.Project.ExpectedDeliverables);
-
-    Agile := SafeGetObject(FService.Project.ProjectData, 'agile_documents');
-    if Agile <> nil then
-    begin
-      FRArray := SafeGetArray(Agile, 'functional_requirements');
-      if (FRArray <> nil) and (FRArray.Count > 0) then
-      begin
-        Lines.Add('');
-        Lines.Add('=== REQUISITOS FUNCIONAIS ===');
-        for I := 0 to FRArray.Count - 1 do
-          Lines.Add('- ' + FRArray.Items[I].AsJSON);
-      end;
-
-      NFRArray := SafeGetArray(Agile, 'non_functional_requirements');
-      if (NFRArray <> nil) and (NFRArray.Count > 0) then
-      begin
-        Lines.Add('');
-        Lines.Add('=== REQUISITOS NÃO FUNCIONAIS ===');
-        for I := 0 to NFRArray.Count - 1 do
-          Lines.Add('- ' + NFRArray.Items[I].AsJSON);
-      end;
-
-      DBArray := SafeGetArray(Agile, 'database_connections');
-      if (DBArray <> nil) and (DBArray.Count > 0) then
-      begin
-        Lines.Add('');
-        Lines.Add('=== BANCOS DE DADOS E CONEXÕES ===');
-        for I := 0 to DBArray.Count - 1 do
-          Lines.Add('- ' + DBArray.Items[I].AsJSON);
-      end;
-
-      APIArray := SafeGetArray(Agile, 'external_apis');
-      if (APIArray <> nil) and (APIArray.Count > 0) then
-      begin
-        Lines.Add('');
-        Lines.Add('=== WEB APIS E ACESSOS EXTERNOS ===');
-        for I := 0 to APIArray.Count - 1 do
-          Lines.Add('- ' + APIArray.Items[I].AsJSON);
-      end;
-    end;
-
-    Lines.Add('');
-    Lines.Add('=== TAREFA ESPECÍFICA A IMPLEMENTAR ===');
-    Lines.Add('ID: ' + ATask.Get('id', ''));
-    Lines.Add('WBS: ' + ATask.Get('wbs', ''));
-    Lines.Add('Título: ' + ATask.Get('title', ''));
-    Lines.Add('Tipo: ' + ATask.Get('kind', 'code'));
-    Lines.Add('Prioridade: ' + ATask.Get('priority', 'medium'));
-    if ATask.Get('description', '') <> '' then
-      Lines.Add('Descrição: ' + ATask.Get('description', ''));
-    if ATask.Get('long_description', '') <> '' then
-      Lines.Add('Especificação Arquitetural: ' + ATask.Get('long_description', ''));
-    if ATask.Get('acceptance_criteria', '') <> '' then
-      Lines.Add('Critérios de Aceite: ' + ATask.Get('acceptance_criteria', ''));
-
-    FilesArray := SafeGetArray(ATask, 'files_affected');
-    if (FilesArray <> nil) and (FilesArray.Count > 0) then
-      Lines.Add('Arquivos Afetados: ' + FilesArray.AsJSON);
-
-    Lines.Add('');
-    Lines.Add('=== INSTRUÇÕES PARA A IA ===');
-    Lines.Add('Implemente o código completo para atender esta tarefa.');
-    Lines.Add('Gere código de produção, limpo, seguro e alinhado aos padrões do projeto.');
-    Lines.Add('Indique claramente onde o código deve ser inserido ou salvo.');
-
-    Result := Lines.Text;
-  finally
-    Lines.Free;
-  end;
-end;
-
 procedure TMNoteTasksPanel.ExecuteTaskAIClick(Sender: TObject);
 var
   Task: TJSONObject;
@@ -1605,9 +1573,13 @@ begin
     Exit;
   end;
 
-  Prompt := BuildTaskExecutionPrompt(Task);
-  if Assigned(FOnExecuteTaskAI) then
-    FOnExecuteTaskAI(Self, Task.Get('id', ''), Prompt);
+  if FAutoRun then
+  begin
+    MessageDlg('Tarefas', 'A execução automática está em andamento.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  Prompt := Task.Get('id', '');
+  StartTaskExecution(TaskIndexByID(Prompt));
 end;
 
 procedure TMNoteTasksPanel.GeneratePlan(Sender: TObject);
@@ -2190,34 +2162,1328 @@ begin
 end;
 
 procedure TMNoteTasksPanel.OrchestratorStep3Click(Sender: TObject);
-var
-  TasksArray: TJSONArray;
-  I: Integer;
-  Task: TJSONObject;
-  Status: string;
 begin
-  TasksArray := FService.Tasks.Tasks;
-  if (TasksArray = nil) or (TasksArray.Count = 0) then
+  if not EnsureProjectOpen then Exit;
+  if FAutoRun then Exit;
+  if (FService.Tasks.Tasks = nil) or (FService.Tasks.Tasks.Count = 0) then
   begin
     MessageDlg('Orquestrador', 'Nenhuma tarefa cadastrada. Execute o Passo 2 para gerar o plano EAP.', mtInformation, [mbOK], 0);
     Exit;
   end;
+  FAutoRunStartedQuietly := False;
+  RunNextTask;
+end;
 
-  for I := 0 to TasksArray.Count - 1 do
-    if TasksArray.Items[I] is TJSONObject then
+{ ===================== Execução de tarefas por IA ===================== }
+
+const
+  MaxAIFilesPerTask = 12;
+  MaxAIFileBytes = 256 * 1024;
+  MaxAutoRunSteps = 80;
+  MaxTaskAttempts = 2;
+
+function TaskLevelOf(ATask: TJSONObject): Integer;
+begin
+  Result := 1;
+  if ATask = nil then Exit;
+  try
+    Result := ATask.Get('level', 1);
+  except
+    Result := 1;
+  end;
+  if Result < 1 then Result := 1;
+end;
+
+function IsClosedTaskStatus(const AStatus: string): Boolean;
+begin
+  Result := SameText(AStatus, 'completed') or SameText(AStatus, 'canceled') or
+    SameText(AStatus, 'rejected') or SameText(AStatus, 'done') or
+    SameText(AStatus, 'concluida');
+end;
+
+{ Modelos menores costumam devolver JSON com quebras de linha cruas e barras
+  invertidas inválidas dentro de strings (código-fonte, caminhos Windows).
+  Esta rotina escapa esses caracteres somente dentro de literais string. }
+function RepairLooseJSON(const AText: string): string;
+var
+  I: Integer;
+  C: Char;
+  InString, Escaped: Boolean;
+begin
+  Result := '';
+  InString := False;
+  Escaped := False;
+  I := 1;
+  while I <= Length(AText) do
+  begin
+    C := AText[I];
+    if not InString then
     begin
-      Task := TasksArray.Objects[I];
-      Status := LowerCase(Task.Get('status', ''));
-      if (Status = 'planned') or (Status = 'suggested') or (Status = 'in_progress') then
+      if C = '"' then InString := True;
+      Result := Result + C;
+    end
+    else if Escaped then
+    begin
+      Escaped := False;
+      if C in ['"', '\', '/', 'b', 'f', 'n', 'r', 't', 'u'] then
+        Result := Result + C
+      else
+        Result := Result + '\' + C;
+    end
+    else
+      case C of
+        '\':
+          begin
+            Escaped := True;
+            Result := Result + C;
+          end;
+        '"':
+          begin
+            InString := False;
+            Result := Result + C;
+          end;
+        #10: Result := Result + '\n';
+        #13: Result := Result + '\r';
+        #9: Result := Result + '\t';
+      else
+        if Ord(C) < 32 then
+          Result := Result + ' '
+        else
+          Result := Result + C;
+      end;
+    Inc(I);
+  end;
+end;
+
+function ExtractTaskResultJSON(const AResponse: string; out AObj: TJSONObject;
+  out AError: string): Boolean;
+var
+  Text, Candidate: string;
+  StartIdx, EndIdx: Integer;
+  Data: TJSONData;
+begin
+  Result := False;
+  AObj := nil;
+  AError := '';
+  Text := Trim(AResponse);
+  StartIdx := Pos('{', Text);
+  EndIdx := LastDelimiter('}', Text);
+  if (StartIdx <= 0) or (EndIdx <= StartIdx) then
+  begin
+    AError := 'a resposta não contém um objeto JSON';
+    Exit;
+  end;
+  Candidate := Copy(Text, StartIdx, EndIdx - StartIdx + 1);
+  Data := nil;
+  try
+    Data := GetJSON(Candidate);
+  except
+    Data := nil;
+  end;
+  if Data = nil then
+    try
+      Data := GetJSON(RepairLooseJSON(Candidate));
+    except
+      on E: Exception do
       begin
-        if (FList <> nil) and (I < FList.Items.Count) then
-          FList.Items[I].Selected := True;
-        ExecuteTaskAIClick(Sender);
+        AError := 'JSON inválido: ' + E.Message;
+        Exit;
+      end;
+    end;
+  if not (Data is TJSONObject) then
+  begin
+    Data.Free;
+    AError := 'o JSON não é um objeto';
+    Exit;
+  end;
+  AObj := TJSONObject(Data);
+  Result := True;
+end;
+
+function NormalizeProjectRelativePath(const ARoot, APath: string; out ANormalized,
+  AError: string): Boolean;
+var
+  P, RootSlash: string;
+  Parts: TStringList;
+  I: Integer;
+begin
+  Result := False;
+  ANormalized := '';
+  P := Trim(StringReplace(APath, '\', '/', [rfReplaceAll]));
+  { Modelos às vezes devolvem o caminho absoluto dentro da pasta do projeto:
+    converte para relativo em vez de rejeitar. }
+  RootSlash := StringReplace(IncludeTrailingPathDelimiter(ARoot), '\', '/', [rfReplaceAll]);
+  if (RootSlash <> '/') and (Length(P) > Length(RootSlash)) and
+    SameText(Copy(P, 1, Length(RootSlash)), RootSlash) then
+    Delete(P, 1, Length(RootSlash));
+  while (P <> '') and (Copy(P, 1, 2) = './') do Delete(P, 1, 2);
+  if P = '' then begin AError := 'caminho vazio'; Exit; end;
+  if (P[1] = '/') or (Pos(':', P) > 0) then
+  begin
+    AError := 'caminho absoluto não permitido: ' + APath;
+    Exit;
+  end;
+  Parts := TStringList.Create;
+  try
+    Parts.Delimiter := '/';
+    Parts.StrictDelimiter := True;
+    Parts.DelimitedText := P;
+    for I := 0 to Parts.Count - 1 do
+      if (Parts[I] = '..') or (Parts[I] = '') or (Parts[I] = '.') then
+      begin
+        AError := 'caminho inválido: ' + APath;
+        Exit;
+      end;
+    if SameText(Parts[0], '.mnote') or SameText(Parts[0], '.git') then
+    begin
+      AError := 'pasta reservada: ' + APath;
+      Exit;
+    end;
+  finally
+    Parts.Free;
+  end;
+  if AnsiEndsText('.mnoteproj.json', P) then
+  begin
+    AError := 'o arquivo do projeto MNote não pode ser sobrescrito pela IA';
+    Exit;
+  end;
+  ANormalized := P;
+  Result := True;
+end;
+
+function TaskDeclaresFile(ATask: TJSONObject; const ARelPath: string): Boolean;
+var
+  Files: TJSONArray;
+  I: Integer;
+begin
+  Result := False;
+  Files := SafeGetArray(ATask, 'files_affected');
+  if Files = nil then Exit;
+  for I := 0 to Files.Count - 1 do
+    if (Files.Items[I].JSONType = jtString) and SameText(Files.Strings[I], ARelPath) then
+      Exit(True);
+end;
+
+function TMNoteTasksPanel.ProjectRootDir: string;
+begin
+  Result := '';
+  if FService.FileName <> '' then
+    Result := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(FService.FileName)));
+end;
+
+function TMNoteTasksPanel.TaskIndexByID(const AID: string): Integer;
+var
+  Arr: TJSONArray;
+  I: Integer;
+begin
+  Result := -1;
+  Arr := FService.Tasks.Tasks;
+  if Arr = nil then Exit;
+  for I := 0 to Arr.Count - 1 do
+    if (Arr.Items[I] is TJSONObject) and SameText(Arr.Objects[I].Get('id', ''), AID) then
+      Exit(I);
+end;
+
+function TMNoteTasksPanel.LastDescendantIndex(AIndex: Integer): Integer;
+var
+  Arr: TJSONArray;
+  L: Integer;
+begin
+  Arr := FService.Tasks.Tasks;
+  Result := AIndex;
+  if (Arr = nil) or (AIndex < 0) or (AIndex >= Arr.Count) then Exit;
+  L := TaskLevelOf(Arr.Objects[AIndex]);
+  while (Result + 1 < Arr.Count) and (Arr.Items[Result + 1] is TJSONObject) and
+    (TaskLevelOf(Arr.Objects[Result + 1]) > L) do
+    Inc(Result);
+end;
+
+function TMNoteTasksPanel.ParentTaskIndex(AIndex: Integer): Integer;
+var
+  Arr: TJSONArray;
+  L, I: Integer;
+begin
+  Result := -1;
+  Arr := FService.Tasks.Tasks;
+  if (Arr = nil) or (AIndex <= 0) or (AIndex >= Arr.Count) then Exit;
+  L := TaskLevelOf(Arr.Objects[AIndex]);
+  if L <= 1 then Exit;
+  for I := AIndex - 1 downto 0 do
+    if (Arr.Items[I] is TJSONObject) and (TaskLevelOf(Arr.Objects[I]) < L) then
+      Exit(I);
+end;
+
+function TMNoteTasksPanel.NextTaskID: string;
+var
+  Arr: TJSONArray;
+  I, N, MaxN: Integer;
+  ID: string;
+begin
+  MaxN := 0;
+  Arr := FService.Tasks.Tasks;
+  if Arr <> nil then
+    for I := 0 to Arr.Count - 1 do
+      if Arr.Items[I] is TJSONObject then
+      begin
+        ID := Arr.Objects[I].Get('id', '');
+        if (Length(ID) > 1) and (UpCase(ID[1]) = 'T') and
+          TryStrToInt(Copy(ID, 2, MaxInt), N) and (N > MaxN) then
+          MaxN := N;
+      end;
+  Result := 'T' + Format('%.3d', [MaxN + 1]);
+end;
+
+function TMNoteTasksPanel.NextExecutableTaskIndex: Integer;
+var
+  Arr: TJSONArray;
+  I: Integer;
+  Task: TJSONObject;
+  Status: string;
+begin
+  Result := -1;
+  Arr := FService.Tasks.Tasks;
+  if Arr = nil then Exit;
+  for I := 0 to Arr.Count - 1 do
+  begin
+    if not (Arr.Items[I] is TJSONObject) then Continue;
+    Task := Arr.Objects[I];
+    Status := LowerCase(Task.Get('status', 'draft'));
+    if IsClosedTaskStatus(Status) or (Status = 'blocked') then Continue;
+    { Tarefa com subtarefas é concluída pelo roll-up dos filhos. }
+    if LastDescendantIndex(I) > I then Continue;
+    if Task.Get('ai_attempts', 0) >= MaxTaskAttempts + 1 then Continue;
+    Exit(I);
+  end;
+end;
+
+procedure TMNoteTasksPanel.OrchLog(const AText: string);
+begin
+  if FmeOrchestratorLog = nil then Exit;
+  FmeOrchestratorLog.Lines.Add(FormatDateTime('hh:nn:ss', Now) + '  ' + AText);
+  FmeOrchestratorLog.SelStart := Length(FmeOrchestratorLog.Text);
+end;
+
+function TMNoteTasksPanel.EnsureTaskStatus(const AID, ATarget: string): Boolean;
+var
+  Guard, Idx: Integer;
+  Status: string;
+  Action: TAIProjectTaskAction;
+  Task: TJSONObject;
+begin
+  Result := False;
+  for Guard := 1 to 8 do
+  begin
+    Idx := TaskIndexByID(AID);
+    if Idx < 0 then Exit;
+    Task := FService.Tasks.Tasks.Objects[Idx];
+    Status := LowerCase(Task.Get('status', 'draft'));
+    if Status = ATarget then Exit(True);
+    if Status = 'draft' then Action := taConfirmTask
+    else if (Status = 'confirmed') or (Status = 'reopened') then Action := taStartTask
+    else if Status = 'in_progress' then
+    begin
+      if ATarget = 'completed' then Action := taFinishTask else Exit(True);
+    end
+    else if Status = 'revision_requested' then Action := taBlockTask
+    else if Status = 'blocked' then Action := taUnblockTask
+    else if IsClosedTaskStatus(Status) then Action := taReopenTask
+    else
+    begin
+      { Status fora do fluxo do núcleo (planned/suggested...): normaliza. }
+      Task.Strings['status'] := 'confirmed';
+      Continue;
+    end;
+    if not FService.ApplyTaskAction(AID, 'AI Agent', Action, 'Orquestrador IA', '') then
+    begin
+      OrchLog('  ! ' + AID + ': ' + FService.LastError);
+      Exit(False);
+    end;
+  end;
+end;
+
+procedure TMNoteTasksPanel.RollUpParents(AIndex: Integer);
+var
+  Arr: TJSONArray;
+  P, I, Last: Integer;
+  AllDone: Boolean;
+  ParentID: string;
+begin
+  Arr := FService.Tasks.Tasks;
+  P := ParentTaskIndex(AIndex);
+  while P >= 0 do
+  begin
+    Last := LastDescendantIndex(P);
+    AllDone := True;
+    for I := P + 1 to Last do
+      if not IsClosedTaskStatus(Arr.Objects[I].Get('status', '')) then
+      begin
+        AllDone := False;
+        Break;
+      end;
+    if not AllDone then Exit;
+    ParentID := Arr.Objects[P].Get('id', '');
+    if not IsClosedTaskStatus(Arr.Objects[P].Get('status', '')) then
+      if EnsureTaskStatus(ParentID, 'completed') then
+        OrchLog('✔ ' + ParentID + ' concluída (todas as subtarefas finalizadas).');
+    P := ParentTaskIndex(P);
+  end;
+end;
+
+function TMNoteTasksPanel.ListProjectFilesText(AMax: Integer): string;
+var
+  Root, Rel, Lower: string;
+  Files: TStringList;
+  I, Added: Integer;
+begin
+  Result := '';
+  Root := ProjectRootDir;
+  if Root = '' then Exit;
+  Files := FindAllFiles(Root, '*', True);
+  try
+    Files.Sort;
+    Added := 0;
+    for I := 0 to Files.Count - 1 do
+    begin
+      Rel := StringReplace(Copy(Files[I], Length(Root) + 1, MaxInt), '\', '/', [rfReplaceAll]);
+      Lower := LowerCase(Rel);
+      if (Pos('.mnote/', Lower) = 1) or (Pos('.git/', Lower) = 1) or
+        (Pos('/lib/', '/' + Lower) > 0) or (Pos('/backup/', '/' + Lower) > 0) or
+        AnsiEndsText('.mnoteproj.json', Lower) or AnsiEndsText('.o', Lower) or
+        AnsiEndsText('.ppu', Lower) or AnsiEndsText('.exe', Lower) or
+        AnsiEndsText('.compiled', Lower) or AnsiEndsText('.res', Lower) then
+        Continue;
+      if Added >= AMax then
+      begin
+        Result := Result + '- ... (mais arquivos omitidos)' + LineEnding;
+        Break;
+      end;
+      Result := Result + '- ' + Rel + LineEnding;
+      Inc(Added);
+    end;
+  finally
+    Files.Free;
+  end;
+  if Result = '' then Result := '(nenhum arquivo ainda)' + LineEnding;
+end;
+
+function ReadTextFileLimited(const AFileName: string; ALimit: Integer): string;
+var
+  S: TStringList;
+begin
+  Result := '';
+  if not FileExists(AFileName) then Exit;
+  S := TStringList.Create;
+  try
+    try
+      S.LoadFromFile(AFileName);
+      Result := S.Text;
+    except
+      Result := '';
+    end;
+  finally
+    S.Free;
+  end;
+  if Length(Result) > ALimit then
+    Result := Copy(Result, 1, ALimit) + LineEnding + '... (truncado)';
+end;
+
+function TMNoteTasksPanel.FileOwnerTaskID(const ARelPath, AExceptTaskID: string): string;
+var
+  Arr, Files: TJSONArray;
+  I, J: Integer;
+  Task: TJSONObject;
+begin
+  Result := '';
+  Arr := FService.Tasks.Tasks;
+  if Arr = nil then Exit;
+  for I := 0 to Arr.Count - 1 do
+  begin
+    if not (Arr.Items[I] is TJSONObject) then Continue;
+    Task := Arr.Objects[I];
+    if SameText(Task.Get('id', ''), AExceptTaskID) then Continue;
+    if not IsClosedTaskStatus(Task.Get('status', '')) then Continue;
+    Files := SafeGetArray(Task, 'files_affected');
+    if Files = nil then Continue;
+    for J := 0 to Files.Count - 1 do
+      if (Files.Items[J].JSONType = jtString) and SameText(Files.Strings[J], ARelPath) then
+        Exit(Task.Get('id', ''));
+  end;
+end;
+
+function TMNoteTasksPanel.FilesOwnedByOtherTasks(const ATaskID: string): string;
+var
+  Arr, Files, Own: TJSONArray;
+  I, J, K: Integer;
+  Task, Current: TJSONObject;
+  Seen: TStringList;
+  Mine: Boolean;
+begin
+  Result := '';
+  Arr := FService.Tasks.Tasks;
+  if Arr = nil then Exit;
+  Current := nil;
+  I := TaskIndexByID(ATaskID);
+  if I >= 0 then Current := Arr.Objects[I];
+  Own := SafeGetArray(Current, 'files_affected');
+  Seen := TStringList.Create;
+  try
+    Seen.Sorted := True;
+    Seen.Duplicates := dupIgnore;
+    for I := 0 to Arr.Count - 1 do
+    begin
+      if not (Arr.Items[I] is TJSONObject) then Continue;
+      Task := Arr.Objects[I];
+      if (Task = Current) or not IsClosedTaskStatus(Task.Get('status', '')) then Continue;
+      Files := SafeGetArray(Task, 'files_affected');
+      if Files = nil then Continue;
+      for J := 0 to Files.Count - 1 do
+        if Files.Items[J].JSONType = jtString then
+        begin
+          Mine := False;
+          if Own <> nil then
+            for K := 0 to Own.Count - 1 do
+              if (Own.Items[K].JSONType = jtString) and SameText(Own.Strings[K], Files.Strings[J]) then
+                Mine := True;
+          if not Mine then Seen.Add(Files.Strings[J]);
+        end;
+    end;
+    for I := 0 to Seen.Count - 1 do
+      Result := Result + '- ' + Seen[I] + LineEnding;
+  finally
+    Seen.Free;
+  end;
+  Result := TrimRight(Result);
+end;
+
+function TMNoteTasksPanel.ProjectSchemaText(ALimit: Integer): string;
+var
+  Root, Rel: string;
+  Files: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  Root := ProjectRootDir;
+  if Root = '' then Exit;
+  Files := FindAllFiles(Root, '*.sql', True);
+  try
+    Files.Sort;
+    for I := 0 to Files.Count - 1 do
+    begin
+      Rel := StringReplace(Copy(Files[I], Length(Root) + 1, MaxInt), '\', '/', [rfReplaceAll]);
+      if Pos('.mnote/', LowerCase(Rel)) = 1 then Continue;
+      Result := Result + '-- ' + Rel + LineEnding + ReadTextFileLimited(Files[I], ALimit) + LineEnding;
+      if Length(Result) >= ALimit then Break;
+    end;
+  finally
+    Files.Free;
+  end;
+  if Length(Result) > ALimit then
+    Result := Copy(Result, 1, ALimit) + LineEnding + '-- ... (truncado)';
+end;
+
+function TMNoteTasksPanel.BuildTaskExecutionPrompt(ATask: TJSONObject): string;
+var
+  Lines: TStringList;
+  Data: TJSONData;
+  Arr, FilesArray: TJSONArray;
+  I, Idx, Level, P, Last: Integer;
+  Langs, LowerLangs, SchemaText, Root, FilePath, Content, Scope, OtherFiles: string;
+  Parent, Sib: TJSONObject;
+  IncludedFiles: Integer;
+begin
+  Root := ProjectRootDir;
+  Idx := TaskIndexByID(ATask.Get('id', ''));
+  Level := TaskLevelOf(ATask);
+  Lines := TStringList.Create;
+  try
+    Lines.Add('=== PROJETO ===');
+    Lines.Add('Nome: ' + FService.Project.Name);
+    Lines.Add('Pasta raiz do projeto (todos os caminhos são relativos a ela): ' + Root);
+    if FService.Project.Goal <> '' then
+      Lines.Add('Objetivo: ' + FService.Project.Goal);
+    Scope := FService.Project.Scope;
+    if Length(Scope) > 2500 then Scope := Copy(Scope, 1, 2500) + ' ...';
+    if Scope <> '' then
+      Lines.Add('Escopo / especificação:' + LineEnding + Scope);
+    if FService.Project.Constraints <> '' then
+      Lines.Add('Restrições: ' + FService.Project.Constraints);
+
+    Langs := '';
+    Data := FService.Project.ProjectData.Find('languages');
+    if Data is TJSONArray then
+      for I := 0 to TJSONArray(Data).Count - 1 do
+        if TJSONArray(Data).Items[I] is TJSONObject then
+        begin
+          if Langs <> '' then Langs := Langs + ', ';
+          Langs := Langs + TJSONArray(Data).Objects[I].Get('name', '');
+        end
+        else if TJSONArray(Data).Items[I].JSONType = jtString then
+        begin
+          if Langs <> '' then Langs := Langs + ', ';
+          Langs := Langs + TJSONArray(Data).Strings[I];
+        end;
+    if Langs <> '' then Lines.Add('Linguagens/stack: ' + Langs);
+
+    Data := FService.Project.ProjectData.Find('databases');
+    if (Data is TJSONArray) and (TJSONArray(Data).Count > 0) then
+    begin
+      Lines.Add('Bancos de dados:');
+      for I := 0 to TJSONArray(Data).Count - 1 do
+        if TJSONArray(Data).Items[I] is TJSONObject then
+          Lines.Add('- tipo=' + TJSONArray(Data).Objects[I].Get('type', '') +
+            ' arquivo/banco=' + TJSONArray(Data).Objects[I].Get('database', ''));
+    end;
+
+    Lines.Add('');
+    Lines.Add('=== CONVENÇÕES TÉCNICAS (obrigatórias) ===');
+    LowerLangs := LowerCase(Langs);
+    if (Pos('lazarus', LowerLangs) > 0) or (Pos('pascal', LowerLangs) > 0) then
+      Lines.Add('- Lazarus/Free Pascal (pasta desktop/): FPC 3.2 + LCL, {$mode objfpc}{$H+} em todas as units. ' +
+        'NÃO é Delphi: proibido usar as units Windows, Messages, Variants, DBTables, TTable, {$R *.dfm} ou {$R *.lfm}. ' +
+        'Formulários criados por código (constructor CreateNew + componentes com Parent definido). ' +
+        'Banco via SQLdb: units sqldb, sqlite3conn, db (TSQLite3Connection, TSQLTransaction, TSQLQuery). ' +
+        'Programa principal .lpr com uses Interfaces, Forms e Application.Initialize/CreateForm/Run.');
+    if Pos('php', LowerLangs) > 0 then
+      Lines.Add('- PHP (pasta portal/): PHP 8, PDO sqlite, prepared statements, htmlspecialchars na saída, ' +
+        'conexão centralizada em portal/config.php com caminho do banco relativo a __DIR__; sem frameworks.');
+    if (Pos('batch', LowerLangs) > 0) or (Pos('shell', LowerLangs) > 0) or (Pos('powershell', LowerLangs) > 0) then
+      Lines.Add('- Infraestrutura Windows (pasta infra/): scripts .ps1 ou .bat idempotentes, caminhos relativos ao script (%~dp0 ou $PSScriptRoot).');
+    Lines.Add('- Esquema SQL em db/. Todas as aplicações usam o MESMO arquivo SQLite e exatamente as tabelas/colunas do esquema.');
+    Lines.Add('- Não invente colunas: se precisar de uma coluna nova, entregue também o arquivo de esquema atualizado.');
+
+    if ServersPromptText <> '' then
+    begin
+      Lines.Add('');
+      Lines.Add('=== SERVIDORES E ALVOS DE IMPLANTAÇÃO ===');
+      Lines.Add(TrimRight(ServersPromptText));
+      Lines.Add('Scripts de infraestrutura devem publicar/instalar exatamente nesses alvos (caminhos parametrizados no topo do script).');
+    end;
+
+    SchemaText := ProjectSchemaText(3500);
+    if SchemaText <> '' then
+    begin
+      Lines.Add('');
+      Lines.Add('=== ESQUEMA DO BANCO (fonte da verdade) ===');
+      Lines.Add(SchemaText);
+    end;
+
+    Lines.Add('');
+    Lines.Add('=== ARQUIVOS JÁ EXISTENTES NO PROJETO ===');
+    Lines.Add(TrimRight(ListProjectFilesText(60)));
+
+    P := ParentTaskIndex(Idx);
+    if P >= 0 then
+    begin
+      Parent := FService.Tasks.Tasks.Objects[P];
+      Lines.Add('');
+      Lines.Add('=== TAREFA-MÃE ===');
+      Lines.Add(Parent.Get('id', '') + ' ' + Parent.Get('title', '') + ': ' + Parent.Get('description', ''));
+      Lines.Add('Subtarefas irmãs:');
+      Last := LastDescendantIndex(P);
+      for I := P + 1 to Last do
+      begin
+        Sib := FService.Tasks.Tasks.Objects[I];
+        if TaskLevelOf(Sib) = Level then
+          Lines.Add('- ' + Sib.Get('id', '') + ' [' + Sib.Get('status', '') + '] ' + Sib.Get('title', ''));
+      end;
+    end;
+
+    Lines.Add('');
+    Lines.Add('=== TAREFA A EXECUTAR ===');
+    Lines.Add('ID: ' + ATask.Get('id', '') + '   WBS: ' + ATask.Get('wbs', '') +
+      '   Nível: ' + IntToStr(Level));
+    Lines.Add('Título: ' + ATask.Get('title', ''));
+    if ATask.Get('description', '') <> '' then
+      Lines.Add('Descrição: ' + ATask.Get('description', ''));
+    if ATask.Get('long_description', '') <> '' then
+      Lines.Add('Detalhes: ' + ATask.Get('long_description', ''));
+    if ATask.Get('acceptance_criteria', '') <> '' then
+      Lines.Add('Critérios de aceite: ' + ATask.Get('acceptance_criteria', ''));
+    if ATask.Get('ai_last_error', '') <> '' then
+      Lines.Add('ATENÇÃO, a tentativa anterior falhou: ' + ATask.Get('ai_last_error', ''));
+
+    FilesArray := SafeGetArray(ATask, 'files_affected');
+    IncludedFiles := 0;
+    if (FilesArray <> nil) and (FilesArray.Count > 0) and (Root <> '') then
+    begin
+      Lines.Add('Arquivos desta tarefa: ' + FilesArray.AsJSON);
+      for I := 0 to FilesArray.Count - 1 do
+        if (FilesArray.Items[I].JSONType = jtString) and (IncludedFiles < 2) then
+        begin
+          FilePath := Root + StringReplace(FilesArray.Strings[I], '/', PathDelim, [rfReplaceAll]);
+          Content := ReadTextFileLimited(FilePath, 6000);
+          if Content <> '' then
+          begin
+            Lines.Add('Conteúdo atual de ' + FilesArray.Strings[I] +
+              ' (se for alterá-lo, devolva o arquivo inteiro PRESERVANDO o que já existe e acrescentando a sua parte):');
+            Lines.Add(Content);
+            Inc(IncludedFiles);
+          end;
+        end;
+    end;
+
+    OtherFiles := FilesOwnedByOtherTasks(ATask.Get('id', ''));
+    if OtherFiles <> '' then
+    begin
+      Lines.Add('');
+      Lines.Add('=== ARQUIVOS JÁ ENTREGUES POR OUTRAS TAREFAS (protegidos) ===');
+      Lines.Add(OtherFiles);
+      Lines.Add('NÃO devolva esses arquivos: crie arquivos novos para esta tarefa e apenas referencie/importe os existentes.');
+    end;
+
+    Lines.Add('');
+    Lines.Add('=== COMO RESPONDER ===');
+    if Level <= 1 then
+    begin
+      Lines.Add('Esta é uma TAREFA PRINCIPAL. Se ela for grande, NÃO escreva o código agora: ' +
+        'divida-a em 2 a 6 subtarefas pequenas e objetivas (cada uma gera 1 ou 2 arquivos). ' +
+        'Cada subtarefa deve ter arquivos PRÓPRIOS e distintos em "files_affected" (uma unit/página/script por ' +
+        'funcionalidade); nunca repita o mesmo arquivo em duas subtarefas. ' +
+        'Se for pequena, implemente-a diretamente em "files" e deixe "subtasks" vazio.');
+    end
+    else if Level = 2 then
+      Lines.Add('Esta é uma SUBTAREFA. Implemente-a agora em "files" (no máximo 2 arquivos, ' +
+        'cada um com até ~150 linhas). Só crie subtarefas se for impossível concluir em uma resposta (máx. 3).')
+    else
+      Lines.Add('Esta é uma SUBTAREFA de último nível. Implemente-a agora em "files" (no máximo 2 arquivos). ' +
+        '"subtasks" deve ficar vazio.');
+    Lines.Add('Responda SOMENTE com um objeto JSON (sem markdown), exatamente neste formato:');
+    Lines.Add('{"summary":"o que foi feito","status":"done|partial",' +
+      '"files":[{"path":"pasta/arquivo.ext","content":"conteúdo completo do arquivo"}],' +
+      '"subtasks":[{"title":"...","description":"o que fazer","acceptance_criteria":"...",' +
+      '"priority":"alta|normal|baixa","files_affected":["pasta/arquivo.ext"]}]}');
+    Lines.Add('Regras: caminhos relativos à raiz do projeto, com "/"; "content" é o arquivo inteiro ' +
+      '(substitui o existente); escape aspas e quebras de linha conforme JSON; nada fora do JSON.');
+
+    Result := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
+function TMNoteTasksPanel.StartTaskExecution(AIndex: Integer): Boolean;
+var
+  Task: TJSONObject;
+  ID: string;
+begin
+  Result := False;
+  if (AIndex < 0) or (AIndex >= FService.Tasks.Tasks.Count) then Exit;
+  Task := FService.Tasks.Tasks.Objects[AIndex];
+  ID := Task.Get('id', '');
+  if not Assigned(FOnExecuteTaskAI) then Exit;
+  EnsureTaskStatus(ID, 'in_progress');
+  FService.Save;
+  Refresh;
+  if (FList <> nil) and (AIndex < FList.Items.Count) then
+  begin
+    FList.Items[AIndex].Selected := True;
+    FList.Items[AIndex].MakeVisible(False);
+  end;
+  OrchLog('▶ Executando ' + ID + ' (' + Task.Get('wbs', '') + ') ' + Task.Get('title', '') + ' ...');
+  FRunningTaskID := ID;
+  FOnExecuteTaskAI(Self, ID, BuildTaskExecutionPrompt(Task));
+  Result := True;
+end;
+
+procedure TMNoteTasksPanel.RegisterTaskFailure(const ATaskID, AReason: string);
+var
+  Idx, Attempts: Integer;
+  Task: TJSONObject;
+begin
+  Idx := TaskIndexByID(ATaskID);
+  OrchLog('✖ ' + ATaskID + ': ' + AReason);
+  Inc(FConsecutiveFailures);
+  if Idx < 0 then Exit;
+  Task := FService.Tasks.Tasks.Objects[Idx];
+  Attempts := Task.Get('ai_attempts', 0) + 1;
+  if Task.IndexOfName('ai_attempts') >= 0 then Task.Integers['ai_attempts'] := Attempts
+  else Task.Add('ai_attempts', Attempts);
+  if Task.IndexOfName('ai_last_error') >= 0 then Task.Strings['ai_last_error'] := Copy(AReason, 1, 300)
+  else Task.Add('ai_last_error', Copy(AReason, 1, 300));
+  if Attempts > MaxTaskAttempts then
+  begin
+    if LowerCase(Task.Get('status', '')) <> 'blocked' then
+      FService.ApplyTaskAction(ATaskID, 'AI Agent', taBlockTask, 'Falhas repetidas da IA', '');
+    OrchLog('  ' + ATaskID + ' bloqueada após ' + IntToStr(Attempts) + ' tentativas; revise manualmente.');
+  end;
+  FService.Save;
+  Refresh;
+end;
+
+procedure TMNoteTasksPanel.TaskExecutionFailed(const ATaskID, AError: string);
+begin
+  FRunningTaskID := '';
+  RegisterTaskFailure(ATaskID, 'falha na chamada de IA: ' + Copy(AError, 1, 200));
+  if FConsecutiveFailures >= 3 then
+    StopAutoRun('3 falhas seguidas da IA');
+end;
+
+function TMNoteTasksPanel.ApplyTaskExecutionResult(const ATaskID, AResponse: string;
+  out AMessage: string): Boolean;
+var
+  Obj, FileObj, SubObj, TaskObj: TJSONObject;
+  FilesArr, SubArr, Affected, NewAffected: TJSONArray;
+  Idx, InsertAt, Level, I, J, Written, Written2: Integer;
+  ParseError, RelPath, Root, FullPath, BackupDir, Content, Summary, Status,
+    SubTitle, Priority, NewID, Notes, Preview: string;
+  ValidPaths, ValidContents: TStringList;
+  Stream: TFileStream;
+begin
+  Result := False;
+  AMessage := '';
+  FRunningTaskID := '';
+  Idx := TaskIndexByID(ATaskID);
+  if Idx < 0 then
+  begin
+    AMessage := 'Tarefa ' + ATaskID + ' não encontrada no projeto.';
+    Exit;
+  end;
+  Root := ProjectRootDir;
+  if Root = '' then
+  begin
+    AMessage := 'Projeto sem arquivo salvo; não é possível gravar os arquivos.';
+    Exit;
+  end;
+  if not ExtractTaskResultJSON(AResponse, Obj, ParseError) then
+  begin
+    AMessage := 'Resposta fora do contrato (' + ParseError + ').';
+    RegisterTaskFailure(ATaskID, AMessage);
+    Exit;
+  end;
+  ValidPaths := TStringList.Create;
+  ValidContents := TStringList.Create;
+  try
+    Summary := Trim(Obj.Get('summary', ''));
+    Status := LowerCase(Trim(Obj.Get('status', 'done')));
+    FilesArr := SafeGetArray(Obj, 'files');
+    SubArr := SafeGetArray(Obj, 'subtasks');
+    Level := TaskLevelOf(FService.Tasks.Tasks.Objects[Idx]);
+
+    { Validação dos arquivos }
+    if FilesArr <> nil then
+      for I := 0 to FilesArr.Count - 1 do
+      begin
+        if not (FilesArr.Items[I] is TJSONObject) then Continue;
+        FileObj := FilesArr.Objects[I];
+        if not NormalizeProjectRelativePath(Root, FileObj.Get('path', ''), RelPath, ParseError) then
+        begin
+          OrchLog('  ignorado: ' + ParseError);
+          Continue;
+        end;
+        Content := FileObj.Get('content', '');
+        if Trim(Content) = '' then Continue;
+        if Length(Content) > MaxAIFileBytes then
+        begin
+          OrchLog('  ignorado (grande demais): ' + RelPath);
+          Continue;
+        end;
+        if ValidPaths.Count >= MaxAIFilesPerTask then Break;
+        if FileExists(Root + StringReplace(RelPath, '/', PathDelim, [rfReplaceAll])) and
+          not TaskDeclaresFile(FService.Tasks.Tasks.Objects[Idx], RelPath) then
+        begin
+          ParseError := FileOwnerTaskID(RelPath, ATaskID);
+          if ParseError <> '' then
+          begin
+            OrchLog('  protegido (entregue por ' + ParseError + '): ' + RelPath);
+            Continue;
+          end;
+        end;
+        J := ValidPaths.IndexOf(RelPath);
+        if J >= 0 then ValidContents[J] := Content
+        else
+        begin
+          ValidPaths.Add(RelPath);
+          ValidContents.Add(Content);
+        end;
+      end;
+
+    if Level >= 3 then SubArr := nil;
+
+    if (ValidPaths.Count = 0) and ((SubArr = nil) or (SubArr.Count = 0)) then
+    begin
+      AMessage := 'A IA não produziu arquivos nem subtarefas.';
+      RegisterTaskFailure(ATaskID, AMessage);
+      Exit;
+    end;
+
+    { Confirmação do usuário quando não está no modo automático (que já foi
+      confirmado uma vez ao iniciar). }
+    if not FAutoRun then
+    begin
+      Preview := 'Aplicar o resultado da IA para a tarefa ' + ATaskID + '?' + LineEnding + LineEnding;
+      if Summary <> '' then Preview := Preview + Summary + LineEnding + LineEnding;
+      for I := 0 to ValidPaths.Count - 1 do
+      begin
+        if FileExists(Root + StringReplace(ValidPaths[I], '/', PathDelim, [rfReplaceAll])) then
+          Preview := Preview + 'Sobrescrever: ' + ValidPaths[I] + LineEnding
+        else
+          Preview := Preview + 'Criar: ' + ValidPaths[I] + LineEnding;
+      end;
+      if (SubArr <> nil) then
+        for I := 0 to SubArr.Count - 1 do
+          if SubArr.Items[I] is TJSONObject then
+            Preview := Preview + 'Subtarefa: ' + SubArr.Objects[I].Get('title', '') + LineEnding;
+      if MessageDlg('Executar tarefa com IA', Preview, mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+      begin
+        AMessage := 'Resultado descartado pelo usuário.';
+        OrchLog('  ' + ATaskID + ': ' + AMessage);
         Exit;
       end;
     end;
 
-  MessageDlg('Orquestrador', 'Todas as tarefas do projeto já foram concluídas ou revisadas!', mtInformation, [mbOK], 0);
+    { Gravação dos arquivos com backup }
+    Written := 0;
+    BackupDir := Root + '.mnote' + PathDelim + 'backup' + PathDelim +
+      FormatDateTime('yyyymmdd_hhnnss', Now) + '_' + ATaskID + PathDelim;
+    for I := 0 to ValidPaths.Count - 1 do
+    begin
+      FullPath := Root + StringReplace(ValidPaths[I], '/', PathDelim, [rfReplaceAll]);
+      try
+        if FileExists(FullPath) then
+        begin
+          ForceDirectories(ExtractFileDir(BackupDir + StringReplace(ValidPaths[I], '/', PathDelim, [rfReplaceAll])));
+          CopyFile(FullPath, BackupDir + StringReplace(ValidPaths[I], '/', PathDelim, [rfReplaceAll]));
+        end;
+        ForceDirectories(ExtractFileDir(FullPath));
+        Content := ValidContents[I];
+        Stream := TFileStream.Create(FullPath, fmCreate);
+        try
+          if Content <> '' then Stream.WriteBuffer(Content[1], Length(Content));
+        finally
+          Stream.Free;
+        end;
+        Inc(Written);
+        OrchLog('  arquivo: ' + ValidPaths[I] + ' (' + IntToStr(Length(Content)) + ' bytes)');
+      except
+        on E: Exception do
+          OrchLog('  erro ao gravar ' + ValidPaths[I] + ': ' + E.Message);
+      end;
+    end;
+
+    { Atualiza a tarefa }
+    TaskObj := FService.Tasks.Tasks.Objects[Idx];
+    Affected := EnsureArray(TaskObj, 'files_affected');
+    for I := 0 to ValidPaths.Count - 1 do
+    begin
+      J := 0;
+      while (J < Affected.Count) and not ((Affected.Items[J].JSONType = jtString) and
+        SameText(Affected.Strings[J], ValidPaths[I])) do Inc(J);
+      if J >= Affected.Count then Affected.Add(ValidPaths[I]);
+    end;
+    Notes := TaskObj.Get('notes', '');
+    if Summary <> '' then
+    begin
+      if Notes <> '' then Notes := Notes + LineEnding;
+      Notes := Notes + '[IA ' + FormatDateTime('dd/mm hh:nn', Now) + '] ' + Summary;
+      TaskObj.Strings['notes'] := Notes;
+    end;
+    if TaskObj.IndexOfName('ai_executed') >= 0 then TaskObj.Booleans['ai_executed'] := True
+    else TaskObj.Add('ai_executed', True);
+    if TaskObj.IndexOfName('ai_last_error') >= 0 then TaskObj.Delete('ai_last_error');
+
+    { Subtarefas: inseridas logo após os descendentes atuais da tarefa }
+    J := 0;
+    if (SubArr <> nil) and (SubArr.Count > 0) then
+    begin
+      InsertAt := LastDescendantIndex(Idx) + 1;
+      for I := 0 to SubArr.Count - 1 do
+      begin
+        if not (SubArr.Items[I] is TJSONObject) then Continue;
+        if J >= 8 then Break;
+        SubObj := SubArr.Objects[I];
+        SubTitle := Trim(SubObj.Get('title', ''));
+        if SubTitle = '' then Continue;
+        Priority := LowerCase(Trim(SubObj.Get('priority', 'normal')));
+        if (Priority <> 'alta') and (Priority <> 'baixa') then Priority := 'normal';
+        NewID := NextTaskID;
+        FService.Tasks.AddTask(SubTitle, SubObj.Get('description', ''), Priority,
+          FService.Tasks.Tasks.Objects[Idx].Get('responsible_profile', ''), 'AI Agent', 2);
+        { AddTask anexa no fim com ID baseado em Count; corrige ID e posição }
+        TaskObj := FService.Tasks.Tasks.Objects[FService.Tasks.Tasks.Count - 1];
+        TaskObj.Strings['id'] := NewID;
+        TaskObj.Strings['acceptance_criteria'] := SubObj.Get('acceptance_criteria', '');
+        TaskObj.Strings['status'] := 'confirmed';
+        if TaskObj.IndexOfName('level') >= 0 then TaskObj.Integers['level'] := Level + 1
+        else TaskObj.Add('level', Level + 1);
+        TaskObj.Add('parent_id', ATaskID);
+        NewAffected := SafeGetArray(SubObj, 'files_affected');
+        if NewAffected <> nil then
+        begin
+          Affected := EnsureArray(TaskObj, 'files_affected');
+          for Written2 := 0 to NewAffected.Count - 1 do
+            if (NewAffected.Items[Written2].JSONType = jtString) and
+              NormalizeProjectRelativePath(Root, NewAffected.Strings[Written2], RelPath, ParseError) then
+              Affected.Add(RelPath);
+        end;
+        FService.Tasks.Tasks.Extract(FService.Tasks.Tasks.Count - 1);
+        FService.Tasks.Tasks.Insert(InsertAt, TaskObj);
+        Inc(InsertAt);
+        Inc(J);
+        OrchLog('  + subtarefa ' + NewID + ': ' + SubTitle);
+      end;
+    end;
+
+    if J = 0 then
+    begin
+      { Sem subtarefas: tarefa concluída (ou parcial, aguardando nova rodada) }
+      if (Status = 'partial') and (Written > 0) then
+      begin
+        RegisterTaskFailure(ATaskID, 'IA informou conclusão parcial: ' + Summary);
+        AMessage := Format('%d arquivo(s) gravado(s); tarefa parcial.', [Written]);
+      end
+      else
+      begin
+        EnsureTaskStatus(ATaskID, 'completed');
+        FConsecutiveFailures := 0;
+        OrchLog('✔ ' + ATaskID + ' concluída. ' + Summary);
+        RollUpParents(TaskIndexByID(ATaskID));
+        AMessage := Format('%d arquivo(s) gravado(s); tarefa concluída.', [Written]);
+      end;
+    end
+    else
+    begin
+      FConsecutiveFailures := 0;
+      AMessage := Format('%d arquivo(s) gravado(s); %d subtarefa(s) criada(s).', [Written, J]);
+    end;
+    CalculateWBS(FService.Tasks.Tasks);
+    if not FService.Save then
+      OrchLog('  ! erro ao salvar o projeto: ' + FService.LastError);
+    Refresh;
+    Result := True;
+  finally
+    ValidPaths.Free;
+    ValidContents.Free;
+    Obj.Free;
+  end;
+end;
+
+procedure TMNoteTasksPanel.RunNextTask;
+var
+  Idx: Integer;
+begin
+  Idx := NextExecutableTaskIndex;
+  if Idx < 0 then
+  begin
+    if FAutoRun then
+      OrchLog('■ Execução automática finalizada: não há tarefas pendentes executáveis.');
+    FAutoRun := False;
+    RefreshOrchestrator;
+    if not FAutoRunStartedQuietly then
+      MessageDlg('Orquestrador', 'Não há tarefas pendentes executáveis.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  if not StartTaskExecution(Idx) then
+    StopAutoRun('não foi possível iniciar a tarefa');
+end;
+
+procedure TMNoteTasksPanel.AutoRunAsync(Data: PtrInt);
+begin
+  if not FAutoRun then Exit;
+  Inc(FAutoRunSteps);
+  if FAutoRunSteps > MaxAutoRunSteps then
+  begin
+    StopAutoRun('limite de ' + IntToStr(MaxAutoRunSteps) + ' execuções atingido');
+    Exit;
+  end;
+  FAutoRunStartedQuietly := True;
+  RunNextTask;
+end;
+
+procedure TMNoteTasksPanel.ContinueAutoRun;
+begin
+  RefreshOrchestrator;
+  if FAutoRun then
+    Application.QueueAsyncCall(@AutoRunAsync, 0);
+end;
+
+procedure TMNoteTasksPanel.StopAutoRun(const AReason: string);
+begin
+  if FAutoRun then
+    OrchLog('■ Execução automática interrompida: ' + AReason);
+  FAutoRun := False;
+  RefreshOrchestrator;
+end;
+
+procedure TMNoteTasksPanel.OrchestratorAutoRunClick(Sender: TObject);
+begin
+  if not EnsureProjectOpen then Exit;
+  if FAutoRun then Exit;
+  if (FService.Tasks.Tasks = nil) or (FService.Tasks.Tasks.Count = 0) then
+  begin
+    MessageDlg('Orquestrador', 'Nenhuma tarefa cadastrada. Execute o Passo 2 para gerar o plano EAP.',
+      mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  if MessageDlg('Orquestrador',
+    'A IA vai executar as tarefas em sequência: tarefas principais geram subtarefas, ' +
+    'e as subtarefas gravam arquivos na pasta do projeto (com backup em .mnote/backup).' +
+    LineEnding + LineEnding + 'Pasta: ' + ProjectRootDir + LineEnding + LineEnding +
+    'Deseja iniciar a execução automática?', mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+    Exit;
+  FAutoRun := True;
+  FAutoRunSteps := 0;
+  FConsecutiveFailures := 0;
+  FAutoRunStartedQuietly := True;
+  OrchLog('▶ Execução automática iniciada.');
+  RunNextTask;
+end;
+
+procedure TMNoteTasksPanel.OrchestratorStopClick(Sender: TObject);
+begin
+  StopAutoRun('interrompida pelo usuário (a tarefa em andamento termina normalmente)');
+end;
+
+
+{ ===================== Servidores & Alvos ===================== }
+
+procedure TMNoteTasksPanel.BuildServersTab;
+var
+  TopPnl: TPanel;
+  Btn: TButton;
+  Lbl: TLabel;
+begin
+  FServersTab := TTabSheet.Create(Self);
+  FServersTab.PageControl := FPages;
+  FServersTab.Caption := 'Servidores';
+
+  TopPnl := TPanel.Create(Self);
+  TopPnl.Parent := FServersTab; TopPnl.Align := alTop; TopPnl.Height := 34; TopPnl.BevelOuter := bvNone;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := TopPnl; Btn.Caption := '+ Servidor'; Btn.Left := 8; Btn.Top := 4; Btn.Width := 85;
+  Btn.OnClick := @AddServerClick;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := TopPnl; Btn.Caption := '+ Alvo'; Btn.Left := 98; Btn.Top := 4; Btn.Width := 70;
+  Btn.OnClick := @AddServerTargetClick;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := TopPnl; Btn.Caption := 'Editar'; Btn.Left := 172; Btn.Top := 4; Btn.Width := 60;
+  Btn.OnClick := @EditServerClick;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := TopPnl; Btn.Caption := 'Excluir'; Btn.Left := 236; Btn.Top := 4; Btn.Width := 60;
+  Btn.OnClick := @DeleteServerClick;
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := FServersTab; Lbl.Align := alBottom; Lbl.BorderSpacing.Around := 6;
+  Lbl.WordWrap := True;
+  Lbl.Caption := 'Servidores e alvos (pasta web, banco, serviço) onde o projeto é implantado. ' +
+    'São enviados à IA ao executar tarefas, para que scripts de infraestrutura usem os caminhos corretos. ' +
+    'Senhas não são guardadas no projeto.';
+
+  FlvServers := TListView.Create(Self);
+  FlvServers.Parent := FServersTab;
+  FlvServers.Align := alClient;
+  FlvServers.ViewStyle := vsReport;
+  FlvServers.ReadOnly := True;
+  FlvServers.RowSelect := True;
+  FlvServers.OnDblClick := @EditServerClick;
+  AddColumn(FlvServers, 'Servidor', 130);
+  AddColumn(FlvServers, 'Porta', 45);
+  AddColumn(FlvServers, 'Usuário', 80);
+  AddColumn(FlvServers, 'Alvo', 80);
+  AddColumn(FlvServers, 'Tipo', 100);
+  AddColumn(FlvServers, 'Caminho', 180);
+  AddColumn(FlvServers, 'Foco (IA)', 300);
+end;
+
+function TMNoteTasksPanel.ServersArray(ACreate: Boolean): TJSONArray;
+begin
+  if ACreate then
+    Result := EnsureArray(FService.Project.ProjectData, 'ssh_servers')
+  else
+    Result := SafeGetArray(FService.Project.ProjectData, 'ssh_servers');
+end;
+
+procedure TMNoteTasksPanel.RefreshServers;
+var
+  Arr, Targets: TJSONArray;
+  I, J: Integer;
+  Srv, Tgt: TJSONObject;
+  Item: TListItem;
+begin
+  if FlvServers = nil then Exit;
+  FlvServers.Items.BeginUpdate;
+  try
+    FlvServers.Items.Clear;
+    Arr := ServersArray(False);
+    if Arr = nil then Exit;
+    for I := 0 to Arr.Count - 1 do
+    begin
+      if not (Arr.Items[I] is TJSONObject) then Continue;
+      Srv := Arr.Objects[I];
+      Item := FlvServers.Items.Add;
+      Item.Caption := Srv.Get('host', '');
+      Item.SubItems.Add(IntToStr(Srv.Get('port', 22)));
+      Item.SubItems.Add(Srv.Get('user', ''));
+      Item.SubItems.Add('');
+      Item.SubItems.Add('(servidor)');
+      Item.SubItems.Add('');
+      Item.SubItems.Add(Srv.Get('focus', ''));
+      Item.Data := Pointer(PtrInt(I * 1000));
+      Targets := SafeGetArray(Srv, 'targets');
+      if Targets <> nil then
+        for J := 0 to Targets.Count - 1 do
+          if Targets.Items[J] is TJSONObject then
+          begin
+            Tgt := Targets.Objects[J];
+            Item := FlvServers.Items.Add;
+            Item.Caption := '   └ ' + Srv.Get('host', '');
+            Item.SubItems.Add('');
+            Item.SubItems.Add('');
+            Item.SubItems.Add(Tgt.Get('name', ''));
+            Item.SubItems.Add(Tgt.Get('type', ''));
+            Item.SubItems.Add(Tgt.Get('path', ''));
+            Item.SubItems.Add(Tgt.Get('focus', ''));
+            Item.Data := Pointer(PtrInt(I * 1000 + J + 1));
+          end;
+    end;
+  finally
+    FlvServers.Items.EndUpdate;
+  end;
+end;
+
+function TMNoteTasksPanel.SelectedServerRef(out AServer, ATarget: Integer): Boolean;
+var
+  Code: PtrInt;
+begin
+  AServer := -1;
+  ATarget := -1;
+  Result := (FlvServers <> nil) and (FlvServers.Selected <> nil);
+  if not Result then Exit;
+  Code := PtrInt(FlvServers.Selected.Data);
+  AServer := Code div 1000;
+  ATarget := (Code mod 1000) - 1;
+end;
+
+procedure TMNoteTasksPanel.AddServerClick(Sender: TObject);
+var
+  Host, Port, User, Focus: string;
+  Srv: TJSONObject;
+  P: Integer;
+begin
+  if not EnsureProjectOpen then Exit;
+  Host := ''; Port := '22'; User := ''; Focus := '';
+  if not InputQuery('Novo servidor', 'Host / IP:', Host) or (Trim(Host) = '') then Exit;
+  if not InputQuery('Novo servidor', 'Porta SSH:', Port) then Exit;
+  if not InputQuery('Novo servidor', 'Usuário:', User) then Exit;
+  if not InputQuery('Novo servidor', 'Foco / descrição do servidor (para a IA):', Focus) then Exit;
+  P := StrToIntDef(Trim(Port), 22);
+  Srv := TJSONObject.Create(['profile_name', Trim(User) + '@' + Trim(Host),
+    'host', Trim(Host), 'port', P, 'user', Trim(User), 'auth', 0, 'key_file', '',
+    'focus', Trim(Focus), 'targets', TJSONArray.Create]);
+  ServersArray(True).Add(Srv);
+  SaveAndRefresh;
+end;
+
+procedure TMNoteTasksPanel.AddServerTargetClick(Sender: TObject);
+var
+  S, T: Integer;
+  TgtName, Kind, Path, Focus: string;
+  Srv: TJSONObject;
+begin
+  if not SelectedServerRef(S, T) then
+  begin
+    MessageDlg('Servidores', 'Selecione o servidor que receberá o alvo.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  Srv := ServersArray(False).Objects[S];
+  TgtName := ''; Kind := 'Pasta Web'; Path := ''; Focus := '';
+  if not InputQuery('Novo alvo em ' + Srv.Get('host', ''), 'Nome do alvo:', TgtName) or (Trim(TgtName) = '') then Exit;
+  if not InputQuery('Novo alvo', 'Tipo (Pasta Web, Serviço / Daemon, Banco de Dados, API / Backend, Outro):', Kind) then Exit;
+  if not InputQuery('Novo alvo', 'Caminho / identificação no servidor:', Path) then Exit;
+  if not InputQuery('Novo alvo', 'Foco / descrição (para a IA):', Focus) then Exit;
+  EnsureArray(Srv, 'targets').Add(TJSONObject.Create(['name', Trim(TgtName), 'type', Trim(Kind),
+    'path', Trim(Path), 'focus', Trim(Focus)]));
+  SaveAndRefresh;
+end;
+
+procedure TMNoteTasksPanel.EditServerClick(Sender: TObject);
+var
+  S, T: Integer;
+  Obj: TJSONObject;
+  Host, Port, User, TgtName, Kind, Path, Focus: string;
+begin
+  if not SelectedServerRef(S, T) then Exit;
+  Obj := ServersArray(False).Objects[S];
+  if T < 0 then
+  begin
+    Host := Obj.Get('host', ''); Port := IntToStr(Obj.Get('port', 22));
+    User := Obj.Get('user', ''); Focus := Obj.Get('focus', '');
+    if not InputQuery('Editar servidor', 'Host / IP:', Host) or (Trim(Host) = '') then Exit;
+    if not InputQuery('Editar servidor', 'Porta SSH:', Port) then Exit;
+    if not InputQuery('Editar servidor', 'Usuário:', User) then Exit;
+    if not InputQuery('Editar servidor', 'Foco / descrição (para a IA):', Focus) then Exit;
+    Obj.Strings['host'] := Trim(Host);
+    Obj.Integers['port'] := StrToIntDef(Trim(Port), 22);
+    Obj.Strings['user'] := Trim(User);
+    Obj.Strings['focus'] := Trim(Focus);
+    Obj.Strings['profile_name'] := Trim(User) + '@' + Trim(Host);
+  end
+  else
+  begin
+    Obj := SafeGetArray(Obj, 'targets').Objects[T];
+    TgtName := Obj.Get('name', ''); Kind := Obj.Get('type', '');
+    Path := Obj.Get('path', ''); Focus := Obj.Get('focus', '');
+    if not InputQuery('Editar alvo', 'Nome do alvo:', TgtName) or (Trim(TgtName) = '') then Exit;
+    if not InputQuery('Editar alvo', 'Tipo:', Kind) then Exit;
+    if not InputQuery('Editar alvo', 'Caminho / identificação:', Path) then Exit;
+    if not InputQuery('Editar alvo', 'Foco / descrição (para a IA):', Focus) then Exit;
+    Obj.Strings['name'] := Trim(TgtName);
+    Obj.Strings['type'] := Trim(Kind);
+    Obj.Strings['path'] := Trim(Path);
+    Obj.Strings['focus'] := Trim(Focus);
+  end;
+  SaveAndRefresh;
+end;
+
+procedure TMNoteTasksPanel.DeleteServerClick(Sender: TObject);
+var
+  S, T: Integer;
+  Arr: TJSONArray;
+begin
+  if not SelectedServerRef(S, T) then Exit;
+  Arr := ServersArray(False);
+  if T < 0 then
+  begin
+    if MessageDlg('Servidores', 'Excluir o servidor ' + Arr.Objects[S].Get('host', '') +
+      ' e todos os seus alvos?', mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+    Arr.Delete(S);
+  end
+  else
+  begin
+    if MessageDlg('Servidores', 'Excluir o alvo selecionado?', mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+    SafeGetArray(Arr.Objects[S], 'targets').Delete(T);
+  end;
+  SaveAndRefresh;
+end;
+
+function TMNoteTasksPanel.ServersPromptText: string;
+var
+  Arr, Targets: TJSONArray;
+  I, J: Integer;
+  Srv, Tgt: TJSONObject;
+begin
+  Result := '';
+  Arr := ServersArray(False);
+  if Arr = nil then Exit;
+  for I := 0 to Arr.Count - 1 do
+  begin
+    if not (Arr.Items[I] is TJSONObject) then Continue;
+    Srv := Arr.Objects[I];
+    Result := Result + '- Servidor ' + Srv.Get('host', '') + ':' + IntToStr(Srv.Get('port', 22)) +
+      ' (usuário ' + Srv.Get('user', '') + '): ' + Srv.Get('focus', '') + LineEnding;
+    Targets := SafeGetArray(Srv, 'targets');
+    if Targets <> nil then
+      for J := 0 to Targets.Count - 1 do
+        if Targets.Items[J] is TJSONObject then
+        begin
+          Tgt := Targets.Objects[J];
+          Result := Result + '    alvo "' + Tgt.Get('name', '') + '" [' + Tgt.Get('type', '') + '] ' +
+            Tgt.Get('path', '') + ' — ' + Tgt.Get('focus', '') + LineEnding;
+        end;
+  end;
 end;
 
 end.

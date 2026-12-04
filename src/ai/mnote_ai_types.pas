@@ -12,7 +12,8 @@ type
   TMNoteAIRole = (airTriage, airLightWork, airRecovery, airArbiter,
     airDatabase, airManagement, airImage);
   TMNoteAIRequestKind = (aikClassify, aikExtract, aikSmallWork,
-    aikDatabase, aikPlanning, aikArbitrate, aikConversation, aikImage);
+    aikDatabase, aikPlanning, aikArbitrate, aikConversation, aikImage,
+    aikTaskExecution);
   TMNoteAIErrorClass = (aieNone, aiePermanent, aieTransient,
     aieInvalidContract, aieLowConfidence);
 

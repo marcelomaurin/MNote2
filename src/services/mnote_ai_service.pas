@@ -47,6 +47,10 @@ type
     FProfilesFileName: string;
     FProfileDefaultsPending: Boolean;
     FWorker: TThread;
+    FSilentWorker: Boolean;
+    FSilentSuccess: Boolean;
+    FSilentResponse: string;
+    FSilentError: string;
     FState: TMNoteAIState;
     FCancelRequested: Boolean;
     FLastJSON: string;
@@ -116,6 +120,10 @@ type
     function LibraryVersion: string;
     function SendQuestion(const AQuestion, ADeveloperMessage: string;
       out AResponse: string): Boolean;
+    { Igual a SendQuestion, mas executa em thread e mantém a interface viva
+      (processa mensagens) até a resposta chegar. Não dispara OnCompleted. }
+    function SendQuestionPumped(const AQuestion, ADeveloperMessage: string;
+      out AResponse: string): Boolean;
     function SendProfileQuestion(ARole: TMNoteAIRole;
       const AQuestion, ADeveloperMessage: string; out AResponse: string): Boolean;
     function SendAsync(const AQuestion, ADeveloperMessage: string): Boolean;
@@ -172,7 +180,7 @@ function MNoteAIStateName(AState: TMNoteAIState): string;
 implementation
 
 uses
-  jsonparser, LazUTF8, StrUtils, aiagent_flowevents, setmain, mnote_chatgpt_config,
+  Forms, jsonparser, LazUTF8, StrUtils, aiagent_flowevents, setmain, mnote_chatgpt_config,
   mnote_prompt_builder, mnote_token_usage, mnote_ai_profile_defaults;
 
 type
@@ -666,6 +674,7 @@ begin
     aikDatabase: Result := 'database';
     aikPlanning: Result := 'planning';
     aikArbitrate: Result := 'arbitrate';
+    aikTaskExecution: Result := 'task_execution';
   else
     Result := 'conversation';
   end;
@@ -1546,6 +1555,17 @@ begin
     Exit;
   end;
 
+  if AKind = aikTaskExecution then
+  begin
+    { Execução de tarefa: chamada direta ao perfil roteado com contrato JSON
+      próprio (arquivos + subtarefas). Sem ferramentas: quem grava os arquivos
+      é o painel de tarefas, após validação. }
+    Result := ExecuteProfileCall(Route.Role, 'task_execution', AInput,
+      ADeveloperMessage, 0, 1, AResponse, ErrorText);
+    if Result then ClearError else SetError(ErrorText);
+    Exit;
+  end;
+
   if AKind in [aikConversation, aikClassify, aikExtract] then
   begin
     if not ExecuteTriage(AInput, ADeveloperMessage, TriageOutput,
@@ -1626,6 +1646,36 @@ begin
   Result := ExecuteQuestion(AQuestion, ADeveloperMessage, AResponse);
   SetState(aisReceiving);
   if Result then SetState(aisCompleted) else SetState(aisFailed);
+end;
+
+function TMNoteAIService.SendQuestionPumped(const AQuestion,
+  ADeveloperMessage: string; out AResponse: string): Boolean;
+begin
+  AResponse := '';
+  FSilentSuccess := False;
+  FSilentResponse := '';
+  FSilentError := '';
+  FSilentWorker := True;
+  if not SendCodeActionAsync(aicaQuestion, AQuestion, ADeveloperMessage) then
+  begin
+    FSilentWorker := False;
+    Exit(False);
+  end;
+  try
+    while (FWorker <> nil) and not FWorker.Finished do
+    begin
+      Application.ProcessMessages;
+      CheckSynchronize(20);
+    end;
+    { Garante que o Synchronize final (WorkerFinished) foi processado. }
+    CheckSynchronize(0);
+    Application.ProcessMessages;
+  finally
+    FSilentWorker := False;
+  end;
+  AResponse := FSilentResponse;
+  Result := FSilentSuccess;
+  if not Result and (FSilentError <> '') then SetError(FSilentError);
 end;
 
 function TMNoteAIService.SendProfileQuestion(ARole: TMNoteAIRole;
@@ -1767,6 +1817,14 @@ var
   Worker: TMNoteAIWorker;
 begin
   Worker := TMNoteAIWorker(AWorker);
+  if FSilentWorker then
+  begin
+    FSilentSuccess := Worker.FSuccess and not (FCancelRequested or Worker.Terminated);
+    FSilentResponse := Worker.FResponse;
+    FSilentError := Worker.FError;
+    if FSilentSuccess then SetState(aisCompleted) else SetState(aisFailed);
+    Exit;
+  end;
   if FCancelRequested or Worker.Terminated then
   begin
     SetState(aisCanceled);

@@ -1443,6 +1443,13 @@ begin
   for i := 1 to ParamCount do
   begin
     p := ParamStr(i);
+    { Projeto MNote passado na linha de comando: ativa o projeto em vez de
+      abrir o JSON como texto. }
+    if FileExists(p) and SameText(Copy(p, Length(p) - 14, 15), '.mnoteproj.json') then
+    begin
+      ActivateProject(ExpandFileName(p), True);
+      Continue;
+    end;
     if FileExists(p) and (not ExistFileOpen(p)) then
     begin
       Carregar(p);
@@ -1948,6 +1955,7 @@ var
 begin
   if MNoteAI.IsBusy then
   begin
+    if FTasksPanel <> nil then FTasksPanel.StopAutoRun('IA ocupada');
     MessageHint('Aguarde a operação de IA atual terminar.');
     Exit;
   end;
@@ -1955,11 +1963,12 @@ begin
     MNoteAI.SetProjectRoot(ProjectRoot);
   FPendingTaskExecution := True;
   FPendingTaskID := ATaskID;
-  if not MNoteAI.SendRoutedAsync(aikPlanning, APrompt,
-    'Você é o arquiteto e desenvolvedor sênior responsável pela implementação desta tarefa do projeto. ' +
-    'Gere o código limpo, completo e funcional atendendo rigorosamente aos critérios de aceite e requisitos.') then
+  if not MNoteAI.SendRoutedAsync(aikTaskExecution, APrompt,
+    'Você é o arquiteto e desenvolvedor sênior responsável pela execução desta tarefa do projeto. ' +
+    'Responda SOMENTE com um objeto JSON válido no contrato pedido, sem markdown e sem texto fora do JSON.') then
   begin
     FPendingTaskExecution := False;
+    if FTasksPanel <> nil then FTasksPanel.StopAutoRun(MNoteAI.LastError);
     MessageHint(MNoteAI.LastError);
   end
   else
@@ -2511,29 +2520,18 @@ begin
   if FPendingTaskExecution then
   begin
     FPendingTaskExecution := False;
+    if FTasksPanel = nil then Exit;
     if not ASuccess then
     begin
+      FTasksPanel.TaskExecutionFailed(FPendingTaskID, ResponseText);
       PresentAIResponse(ResponseText, False);
       Exit;
     end;
-    PresentAIResponse('=== IMPLEMENTAÇÃO DA TAREFA ' + FPendingTaskID + ' ===' + LineEnding + LineEnding + AResponse, True);
-    SQLPage := NovoItem();
-    if (SQLPage <> nil) and (SQLPage.Tag <> 0) then
-    begin
-      GeneratedItem := TItem(SQLPage.Tag);
-      GeneratedItem.Nome := 'task_' + FPendingTaskID + '.pas';
-      SQLPage.Caption := GeneratedItem.Nome;
-      if GeneratedItem.syn <> nil then
-        GeneratedItem.syn.Lines.Text := AResponse;
-    end;
-    if FTasksPanel <> nil then
-    begin
-      FTasksPanel.Service.ApplyTaskAction(FPendingTaskID, 'AI Agent', taRequestRevision,
-        'Código implementado por IA', '');
-      FTasksPanel.Service.Save;
-      FTasksPanel.Refresh;
-    end;
-    MessageHint('Tarefa ' + FPendingTaskID + ' implementada pela IA. Código aberto no editor.');
+    PlanReady := FTasksPanel.ApplyTaskExecutionResult(FPendingTaskID, AResponse, PlanError);
+    PresentAIResponse('=== EXECUÇÃO DA TAREFA ' + FPendingTaskID + ' ===' + LineEnding +
+      PlanError + LineEnding + LineEnding + AResponse, PlanReady);
+    MessageHint('Tarefa ' + FPendingTaskID + ': ' + PlanError);
+    FTasksPanel.ContinueAutoRun;
     Exit;
   end;
   if FPendingOrchestratorAction then
