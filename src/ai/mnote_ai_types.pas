@@ -154,6 +154,9 @@ begin
     airArbiter: begin InputBudget := 8000; OutputBudget := 1000; end;
     airDatabase: begin InputBudget := 32000; OutputBudget := 4000; end;
     airImage: begin InputBudget := 32000; OutputBudget := 4000; end;
+    { Gestão executa tarefas de projeto e devolve arquivos inteiros dentro
+      de JSON: precisa de saída maior. }
+    airManagement: begin InputBudget := 16000; OutputBudget := 8000; end;
   else
     begin InputBudget := 48000; OutputBudget := 4000; end;
   end;

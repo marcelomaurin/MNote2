@@ -217,7 +217,7 @@ type
 implementation
 
 uses
-  FileUtil, mquery2, setmain;
+  FileUtil, mquery2, setmain, mnote_ai_service, mnote_ai_types;
 
 procedure AddColumn(AList: TListView; const ACaption: string; AWidth: Integer);
 begin
@@ -2177,6 +2177,7 @@ end;
 { ===================== Execução de tarefas por IA ===================== }
 
 const
+  MinTaskExecutionOutput = 6000;
   MaxAIFilesPerTask = 12;
   MaxAIFileBytes = 256 * 1024;
   MaxAutoRunSteps = 80;
@@ -2454,6 +2455,22 @@ begin
     if Task.Get('ai_attempts', 0) >= MaxTaskAttempts + 1 then Continue;
     Exit(I);
   end;
+end;
+
+{ A execução de tarefas usa o perfil Gestão. Com saída pequena o modelo corta
+  o JSON no meio de um arquivo e a tarefa falha; avisa antes de começar. }
+function ManagementBudgetWarning: string;
+var
+  Config: TMNoteAIProfileConfig;
+begin
+  Result := '';
+  if (MNoteAI = nil) or (MNoteAI.Profiles = nil) then Exit;
+  Config := MNoteAI.Profiles.Profile(airManagement).Config;
+  if Config.OutputBudget < MinTaskExecutionOutput then
+    Result := Format('O perfil Gestão está com saída de %d tokens (entrada %d). ' +
+      'Para executar tarefas recomenda-se pelo menos %d de saída (ex.: entrada 16000 / saída 8000), ' +
+      'senão as respostas com arquivos são cortadas. Ajuste em Configurações > IA > Gestão.',
+      [Config.OutputBudget, Config.InputBudget, MinTaskExecutionOutput]);
 end;
 
 procedure TMNoteTasksPanel.OrchLog(const AText: string);
@@ -2879,6 +2896,8 @@ begin
     FList.Items[AIndex].Selected := True;
     FList.Items[AIndex].MakeVisible(False);
   end;
+  if (not FAutoRun) and (ManagementBudgetWarning <> '') then
+    OrchLog('! ' + ManagementBudgetWarning);
   OrchLog('▶ Executando ' + ID + ' (' + Task.Get('wbs', '') + ') ' + Task.Get('title', '') + ' ...');
   FRunningTaskID := ID;
   FOnExecuteTaskAI(Self, ID, BuildTaskExecutionPrompt(Task));
@@ -3205,6 +3224,8 @@ begin
 end;
 
 procedure TMNoteTasksPanel.OrchestratorAutoRunClick(Sender: TObject);
+var
+  Warning: string;
 begin
   if not EnsureProjectOpen then Exit;
   if FAutoRun then Exit;
@@ -3213,6 +3234,13 @@ begin
     MessageDlg('Orquestrador', 'Nenhuma tarefa cadastrada. Execute o Passo 2 para gerar o plano EAP.',
       mtInformation, [mbOK], 0);
     Exit;
+  end;
+  Warning := ManagementBudgetWarning;
+  if Warning <> '' then
+  begin
+    OrchLog('! ' + Warning);
+    if MessageDlg('Orquestrador', Warning + LineEnding + LineEnding + 'Continuar mesmo assim?',
+      mtWarning, [mbYes, mbNo], 0) <> mrYes then Exit;
   end;
   if MessageDlg('Orquestrador',
     'A IA vai executar as tarefas em sequência: tarefas principais geram subtarefas, ' +
