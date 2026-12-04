@@ -6,7 +6,43 @@ build e assistência multi-IA por texto ou voz.
 
 Versão desta entrega: **2.79**.
 
-![MNote2 IDE com IA](screenshots/MNote2_IDE_IA_2_63.png)
+![MNote2 2.79 — editor com painéis Solution, AI, Tasks e Terminal](screenshots/MNote2_2_79_editor.png)
+
+## Capturas de tela
+
+| Editor em abas com tema escuro | IDE com IA |
+| --- | --- |
+| ![Tema escuro com várias abas](screenshots/MNote2_2_79_tema_escuro_abas.png) | ![IDE com IA](screenshots/MNote2_IDE_IA_2_63.png) |
+| **AI Monitor** | **MQuery2 — consultas e autocomplete** |
+| ![AI Monitor](screenshots/MNote2_AI_Monitor_2_63.png) | ![MQuery2](imgs/mquery_consultas.png) |
+| **Gestão de arquivos** | **Gerenciador de banco** |
+| ![Gestão de arquivos](screenshots/Gest%C3%A3o%20de%20Arquivos.jpg) | ![MQuery](screenshots/MQUERY.jpg) |
+
+## Instalação
+
+### Windows
+
+Use o instalador `bin/win_MNote2_79.exe` (gerado por `instalador/MNote2.iss`).
+
+### Linux (x86_64 e ARM64)
+
+Os pacotes `.deb` são compilados automaticamente pelo GitHub Actions
+(workflow [Linux packages](.github/workflows/linux-packages.yml)) em máquinas
+Linux nativas e publicados na [página de releases](https://github.com/marcelomaurin/MNote2/releases/latest):
+
+| Pacote | Plataforma |
+| --- | --- |
+| `mnote2-2.79_amd64.deb` | PCs Linux x86_64 (Debian, Ubuntu, Mint…) |
+| `mnote2-2.79_arm64.deb` | ARM 64 bits (Raspberry Pi 4/5 com SO 64 bits, Orange Pi…) |
+
+```bash
+sudo apt install ./mnote2-2.79_amd64.deb   # ou ./mnote2-2.79_arm64.deb
+mnote2
+```
+
+Para empacotar localmente em uma máquina Linux já com o binário compilado
+(`lazbuild src/MNote2.lpi`), use `./buildlinux.sh`, que detecta a arquitetura
+e chama `scripts/build_deb.sh`.
 
 ## Destaques
 
@@ -34,6 +70,7 @@ Versão desta entrega: **2.79**.
 ## Documentação
 
 - [Manual do usuário](docs/manual_usuario.md)
+- [Build e pacotes Linux](docs/build_linux.md)
 - [Arquitetura](docs/arquitetura_ide_ia.md)
 - [Matriz de capacidades](docs/capability_matrix.md)
 - [Testes e CI](docs/ci.md)

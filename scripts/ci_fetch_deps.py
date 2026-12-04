@@ -30,7 +30,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def required_packages(path):
     with open(path, encoding="utf-8", errors="ignore") as f:
         text = f.read()
-    m = re.search(r"<RequiredPackages.*?</RequiredPackages>", text, re.S)
+    # .lpi usa <RequiredPackages>; .lpk usa <RequiredPkgs>.
+    m = re.search(r"<(RequiredPackages|RequiredPkgs)\b.*?</\1>", text, re.S)
     if not m:
         return []
     return re.findall(r'<PackageName Value="([^"]+)"', m.group(0))

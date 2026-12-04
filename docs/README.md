@@ -3,6 +3,7 @@
 ## Uso
 
 - [Manual do usuário](manual_usuario.md)
+- [Build e pacotes Linux (amd64/arm64)](build_linux.md)
 - [Matriz de capacidades](capability_matrix.md)
 
 ## Acompanhamento de defeitos

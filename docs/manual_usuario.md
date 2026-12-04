@@ -1,9 +1,17 @@
 # Manual do usuário — MNote2 IDE com IA
 
-Este manual descreve a interface e os recursos entregues na versão 2.67 do
-MNote2.
+Este manual descreve a interface e os recursos do MNote2 (versão 2.79).
 
-![Tela principal do MNote2](../screenshots/MNote2_IDE_IA_2_63.png)
+![Tela principal do MNote2 2.79](../screenshots/MNote2_2_79_editor.png)
+
+### Instalação
+
+- **Windows**: execute `bin/win_MNote2_79.exe`.
+- **Linux x86_64 / ARM64**: baixe o `.deb` da arquitetura na
+  [página de releases](https://github.com/marcelomaurin/MNote2/releases/latest) e instale com
+  `sudo apt install ./mnote2-2.79_amd64.deb` (ou `_arm64.deb` para Raspberry
+  Pi 4/5 e outras placas ARM de 64 bits). Detalhes em
+  [Build e pacotes Linux](build_linux.md).
 
 ## 1. Interface da IDE
 
@@ -13,6 +21,8 @@ ficam organizadas como em uma IDE:
 - esquerda: Solution, Files e Database;
 - direita: AI, Tasks, Properties, Changes, AI Monitor e AI Components Lab;
 - inferior: Search Results, Problems, Output, Terminal e Task List.
+
+![Painéis da IDE com IA](../screenshots/MNote2_IDE_IA_2_63.png)
 
 O menu **View** mostra ou oculta cada painel. **View > Reset Layout** recupera
 as posições e tamanhos iniciais. O layout é preservado ao fechar normalmente o
@@ -64,7 +74,10 @@ Markdown e arquivos de texto/configuração. Comentários e opções editoriais
 respeitam o perfil atual.
 
 O tema e a fonte são persistidos. Se um tema JSON for inválido, o MNote2 usa o
-tema de fallback e registra o problema.
+tema de fallback e registra o problema. Os temas `Light`, `Dark` e `Blue` ficam
+em `themes/*.json` e são escolhidos pelo menu **Theme**.
+
+![Tema escuro com arquivos Pascal, SQL e Python abertos em abas](../screenshots/MNote2_2_79_tema_escuro_abas.png)
 
 O autocomplete local agrega palavras da linguagem, identificadores do buffer,
 símbolos Pascal do projeto, snippets e objetos do dicionário SQL. Ele é

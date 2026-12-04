@@ -6,6 +6,12 @@ Current source version: **2.79**.
 
 ## Screenshots
 
+### Version 2.79 — tabbed editor with IDE panels
+![MNote2 2.79](screenshots/MNote2_2_79_editor.png)
+
+### Dark theme with multiple tabs
+![Dark theme](screenshots/MNote2_2_79_tema_escuro_abas.png)
+
 ### Integrated editor
 ![Editor](screenshots/Editor%20com%20IA%20integrada.jpg)
 
@@ -93,7 +99,12 @@ MQuery2 works as the built-in SQL manager.
 - Copies MNote2.exe, DLLs, .dci files, .txt lists, .bat scripts, samples, and the default database.
 - Copies the default database to C:db.
 - Historical packages and binaries live under bin.
-- buildlinux.sh keeps the Linux/deb packaging flow.
+- Linux `.deb` packages for **amd64** and **arm64** are built by GitHub Actions
+  (`.github/workflows/linux-packages.yml`) and published on the
+  [releases page](https://github.com/marcelomaurin/MNote2/releases/latest). Install with
+  `sudo apt install ./mnote2-<version>_<arch>.deb`.
+- `buildlinux.sh` packages a locally built binary through `scripts/build_deb.sh`
+  (see [docs/build_linux.md](docs/build_linux.md)).
 
 ## Project Structure
 
