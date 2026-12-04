@@ -4,7 +4,7 @@ MNote2 é uma IDE desktop leve, escrita em Lazarus/Free Pascal, com editor em
 abas, busca de projeto, autocomplete local, gestão de tarefas, banco de dados,
 build e assistência multi-IA por texto ou voz.
 
-Versão desta entrega: **2.79**.
+Versão desta entrega: **2.80**.
 
 ![MNote2 2.79 — editor com painéis Solution, AI, Tasks e Terminal](screenshots/MNote2_2_79_editor.png)
 
@@ -38,13 +38,13 @@ Linux nativas e publicados na [página de releases](https://github.com/marceloma
 
 | Pacote | Plataforma |
 | --- | --- |
-| `mnote2-2.79_amd64.deb` | PCs Linux x86_64 (Debian, Ubuntu, Mint…) |
-| `mnote2-2.79_arm64.deb` | ARM 64 bits (Raspberry Pi 4/5 com SO 64 bits, Orange Pi…) |
+| `mnote2-2.80_amd64.deb` | PCs Linux x86_64 (Debian, Ubuntu, Mint…) |
+| `mnote2-2.80_arm64.deb` | ARM 64 bits (Raspberry Pi 4/5 com SO 64 bits, Orange Pi…) |
 
 Requer Ubuntu 22.04+, Debian 12+ ou Raspberry Pi OS "bookworm" (64 bits).
 
 ```bash
-sudo apt install ./mnote2-2.79_amd64.deb   # ou ./mnote2-2.79_arm64.deb
+sudo apt install ./mnote2-2.80_amd64.deb   # ou ./mnote2-2.80_arm64.deb
 mnote2
 ```
 
