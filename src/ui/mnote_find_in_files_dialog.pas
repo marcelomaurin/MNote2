@@ -14,6 +14,9 @@ type
   TMNoteFindInFilesNavigateEvent = procedure(
     const AFileName: string; ALine, AColumn, ALength: Integer) of object;
 
+  TMNoteCanReplaceFileEvent = function(const AFileName: string): Boolean of object;
+  TMNoteFileReplacedEvent = procedure(const AFileName: string) of object;
+
   { TfrmFindInFiles }
 
   TfrmFindInFiles = class(TForm)
@@ -37,6 +40,8 @@ type
     FResults: TMNoteSearchResults;
     FActiveFileDir: string;
     FOnNavigate: TMNoteFindInFilesNavigateEvent;
+    FOnCanReplaceFile: TMNoteCanReplaceFileEvent;
+    FOnFileReplaced: TMNoteFileReplacedEvent;
 
     procedure PopulateLanguages;
     function BuildOptions: TMNoteSearchOptions;
@@ -61,29 +66,106 @@ type
 
 procedure ShowFindInFilesDialog(AOwner: TComponent;
   const AInitialQuery, AFolder, AActiveFileDir: string;
-  AOnNavigate: TMNoteFindInFilesNavigateEvent);
+  AOnNavigate: TMNoteFindInFilesNavigateEvent;
+  AOnCanReplaceFile: TMNoteCanReplaceFileEvent;
+  AOnFileReplaced: TMNoteFileReplacedEvent);
+
+function ConfirmFileReplacePreview(APreview: TMNoteFileReplacePreview;
+  ACanReplaceFile: TMNoteCanReplaceFileEvent): Boolean;
 
 implementation
 
 uses
-  mnote_visual_identity;
+  CheckLst, mnote_visual_identity, mnote_i18n;
 
 var
   GFindInFilesForm: TfrmFindInFiles = nil;
 
 procedure ShowFindInFilesDialog(AOwner: TComponent;
   const AInitialQuery, AFolder, AActiveFileDir: string;
-  AOnNavigate: TMNoteFindInFilesNavigateEvent);
+  AOnNavigate: TMNoteFindInFilesNavigateEvent;
+  AOnCanReplaceFile: TMNoteCanReplaceFileEvent;
+  AOnFileReplaced: TMNoteFileReplacedEvent);
 begin
   if GFindInFilesForm = nil then
     GFindInFilesForm := TfrmFindInFiles.Create(AOwner);
   GFindInFilesForm.OnNavigate := AOnNavigate;
+  GFindInFilesForm.FOnCanReplaceFile := AOnCanReplaceFile;
+  GFindInFilesForm.FOnFileReplaced := AOnFileReplaced;
   GFindInFilesForm.PrepareContext(AInitialQuery, AFolder, AActiveFileDir);
   if GFindInFilesForm.WindowState = wsMinimized then
     GFindInFilesForm.WindowState := wsNormal;
   GFindInFilesForm.Show;
   GFindInFilesForm.BringToFront;
   GFindInFilesForm.SetFocus;
+end;
+
+function ConfirmFileReplacePreview(APreview: TMNoteFileReplacePreview;
+  ACanReplaceFile: TMNoteCanReplaceFileEvent): Boolean;
+var
+  PreviewForm: TForm;
+  FileList: TCheckListBox;
+  ButtonPanel: TPanel;
+  ApplyButton, CancelButton: TButton;
+  I: Integer;
+begin
+  PreviewForm := TForm.CreateNew(nil);
+  try
+    PreviewForm.Caption := MNoteTr('replace_preview');
+    PreviewForm.Position := poOwnerFormCenter;
+    PreviewForm.Width := 760;
+    PreviewForm.Height := 440;
+    PreviewForm.BorderStyle := bsSizeable;
+
+    FileList := TCheckListBox.Create(PreviewForm);
+    FileList.Parent := PreviewForm;
+    FileList.Align := alClient;
+    for I := 0 to APreview.Count - 1 do
+    begin
+      FileList.Items.Add(Format('%s — %d ocorrência(s)',
+        [APreview[I].FileName, APreview[I].MatchCount]));
+      FileList.Checked[I] := True;
+    end;
+
+    ButtonPanel := TPanel.Create(PreviewForm);
+    ButtonPanel.Parent := PreviewForm;
+    ButtonPanel.Align := alBottom;
+    ButtonPanel.Height := 46;
+    ButtonPanel.BevelOuter := bvNone;
+
+    ApplyButton := TButton.Create(PreviewForm);
+    ApplyButton.Parent := ButtonPanel;
+    ApplyButton.Caption := MNoteTr('apply_selected');
+    ApplyButton.ModalResult := mrOK;
+    ApplyButton.SetBounds(470, 8, 140, 30);
+    ApplyButton.Anchors := [akTop, akRight];
+
+    CancelButton := TButton.Create(PreviewForm);
+    CancelButton.Parent := ButtonPanel;
+    CancelButton.Caption := MNoteTr('cancel');
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.SetBounds(618, 8, 100, 30);
+    CancelButton.Anchors := [akTop, akRight];
+
+    if PreviewForm.ShowModal <> mrOK then Exit(False);
+    for I := 0 to APreview.Count - 1 do
+      APreview[I].Enabled := FileList.Checked[I];
+    Result := False;
+    for I := 0 to APreview.Count - 1 do
+      if APreview[I].Enabled then
+      begin
+        if Assigned(ACanReplaceFile) and not ACanReplaceFile(APreview[I].FileName) then
+        begin
+          ShowMessage(MNoteUI('Salve ou descarte as alterações na aba antes de substituir: ') +
+            APreview[I].FileName);
+          Exit(False);
+        end;
+        Result := True;
+      end;
+  finally
+    PreviewForm.Free;
+  end;
+
 end;
 
 { TfrmFindInFiles }
@@ -96,7 +178,7 @@ var
   Btn: TButton;
 begin
   inherited CreateNew(AOwner, 1);
-  Caption := 'Pesquisa em Fontes (Localizar nos Arquivos)';
+  Caption := MNoteTr('find_files_title');
   Position := poScreenCenter;
   Width := 760;
   Height := 580;
@@ -117,7 +199,7 @@ begin
   // Localizar
   Lbl := TLabel.Create(Self);
   Lbl.Parent := TopPanel;
-  Lbl.Caption := 'Localizar:';
+  Lbl.Caption := MNoteTr('find_label');
   Lbl.SetBounds(16, 16, 95, 16);
 
   FCbFind := TComboBox.Create(Self);
@@ -128,7 +210,7 @@ begin
   // Substituir por
   Lbl := TLabel.Create(Self);
   Lbl.Parent := TopPanel;
-  Lbl.Caption := 'Substituir por:';
+  Lbl.Caption := MNoteTr('replace_label');
   Lbl.SetBounds(16, 48, 95, 16);
 
   FCbReplace := TComboBox.Create(Self);
@@ -139,7 +221,7 @@ begin
   // Linguagem suportada
   Lbl := TLabel.Create(Self);
   Lbl.Parent := TopPanel;
-  Lbl.Caption := 'Linguagem:';
+  Lbl.Caption := MNoteUI('Linguagem:');
   Lbl.SetBounds(16, 80, 95, 16);
 
   FCbLanguage := TComboBox.Create(Self);
@@ -152,7 +234,7 @@ begin
   // Filtros
   Lbl := TLabel.Create(Self);
   Lbl.Parent := TopPanel;
-  Lbl.Caption := 'Filtros:';
+  Lbl.Caption := MNoteUI('Filtros:');
   Lbl.SetBounds(16, 112, 95, 16);
 
   FEdFilters := TEdit.Create(Self);
@@ -164,7 +246,7 @@ begin
   // Pasta
   Lbl := TLabel.Create(Self);
   Lbl.Parent := TopPanel;
-  Lbl.Caption := 'Pasta:';
+  Lbl.Caption := MNoteTr('folder_label');
   Lbl.SetBounds(16, 144, 95, 16);
 
   FEdFolder := TEdit.Create(Self);
@@ -191,7 +273,7 @@ begin
   // Botões à direita
   Btn := TButton.Create(Self);
   Btn.Parent := TopPanel;
-  Btn.Caption := 'Localizar todos';
+  Btn.Caption := MNoteTr('find_all');
   Btn.Default := True;
   Btn.SetBounds(570, 11, 170, 28);
   Btn.Anchors := [akTop, akRight];
@@ -199,14 +281,14 @@ begin
 
   Btn := TButton.Create(Self);
   Btn.Parent := TopPanel;
-  Btn.Caption := 'Substituir nos arquivos';
+  Btn.Caption := MNoteTr('replace_files');
   Btn.SetBounds(570, 44, 170, 28);
   Btn.Anchors := [akTop, akRight];
   Btn.OnClick := @ReplaceInFilesClick;
 
   Btn := TButton.Create(Self);
   Btn.Parent := TopPanel;
-  Btn.Caption := 'Fechar';
+  Btn.Caption := MNoteUI('Fechar');
   Btn.Cancel := True;
   Btn.SetBounds(570, 77, 170, 28);
   Btn.Anchors := [akTop, akRight];
@@ -215,24 +297,24 @@ begin
   // Checkboxes
   FChkWholeWord := TCheckBox.Create(Self);
   FChkWholeWord.Parent := TopPanel;
-  FChkWholeWord.Caption := 'Coincidir palavra inteira';
+  FChkWholeWord.Caption := MNoteUI('Coincidir palavra inteira');
   FChkWholeWord.SetBounds(16, 178, 220, 20);
 
   FChkMatchCase := TCheckBox.Create(Self);
   FChkMatchCase.Parent := TopPanel;
-  FChkMatchCase.Caption := 'Diferenciar maiúsculas/minúsculas';
+  FChkMatchCase.Caption := MNoteUI('Diferenciar maiúsculas/minúsculas');
   FChkMatchCase.SetBounds(16, 202, 250, 20);
 
   FChkSubfolders := TCheckBox.Create(Self);
   FChkSubfolders.Parent := TopPanel;
-  FChkSubfolders.Caption := 'Incluir subpastas';
+  FChkSubfolders.Caption := MNoteUI('Incluir subpastas');
   FChkSubfolders.Checked := True;
   FChkSubfolders.SetBounds(310, 178, 170, 20);
 
   // Modo de pesquisa
   GrpMode := TGroupBox.Create(Self);
   GrpMode.Parent := TopPanel;
-  GrpMode.Caption := 'Modo de pesquisa';
+  GrpMode.Caption := MNoteUI('Modo de pesquisa');
   GrpMode.SetBounds(500, 174, 240, 84);
   GrpMode.Anchors := [akTop, akRight];
 
@@ -249,17 +331,17 @@ begin
 
   FRbExtended := TRadioButton.Create(Self);
   FRbExtended.Parent := ModeBox;
-  FRbExtended.Caption := 'Estendida (\n, \r, \t)';
+  FRbExtended.Caption := MNoteUI('Estendida (\n, \r, \t)');
   FRbExtended.SetBounds(10, 24, 210, 20);
 
   FRbRegex := TRadioButton.Create(Self);
   FRbRegex.Parent := ModeBox;
-  FRbRegex.Caption := 'Expressão regular';
+  FRbRegex.Caption := MNoteUI('Expressão regular');
   FRbRegex.SetBounds(10, 44, 210, 20);
 
   FLblStatus := TLabel.Create(Self);
   FLblStatus.Parent := TopPanel;
-  FLblStatus.Caption := 'Informe o termo e clique em "Localizar todos".';
+  FLblStatus.Caption := MNoteUI('Informe o termo e clique em "Localizar todos".');
   FLblStatus.SetBounds(16, 240, 470, 18);
 
   // Resultados
@@ -273,22 +355,22 @@ begin
 
   with FResultsList.Columns.Add do
   begin
-    Caption := 'Arquivo';
+    Caption := MNoteUI('Arquivo');
     Width := 280;
   end;
   with FResultsList.Columns.Add do
   begin
-    Caption := 'Linha';
+    Caption := MNoteUI('Linha');
     Width := 60;
   end;
   with FResultsList.Columns.Add do
   begin
-    Caption := 'Col';
+    Caption := MNoteUI('Col');
     Width := 50;
   end;
   with FResultsList.Columns.Add do
   begin
-    Caption := 'Trecho';
+    Caption := MNoteUI('Trecho');
     Width := 340;
   end;
 
@@ -311,7 +393,7 @@ var
   ExtStr: string;
 begin
   FCbLanguage.Items.Clear;
-  FCbLanguage.Items.Add('Todas as linguagens (*.*)');
+  FCbLanguage.Items.Add(MNoteUI('Todas as linguagens (*.*)'));
 
   for I := 0 to MNoteLanguages.Count - 1 do
   begin
@@ -391,7 +473,7 @@ var
   Dir: string;
 begin
   Dir := Trim(FEdFolder.Text);
-  if SelectDirectory('Selecione a pasta para pesquisar', '', Dir) then
+  if SelectDirectory(MNoteUI('Selecione a pasta para pesquisar'), '', Dir) then
     FEdFolder.Text := Dir;
 end;
 
@@ -458,14 +540,14 @@ begin
   QueryStr := EffectiveQuery(FCbFind.Text);
   if QueryStr = '' then
   begin
-    ShowMessage('Informe o texto para localizar.');
+    ShowMessage(MNoteUI('Informe o texto para localizar.'));
     Exit;
   end;
 
   FolderPath := Trim(FEdFolder.Text);
   if (FolderPath = '') or (not DirectoryExists(FolderPath)) then
   begin
-    ShowMessage('Pasta inválida: ' + FolderPath);
+    ShowMessage(MNoteUI('Pasta inválida: ') + FolderPath);
     Exit;
   end;
 
@@ -474,8 +556,7 @@ begin
   FResultsList.Items.Clear;
   Opts := BuildOptions;
 
-  FLblStatus.Caption := 'Pesquisando...';
-  Application.ProcessMessages;
+  FLblStatus.Caption := MNoteUI('Pesquisando...');
 
   if FSearchService.SearchFolder(FolderPath, QueryStr, Opts, FResults) then
   begin
@@ -494,11 +575,11 @@ begin
     finally
       FResultsList.Items.EndUpdate;
     end;
-    FLblStatus.Caption := Format('%d ocorrência(s) encontrada(s) em %d arquivo(s) analisado(s).',
+    FLblStatus.Caption := Format(MNoteUI('%d ocorrência(s) encontrada(s) em %d arquivo(s) analisado(s).'),
       [FResults.Count, FSearchService.FilesScanned]);
   end
   else
-    FLblStatus.Caption := 'Erro na pesquisa: ' + FSearchService.LastError;
+    FLblStatus.Caption := MNoteUI('Erro na pesquisa: ') + FSearchService.LastError;
 end;
 
 procedure TfrmFindInFiles.ReplaceInFilesClick(Sender: TObject);
@@ -506,19 +587,20 @@ var
   QueryStr, ReplStr, FolderPath: string;
   Opts: TMNoteSearchOptions;
   Preview: TMNoteFileReplacePreview;
-  FilesChanged, ReplCount: Integer;
+  ReplaceResults: TMNoteSearchResults;
+  I, FilesChanged, ReplCount: Integer;
 begin
   QueryStr := EffectiveQuery(FCbFind.Text);
   if QueryStr = '' then
   begin
-    ShowMessage('Informe o texto para localizar.');
+    ShowMessage(MNoteUI('Informe o texto para localizar.'));
     Exit;
   end;
 
   FolderPath := Trim(FEdFolder.Text);
   if (FolderPath = '') or (not DirectoryExists(FolderPath)) then
   begin
-    ShowMessage('Pasta inválida: ' + FolderPath);
+    ShowMessage(MNoteUI('Pasta inválida: ') + FolderPath);
     Exit;
   end;
 
@@ -526,42 +608,40 @@ begin
   AddToHistory(FCbFind, FCbFind.Text);
   AddToHistory(FCbReplace, FCbReplace.Text);
 
-  FResults.Clear;
   Opts := BuildOptions;
-  if not FSearchService.SearchFolder(FolderPath, QueryStr, Opts, FResults) then
-  begin
-    ShowMessage('Erro ao localizar arquivos: ' + FSearchService.LastError);
-    Exit;
-  end;
-
-  if FResults.Count = 0 then
-  begin
-    ShowMessage('Nenhuma ocorrência encontrada para substituir.');
-    Exit;
-  end;
-
-  if MessageDlg('Substituir nos arquivos',
-    Format('Substituir %d ocorrência(s) em "%s"?', [FResults.Count, FolderPath]),
-    mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
-    Exit;
-
+  ReplaceResults := TMNoteSearchResults.Create;
   Preview := TMNoteFileReplacePreview.Create;
   try
-    if not FReplaceService.BuildPreview(QueryStr, ReplStr, Opts, FResults, Preview) then
+    if not FSearchService.SearchFolder(FolderPath, QueryStr, Opts, ReplaceResults) then
     begin
-      ShowMessage('Falha ao preparar substituição: ' + FReplaceService.LastError);
+      ShowMessage(MNoteUI('Erro ao localizar arquivos: ') + FSearchService.LastError);
       Exit;
     end;
+    if ReplaceResults.Count = 0 then
+    begin
+      ShowMessage(MNoteUI('Nenhuma ocorrência encontrada para substituir.'));
+      Exit;
+    end;
+    if not FReplaceService.BuildPreview(QueryStr, ReplStr, Opts, ReplaceResults, Preview) then
+    begin
+      ShowMessage(MNoteUI('Falha ao preparar substituição: ') + FReplaceService.LastError);
+      Exit;
+    end;
+    if not ConfirmFileReplacePreview(Preview, FOnCanReplaceFile) then Exit;
     if FReplaceService.ApplyPreview(Preview, FilesChanged, ReplCount) then
     begin
-      FLblStatus.Caption := Format('Substituído: %d ocorrência(s) em %d arquivo(s).',
+      if Assigned(FOnFileReplaced) then
+        for I := 0 to Preview.Count - 1 do
+          if Preview[I].Enabled then FOnFileReplaced(Preview[I].FileName);
+      FLblStatus.Caption := Format(MNoteUI('Substituído: %d ocorrência(s) em %d arquivo(s).'),
         [ReplCount, FilesChanged]);
       FindAllClick(Sender);
     end
     else
-      ShowMessage('Falha ao aplicar substituição: ' + FReplaceService.LastError);
+      ShowMessage(MNoteUI('Falha ao aplicar substituição: ') + FReplaceService.LastError);
   finally
     Preview.Free;
+    ReplaceResults.Free;
   end;
 end;
 

@@ -43,7 +43,7 @@ procedure ShowHashToolsWindow(AOwner: TComponent; const AInitialText: string = '
 
 implementation
 
-uses
+uses mnote_i18n,
   mnote_visual_identity;
 
 var
@@ -394,7 +394,7 @@ var
 
     CopyBtn := TButton.Create(Self);
     CopyBtn.Parent := Panel;
-    CopyBtn.Caption := 'Copiar';
+    CopyBtn.Caption := MNoteUI('Copiar');
     CopyBtn.SetBounds(616, ATop - 1, 80, 26);
     CopyBtn.Anchors := [akTop, akRight];
     CopyBtn.OnClick := AOnCopy;
@@ -402,7 +402,7 @@ var
 
 begin
   inherited CreateNew(AOwner, 1);
-  Caption := 'Ferramentas de Hash (MD5 / SHA-1 / SHA-256 / SHA-512)';
+  Caption := MNoteUI('Ferramentas de Hash (MD5 / SHA-1 / SHA-256 / SHA-512)');
   Position := poScreenCenter;
   Width := 720;
   Height := 480;
@@ -417,7 +417,7 @@ begin
 
   Lbl := TLabel.Create(Self);
   Lbl.Parent := Panel;
-  Lbl.Caption := 'Texto para gerar hash:';
+  Lbl.Caption := MNoteUI('Texto para gerar hash:');
   Lbl.SetBounds(14, 12, 200, 16);
 
   FMeInput := TMemo.Create(Self);
@@ -428,13 +428,13 @@ begin
 
   Btn := TButton.Create(Self);
   Btn.Parent := Panel;
-  Btn.Caption := 'Gerar Hashes do Texto';
+  Btn.Caption := MNoteUI('Gerar Hashes do Texto');
   Btn.SetBounds(14, 148, 170, 28);
   Btn.OnClick := @ComputeFromTextClick;
 
   Lbl := TLabel.Create(Self);
   Lbl.Parent := Panel;
-  Lbl.Caption := 'Arquivo:';
+  Lbl.Caption := MNoteUI('Arquivo:');
   Lbl.SetBounds(14, 190, 60, 16);
 
   FEdFile := TEdit.Create(Self);
@@ -444,14 +444,14 @@ begin
 
   Btn := TButton.Create(Self);
   Btn.Parent := Panel;
-  Btn.Caption := 'Buscar...';
+  Btn.Caption := MNoteUI('Buscar...');
   Btn.SetBounds(504, 185, 84, 26);
   Btn.Anchors := [akTop, akRight];
   Btn.OnClick := @BrowseFileClick;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Panel;
-  Btn.Caption := 'Gerar Arquivo';
+  Btn.Caption := MNoteUI('Gerar Arquivo');
   Btn.SetBounds(594, 185, 102, 26);
   Btn.Anchors := [akTop, akRight];
   Btn.OnClick := @ComputeFromFileClick;
@@ -463,7 +463,7 @@ begin
 
   Btn := TButton.Create(Self);
   Btn.Parent := Panel;
-  Btn.Caption := 'Fechar';
+  Btn.Caption := MNoteUI('Fechar');
   Btn.Cancel := True;
   Btn.SetBounds(606, 392, 90, 30);
   Btn.Anchors := [akRight, akBottom];
@@ -515,7 +515,7 @@ begin
   FN := Trim(FEdFile.Text);
   if (FN = '') or (not FileExists(FN)) then
   begin
-    ShowMessage('Selecione um arquivo válido.');
+    ShowMessage(MNoteUI('Selecione um arquivo válido.'));
     Exit;
   end;
   FEdMD5.Text := ComputeHashFile(mhkMD5, FN);

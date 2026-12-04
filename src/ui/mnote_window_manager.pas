@@ -38,7 +38,7 @@ procedure ShowOpenWindowsManager(AOwner: TComponent);
 
 implementation
 
-uses
+uses mnote_i18n,
   mnote_visual_identity;
 
 var
@@ -64,7 +64,7 @@ var
   Btn: TButton;
 begin
   inherited CreateNew(AOwner, 1);
-  Caption := 'Gerenciador de Janelas Abertas';
+  Caption := MNoteUI('Gerenciador de Janelas Abertas');
   Position := poScreenCenter;
   Width := 680;
   Height := 420;
@@ -81,14 +81,14 @@ begin
 
   FChkVisibleOnly := TCheckBox.Create(Self);
   FChkVisibleOnly.Parent := TopBar;
-  FChkVisibleOnly.Caption := 'Mostrar apenas janelas visíveis';
+  FChkVisibleOnly.Caption := MNoteUI('Mostrar apenas janelas visíveis');
   FChkVisibleOnly.Checked := True;
   FChkVisibleOnly.SetBounds(12, 10, 240, 22);
   FChkVisibleOnly.OnChange := @ChkVisibleOnlyChange;
 
   Btn := TButton.Create(Self);
   Btn.Parent := TopBar;
-  Btn.Caption := 'Atualizar';
+  Btn.Caption := MNoteUI('Atualizar');
   Btn.SetBounds(572, 6, 94, 28);
   Btn.Anchors := [akTop, akRight];
   Btn.OnClick := @BtnRefreshClick;
@@ -103,22 +103,22 @@ begin
 
   with FList.Columns.Add do
   begin
-    Caption := 'Título';
+    Caption := MNoteUI('Título');
     Width := 250;
   end;
   with FList.Columns.Add do
   begin
-    Caption := 'Classe';
+    Caption := MNoteUI('Classe');
     Width := 150;
   end;
   with FList.Columns.Add do
   begin
-    Caption := 'Estado';
+    Caption := MNoteUI('Estado');
     Width := 95;
   end;
   with FList.Columns.Add do
   begin
-    Caption := 'Posição / Tamanho';
+    Caption := MNoteUI('Posição / Tamanho');
     Width := 155;
   end;
 
@@ -130,25 +130,25 @@ begin
 
   Btn := TButton.Create(Self);
   Btn.Parent := BottomBar;
-  Btn.Caption := 'Trazer para Frente';
+  Btn.Caption := MNoteUI('Trazer para Frente');
   Btn.SetBounds(12, 9, 145, 30);
   Btn.OnClick := @BtnBringFrontClick;
 
   Btn := TButton.Create(Self);
   Btn.Parent := BottomBar;
-  Btn.Caption := 'Centralizar';
+  Btn.Caption := MNoteUI('Centralizar');
   Btn.SetBounds(165, 9, 110, 30);
   Btn.OnClick := @BtnCenterClick;
 
   Btn := TButton.Create(Self);
   Btn.Parent := BottomBar;
-  Btn.Caption := 'Fechar Janela';
+  Btn.Caption := MNoteUI('Fechar Janela');
   Btn.SetBounds(283, 9, 115, 30);
   Btn.OnClick := @BtnCloseWindowClick;
 
   Btn := TButton.Create(Self);
   Btn.Parent := BottomBar;
-  Btn.Caption := 'Fechar';
+  Btn.Caption := MNoteUI('Fechar');
   Btn.SetBounds(572, 9, 94, 30);
   Btn.Anchors := [akTop, akRight];
   Btn.OnClick := @BtnCloseManagerClick;
@@ -190,13 +190,13 @@ begin
       Item.SubItems.Add(Frm.ClassName);
 
       if not Frm.Visible then
-        StateStr := 'Oculta'
+        StateStr := MNoteUI('Oculta')
       else if Frm.WindowState = wsMinimized then
-        StateStr := 'Minimizada'
+        StateStr := MNoteUI('Minimizada')
       else if Frm.WindowState = wsMaximized then
-        StateStr := 'Maximizada'
+        StateStr := MNoteUI('Maximizada')
       else
-        StateStr := 'Visível';
+        StateStr := MNoteUI('Visível');
       Item.SubItems.Add(StateStr);
 
       Item.SubItems.Add(Format('%d,%d (%dx%d)', [Frm.Left, Frm.Top, Frm.Width, Frm.Height]));

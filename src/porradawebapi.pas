@@ -13,6 +13,25 @@ uses
 
 type
 
+  TMNoteAPIRequest = class(TThread)
+  private
+    FClient: TFPHTTPClient;
+    FTimeout: Integer;
+    FHeaders: TStringList;
+    FBody: string;
+  protected
+    procedure Execute; override;
+  public
+    Verb, URL, Response, StatusText, ErrorText: string;
+    StatusCode: Integer;
+    ElapsedMs: QWord;
+    constructor Create(const AVerb, AURL, ABody, AContentType: string;
+      ATimeout: Integer; AHeaders: TStrings);
+    destructor Destroy; override;
+    procedure Cancel;
+    function CancellationRequested: Boolean;
+  end;
+
   { Tfrmporradawebapi }
 
   Tfrmporradawebapi = class(TForm)
@@ -87,6 +106,11 @@ type
     FLastStatusText: string;
     FLastStatusCode: Integer;
     FLastPayloadBytes: Integer;
+    FRequest: TMNoteAPIRequest;
+    FRequestTimer: TTimer;
+    FStressRequests: Integer;
+    FRequestIsStress: Boolean;
+    procedure RequestCompleted(Sender: TObject);
     procedure InitializeModernUI;
     function CreateMetricCard(AParent: TWinControl; const ATitle: string;
       AAccent: TColor; out AValueLabel, ASubLabel: TLabel): TPanel;
@@ -119,7 +143,91 @@ var
 
 implementation
 
+uses mnote_i18n;
+
 {$R *.lfm}
+
+constructor TMNoteAPIRequest.Create(const AVerb, AURL, ABody,
+  AContentType: string; ATimeout: Integer; AHeaders: TStrings);
+begin
+  inherited Create(True);
+  Verb := AVerb;
+  URL := AURL;
+  FBody := ABody;
+  FTimeout := ATimeout;
+  FHeaders := TStringList.Create;
+  if AHeaders <> nil then FHeaders.Assign(AHeaders);
+  FClient := TFPHTTPClient.Create(nil);
+  FClient.AddHeader('Content-Type', AContentType);
+end;
+
+destructor TMNoteAPIRequest.Destroy;
+begin
+  Cancel;
+  if not Suspended then WaitFor;
+  FClient.Free;
+  FHeaders.Free;
+  inherited Destroy;
+end;
+
+procedure TMNoteAPIRequest.Cancel;
+begin
+  Terminate;
+  if FClient <> nil then FClient.Terminate;
+end;
+
+function TMNoteAPIRequest.CancellationRequested: Boolean;
+begin
+  Result := Terminated;
+end;
+
+procedure TMNoteAPIRequest.Execute;
+var
+  StartTick: QWord;
+  Header: string;
+  Separator: Integer;
+  RequestBody, ResponseBody: TStringStream;
+begin
+  StartTick := GetTickCount64;
+  try
+    try
+      if Terminated then Exit;
+      if Pos('https://', LowerCase(URL)) = 1 then
+        if not InitializeMNoteSSL(ErrorText) then Exit;
+      FClient.ConnectTimeout := FTimeout;
+      FClient.IOTimeout := FTimeout;
+      for Header in FHeaders do
+      begin
+        Separator := Pos(':', Header);
+        if Separator > 1 then
+          FClient.AddHeader(Trim(Copy(Header, 1, Separator - 1)),
+            Trim(Copy(Header, Separator + 1, MaxInt)));
+      end;
+      RequestBody := nil;
+      ResponseBody := TStringStream.Create('');
+      try
+        if (Verb = 'POST') or (Verb = 'PUT') or (Verb = 'PATCH') then
+        begin
+          RequestBody := TStringStream.Create(FBody);
+          FClient.RequestBody := RequestBody;
+        end;
+        if Terminated then Exit;
+        FClient.HTTPMethod(Verb, URL, ResponseBody, []);
+        StatusCode := FClient.ResponseStatusCode;
+        StatusText := FClient.ResponseStatusText;
+        Response := ResponseBody.DataString;
+      finally
+        FClient.RequestBody := nil;
+        RequestBody.Free;
+        ResponseBody.Free;
+      end;
+    except
+      on E: Exception do ErrorText := E.Message;
+    end;
+  finally
+    ElapsedMs := GetTickCount64 - StartTick;
+  end;
+end;
 
 { Tfrmporradawebapi }
 
@@ -182,7 +290,7 @@ begin
   if FInitializedModernUI then Exit;
   FInitializedModernUI := True;
 
-  Caption := 'Stress Web API Studio';
+  Caption := MNoteUI('Stress Web API Studio');
   Width := 1000;
   Height := 680;
   Constraints.MinWidth := 840;
@@ -236,33 +344,33 @@ begin
 
   btSend.Parent := FTopBar;
   btSend.SetBounds(562, 13, 108, 30);
-  btSend.Caption := 'Enviar (1x)';
+  btSend.Caption := MNoteUI('Enviar (1x)');
 
   FBtnToggleStress := TButton.Create(Self);
   FBtnToggleStress.Parent := FTopBar;
   FBtnToggleStress.SetBounds(676, 13, 118, 30);
-  FBtnToggleStress.Caption := 'Iniciar Stress';
+  FBtnToggleStress.Caption := MNoteUI('Iniciar Stress');
   FBtnToggleStress.OnClick := @ToggleStressClick;
 
   FBtnReset := TButton.Create(Self);
   FBtnReset.Parent := FTopBar;
   FBtnReset.SetBounds(800, 13, 76, 30);
-  FBtnReset.Caption := 'Zerar';
+  FBtnReset.Caption := MNoteUI('Zerar');
   FBtnReset.OnClick := @ResetMetricsClick;
 
   FStatusBadge := TLabel.Create(Self);
   FStatusBadge.Parent := FTopBar;
   FStatusBadge.SetBounds(884, 19, 105, 20);
-  FStatusBadge.Caption := 'Pronto';
+  FStatusBadge.Caption := MNoteUI('Pronto');
   FStatusBadge.Font.Style := [fsBold];
   FStatusBadge.Font.Color := clGrayText;
 
   // Rename tabs cleanly and start on Status
-  tsStatus.Caption := 'Monitoramento & Stress';
-  tslog.Caption := 'Log de Eventos';
-  TabSheet1.Caption := 'Payload (JSON)';
-  TabSheet2.Caption := 'Última Resposta';
-  tssetup.Caption := 'Configurações';
+  tsStatus.Caption := MNoteUI('Monitoramento & Stress');
+  tslog.Caption := MNoteUI('Log de Eventos');
+  TabSheet1.Caption := MNoteUI('Payload (JSON)');
+  TabSheet2.Caption := MNoteUI('Última Resposta');
+  tssetup.Caption := MNoteUI('Configurações');
   PageControl1.ActivePage := tsStatus;
 
   // --- Tab: Monitoramento & Stress ---
@@ -273,17 +381,17 @@ begin
   FMetricsPanel.BevelOuter := bvNone;
   FMetricsPanel.OnResize := @StatusResize;
 
-  CreateMetricCard(FMetricsPanel, 'ENVIADAS', RGBToColor(37, 99, 235),
+  CreateMetricCard(FMetricsPanel, MNoteUI('ENVIADAS'), RGBToColor(37, 99, 235),
     FValSend, DummySub);
-  CreateMetricCard(FMetricsPanel, 'SUCESSO', RGBToColor(22, 163, 74),
+  CreateMetricCard(FMetricsPanel, MNoteUI('SUCESSO'), RGBToColor(22, 163, 74),
     FValSuccess, FSubSuccess);
-  CreateMetricCard(FMetricsPanel, 'FALHAS', RGBToColor(220, 38, 38),
+  CreateMetricCard(FMetricsPanel, MNoteUI('FALHAS'), RGBToColor(220, 38, 38),
     FValFail, DummySub);
-  CreateMetricCard(FMetricsPanel, 'RETORNOS', RGBToColor(14, 116, 144),
+  CreateMetricCard(FMetricsPanel, MNoteUI('RETORNOS'), RGBToColor(14, 116, 144),
     FValReturn, DummySub);
-  CreateMetricCard(FMetricsPanel, 'LATÊNCIA (MS)', RGBToColor(217, 119, 6),
+  CreateMetricCard(FMetricsPanel, MNoteUI('LATÊNCIA (MS)'), RGBToColor(217, 119, 6),
     FValLatency, FSubLatency);
-  CreateMetricCard(FMetricsPanel, 'TAXA / INTERVALO', RGBToColor(109, 40, 217),
+  CreateMetricCard(FMetricsPanel, MNoteUI('TAXA / INTERVALO'), RGBToColor(109, 40, 217),
     FValRate, FSubRate);
 
   StressBar := TPanel.Create(Self);
@@ -295,7 +403,7 @@ begin
   Lbl := TLabel.Create(Self);
   Lbl.Parent := StressBar;
   Lbl.SetBounds(12, 15, 92, 18);
-  Lbl.Caption := 'Intervalo (ms):';
+  Lbl.Caption := MNoteUI('Intervalo (ms):');
 
   FSpInterval := TSpinEdit.Create(Self);
   FSpInterval.Parent := StressBar;
@@ -310,7 +418,7 @@ begin
   Lbl := TLabel.Create(Self);
   Lbl.Parent := StressBar;
   Lbl.SetBounds(206, 15, 130, 18);
-  Lbl.Caption := 'Limite req. (0 = cont.):';
+  Lbl.Caption := MNoteUI('Limite req. (0 = cont.):');
 
   FSpMaxRequests := TSpinEdit.Create(Self);
   FSpMaxRequests.Parent := StressBar;
@@ -335,13 +443,13 @@ begin
   FLvHistory.GridLines := True;
 
   Col := FLvHistory.Columns.Add; Col.Caption := '#'; Col.Width := 54;
-  Col := FLvHistory.Columns.Add; Col.Caption := 'Hora'; Col.Width := 82;
-  Col := FLvHistory.Columns.Add; Col.Caption := 'Verbo'; Col.Width := 68;
+  Col := FLvHistory.Columns.Add; Col.Caption := MNoteUI('Hora'); Col.Width := 82;
+  Col := FLvHistory.Columns.Add; Col.Caption := MNoteUI('Verbo'); Col.Width := 68;
   Col := FLvHistory.Columns.Add; Col.Caption := 'Endpoint'; Col.Width := 300;
   Col := FLvHistory.Columns.Add; Col.Caption := 'HTTP'; Col.Width := 68;
-  Col := FLvHistory.Columns.Add; Col.Caption := 'Latência'; Col.Width := 86;
+  Col := FLvHistory.Columns.Add; Col.Caption := MNoteUI('Latência'); Col.Width := 86;
   Col := FLvHistory.Columns.Add; Col.Caption := 'Bytes'; Col.Width := 78;
-  Col := FLvHistory.Columns.Add; Col.Caption := 'Resultado'; Col.Width := 210;
+  Col := FLvHistory.Columns.Add; Col.Caption := MNoteUI('Resultado'); Col.Width := 210;
 
   // --- Tab: Payload (JSON) ---
   JsonToolbar := TPanel.Create(Self);
@@ -367,13 +475,13 @@ begin
   BtnFmt := TButton.Create(Self);
   BtnFmt.Parent := JsonToolbar;
   BtnFmt.SetBounds(328, 5, 118, 28);
-  BtnFmt.Caption := 'Formatar JSON';
+  BtnFmt.Caption := MNoteUI('Formatar JSON');
   BtnFmt.OnClick := @FormatJSONClick;
 
   BtnClr := TButton.Create(Self);
   BtnClr.Parent := JsonToolbar;
   BtnClr.SetBounds(454, 5, 90, 28);
-  BtnClr.Caption := 'Limpar';
+  BtnClr.Caption := MNoteUI('Limpar');
   BtnClr.OnClick := @ClearJSONClick;
 
   meJSON.Font.Name := 'Consolas';
@@ -391,19 +499,19 @@ begin
   FLblResponseMeta := TLabel.Create(Self);
   FLblResponseMeta.Parent := RespToolbar;
   FLblResponseMeta.SetBounds(10, 10, 420, 18);
-  FLblResponseMeta.Caption := 'Nenhuma resposta recebida ainda.';
+  FLblResponseMeta.Caption := MNoteUI('Nenhuma resposta recebida ainda.');
   FLblResponseMeta.Font.Style := [fsBold];
 
   BtnFmtResp := TButton.Create(Self);
   BtnFmtResp.Parent := RespToolbar;
   BtnFmtResp.SetBounds(440, 5, 118, 28);
-  BtnFmtResp.Caption := 'Formatar JSON';
+  BtnFmtResp.Caption := MNoteUI('Formatar JSON');
   BtnFmtResp.OnClick := @FormatResponseJSONClick;
 
   BtnCopyResp := TButton.Create(Self);
   BtnCopyResp.Parent := RespToolbar;
   BtnCopyResp.SetBounds(566, 5, 128, 28);
-  BtnCopyResp.Caption := 'Copiar Resposta';
+  BtnCopyResp.Caption := MNoteUI('Copiar Resposta');
   BtnCopyResp.OnClick := @CopyResponseClick;
 
   meLastReceive.Font.Name := 'Consolas';
@@ -422,13 +530,13 @@ begin
   BtnClrLog := TButton.Create(Self);
   BtnClrLog.Parent := LogToolbar;
   BtnClrLog.SetBounds(10, 5, 105, 28);
-  BtnClrLog.Caption := 'Limpar Log';
+  BtnClrLog.Caption := MNoteUI('Limpar Log');
   BtnClrLog.OnClick := @ClearLogClick;
 
   BtnCopyLog := TButton.Create(Self);
   BtnCopyLog.Parent := LogToolbar;
   BtnCopyLog.SetBounds(122, 5, 105, 28);
-  BtnCopyLog.Caption := 'Copiar Log';
+  BtnCopyLog.Caption := MNoteUI('Copiar Log');
   BtnCopyLog.OnClick := @CopyLogClick;
 
   melog.Font.Name := 'Consolas';
@@ -444,13 +552,13 @@ begin
 
   Label6.Parent := SetupCard;
   Label6.SetBounds(16, 16, 90, 18);
-  Label6.Caption := 'Porta (opcional):';
+  Label6.Caption := MNoteUI('Porta (opcional):');
   edPort.Parent := SetupCard;
   edPort.SetBounds(16, 38, 120, 28);
 
   Label5.Parent := SetupCard;
   Label5.SetBounds(156, 16, 220, 18);
-  Label5.Caption := 'Parâmetros Inline / Query String:';
+  Label5.Caption := MNoteUI('Parâmetros Inline / Query String:');
   edInline.Parent := SetupCard;
   edInline.SetBounds(156, 38, 480, 28);
   edInline.TextHint := 'ex: ?page=1&limit=20';
@@ -458,7 +566,7 @@ begin
   Lbl := TLabel.Create(Self);
   Lbl.Parent := SetupCard;
   Lbl.SetBounds(654, 16, 120, 18);
-  Lbl.Caption := 'Timeout HTTP (ms):';
+  Lbl.Caption := MNoteUI('Timeout HTTP (ms):');
 
   FSpTimeout := TSpinEdit.Create(Self);
   FSpTimeout.Parent := SetupCard;
@@ -475,7 +583,7 @@ begin
   Lbl := TLabel.Create(Self);
   Lbl.Parent := SetupCard;
   Lbl.SetBounds(16, 84, 340, 18);
-  Lbl.Caption := 'Headers HTTP customizados (um por linha — Chave: Valor):';
+  Lbl.Caption := MNoteUI('Headers HTTP customizados (um por linha — Chave: Valor):');
 
   FMeHeaders := TMemo.Create(Self);
   FMeHeaders.Parent := SetupCard;
@@ -527,7 +635,7 @@ begin
     SuccessPct := (contsucesso * 100.0) / contador
   else
     SuccessPct := 0;
-  FSubSuccess.Caption := Format('%.1f%% de taxa', [SuccessPct]);
+  FSubSuccess.Caption := Format(MNoteUI('%.1f%% de taxa'), [SuccessPct]);
 
   if contador > 0 then
     AvgMs := FTotalLatencyMs / contador
@@ -535,23 +643,23 @@ begin
     AvgMs := 0;
   FValLatency.Caption := Format('%d ms', [FLastLatencyMs]);
   if contador > 0 then
-    FSubLatency.Caption := Format('média %.0f | min %d | max %d',
+    FSubLatency.Caption := Format(MNoteUI('média %.0f | min %d | max %d'),
       [AvgMs, FMinLatencyMs, FMaxLatencyMs])
   else
-    FSubLatency.Caption := 'aguardando envio';
+    FSubLatency.Caption := MNoteUI('aguardando envio');
 
   if Timer1.Interval > 0 then
     RateStr := Format('%.1f req/s', [1000.0 / Timer1.Interval])
   else
     RateStr := '0 req/s';
   FValRate.Caption := RateStr;
-  FSubRate.Caption := Format('intervalo %d ms', [Timer1.Interval]);
+  FSubRate.Caption := Format(MNoteUI('intervalo %d ms'), [Timer1.Interval]);
 
   if (FSpMaxRequests <> nil) and (FSpMaxRequests.Value > 0) then
   begin
     FProgressStress.Max := FSpMaxRequests.Value;
-    if contador <= FSpMaxRequests.Value then
-      FProgressStress.Position := contador
+    if FStressRequests <= FSpMaxRequests.Value then
+      FProgressStress.Position := FStressRequests
     else
       FProgressStress.Position := FSpMaxRequests.Value;
   end
@@ -564,16 +672,16 @@ begin
   if not FInitializedModernUI then Exit;
   if Timer1.Enabled then
   begin
-    FBtnToggleStress.Caption := 'Parar Stress';
-    FStatusBadge.Caption := 'Executando...';
+    FBtnToggleStress.Caption := MNoteUI('Parar Stress');
+    FStatusBadge.Caption := MNoteUI('Executando...');
     FStatusBadge.Font.Color := RGBToColor(22, 163, 74);
   end
   else
   begin
-    FBtnToggleStress.Caption := 'Iniciar Stress';
+    FBtnToggleStress.Caption := MNoteUI('Iniciar Stress');
     if contador = 0 then
     begin
-      FStatusBadge.Caption := 'Pronto';
+      FStatusBadge.Caption := MNoteUI('Pronto');
       FStatusBadge.Font.Color := clGrayText;
     end
     else if FLastStatusCode >= 400 then
@@ -588,7 +696,7 @@ begin
     end
     else
     begin
-      FStatusBadge.Caption := 'Erro';
+      FStatusBadge.Caption := MNoteUI('Erro');
       FStatusBadge.Font.Color := RGBToColor(220, 38, 38);
     end;
   end;
@@ -665,6 +773,15 @@ end;
 
 procedure Tfrmporradawebapi.Timer1Timer(Sender: TObject);
 begin
+  if FRequest <> nil then Exit;
+  if (FSpMaxRequests.Value > 0) and (FStressRequests >= FSpMaxRequests.Value) then
+  begin
+    OnOffSwitch1.Checked := False;
+    Timer1.Enabled := False;
+    SyncStressButtons;
+    Exit;
+  end;
+  FRequestIsStress := True;
   SendData;
 end;
 
@@ -676,23 +793,30 @@ begin
   FTotalLatencyMs := 0;
   FLastStatusCode := 0;
   InitializeModernUI;
+  FRequestTimer := TTimer.Create(Self);
+  FRequestTimer.Interval := 40;
+  FRequestTimer.Enabled := False;
+  FRequestTimer.OnTimer := @RequestCompleted;
 end;
 
 procedure Tfrmporradawebapi.btSendClick(Sender: TObject);
 begin
+  if FRequest <> nil then Exit;
+  FRequestIsStress := False;
   SendData;
 end;
 
 procedure Tfrmporradawebapi.ToggleStressClick(Sender: TObject);
 begin
   OnOffSwitch1.Checked := not Timer1.Enabled;
-  Timer1.Enabled := OnOffSwitch1.Checked;
-  SyncStressButtons;
+  OnOffSwitch1Change(OnOffSwitch1);
 end;
 
 procedure Tfrmporradawebapi.ResetMetricsClick(Sender: TObject);
 begin
+  if FRequest <> nil then Exit;
   contador := 0;
+  FStressRequests := 0;
   contsucesso := 0;
   conterro := 0;
   contrespostas := 0;
@@ -710,7 +834,7 @@ begin
   ledSucesso.Caption := '0';
   if FLvHistory <> nil then FLvHistory.Items.Clear;
   if FLblResponseMeta <> nil then
-    FLblResponseMeta.Caption := 'Nenhuma resposta recebida ainda.';
+    FLblResponseMeta.Caption := MNoteUI('Nenhuma resposta recebida ainda.');
   UpdateMetricsUI;
   SyncStressButtons;
 end;
@@ -738,7 +862,7 @@ begin
     end;
   except
     on E: Exception do
-      MessageDlg('JSON inválido', E.Message, mtWarning, [mbOK], 0);
+      MessageDlg(MNoteUI('JSON inválido'), E.Message, mtWarning, [mbOK], 0);
   end;
 end;
 
@@ -761,7 +885,7 @@ begin
     end;
   except
     on E: Exception do
-      MessageDlg('Resposta não é JSON válido', E.Message, mtInformation, [mbOK], 0);
+      MessageDlg(MNoteUI('Resposta não é JSON válido'), E.Message, mtInformation, [mbOK], 0);
   end;
 end;
 
@@ -782,181 +906,74 @@ end;
 
 procedure Tfrmporradawebapi.SendData;
 var
-  httpResponse: string;
-  lHTTP1: TFPHttpClient;
-  lData: TStrings;
-  BodyStream: TStringStream;
-  comando, Verb, SSLErr, Line, Key, Val, CT: string;
-  StartTick, ElapsedMs: QWord;
-  I, ColonPos: Integer;
+  Verb, ContentType: string;
 begin
-  inc(contmedia);
-  inc(contador);
-
-  Verb := cbtype.Text;
+  Verb := UpperCase(Trim(cbtype.Text));
   if Verb = '' then Verb := 'GET';
-  comando := BuildTargetURL;
+  ContentType := FCbContentType.Text;
+  FRequest := TMNoteAPIRequest.Create(Verb, BuildTargetURL, meJSON.Text,
+    ContentType, FSpTimeout.Value, FMeHeaders.Lines);
+  Inc(contador);
+  Inc(contmedia);
+  if FRequestIsStress then Inc(FStressRequests);
+  btSend.Enabled := False;
+  FBtnReset.Enabled := False;
+  FRequest.Start;
+  FRequestTimer.Enabled := True;
+  UpdateMetricsUI;
+end;
 
-  if not InitializeMNoteSSL(SSLErr) then
+procedure Tfrmporradawebapi.RequestCompleted(Sender: TObject);
+var
+  ResultText: string;
+begin
+  if (FRequest = nil) or not FRequest.Finished then Exit;
+  FRequestTimer.Enabled := False;
+  FLastStatusCode := FRequest.StatusCode;
+  FLastStatusText := FRequest.StatusText;
+  FLastLatencyMs := FRequest.ElapsedMs;
+  FLastPayloadBytes := Length(FRequest.Response);
+  meLastReceive.Text := FRequest.Response;
+  ResultText := FLastStatusText;
+  if FRequest.CancellationRequested then
+    ResultText := MNoteUI('Cancelado')
+  else
   begin
-    inc(conterro);
-    FLastStatusCode := 0;
-    FLastLatencyMs := 0;
-    melog.Lines.Append('Erro SSL [' + TimeToStr(Now) + ']: ' + SSLErr);
-    ledRealizadas.Caption := IntToStr(contador);
-    ledFalhas.Caption := IntToStr(conterro);
-    AddHistoryRow(Verb, comando, 0, 0, 0, 'Erro SSL: ' + SSLErr);
-    UpdateMetricsUI;
-    SyncStressButtons;
-    Exit;
+    FTotalLatencyMs := FTotalLatencyMs + FLastLatencyMs;
+    if (FMinLatencyMs = 0) or (FLastLatencyMs < FMinLatencyMs) then
+      FMinLatencyMs := FLastLatencyMs;
+    if FLastLatencyMs > FMaxLatencyMs then FMaxLatencyMs := FLastLatencyMs;
+    if FLastStatusCode > 0 then Inc(contrespostas);
+    if (FRequest.ErrorText = '') and (FLastStatusCode >= 200) and
+      (FLastStatusCode < 400) then
+      Inc(contsucesso)
+    else
+      Inc(conterro);
+    if FRequest.ErrorText <> '' then ResultText := FRequest.ErrorText;
   end;
-
-  StartTick := GetTickCount64;
-  httpResponse := '';
-  FLastStatusCode := 0;
-  FLastStatusText := '';
-  try
-    lHTTP1 := TFPHttpClient.Create(nil);
-    lData := TStringList.Create;
-    BodyStream := nil;
-    try
-      lHTTP1.AllowRedirect := True;
-      if FSpTimeout <> nil then
-      begin
-        lHTTP1.ConnectTimeout := FSpTimeout.Value;
-        lHTTP1.IOTimeout := FSpTimeout.Value;
-      end
-      else
-      begin
-        lHTTP1.ConnectTimeout := 5000;
-        lHTTP1.IOTimeout := 5000;
-      end;
-
-      CT := 'application/json';
-      if FCbContentType <> nil then CT := FCbContentType.Text;
-      lHTTP1.AddHeader('Content-Type', CT);
-
-      if FMeHeaders <> nil then
-      begin
-        for I := 0 to FMeHeaders.Lines.Count - 1 do
-        begin
-          Line := Trim(FMeHeaders.Lines[I]);
-          ColonPos := Pos(':', Line);
-          if ColonPos > 1 then
-          begin
-            Key := Trim(Copy(Line, 1, ColonPos - 1));
-            Val := Trim(Copy(Line, ColonPos + 1, MaxInt));
-            if Key <> '' then
-              lHTTP1.AddHeader(Key, Val);
-          end;
-        end;
-      end;
-
-      case cbtype.ItemIndex of
-        0: httpResponse := lHTTP1.Get(comando);
-        1:
-          begin
-            if SameText(CT, 'application/x-www-form-urlencoded') then
-            begin
-              lData.Add(meJSON.Text);
-              httpResponse := lHTTP1.FormPost(comando, lData);
-            end
-            else
-            begin
-              BodyStream := TStringStream.Create(meJSON.Text, TEncoding.UTF8);
-              lHTTP1.RequestBody := BodyStream;
-              httpResponse := lHTTP1.Post(comando);
-            end;
-          end;
-        2:
-          begin
-            BodyStream := TStringStream.Create(meJSON.Text, TEncoding.UTF8);
-            lHTTP1.RequestBody := BodyStream;
-            httpResponse := lHTTP1.Put(comando);
-          end;
-        3: httpResponse := lHTTP1.Delete(comando);
-        4:
-          begin
-            BodyStream := TStringStream.Create(meJSON.Text, TEncoding.UTF8);
-            lHTTP1.RequestBody := BodyStream;
-            httpResponse := lHTTP1.SimpleFormPost(comando, nil);
-            if httpResponse = '' then
-              httpResponse := lHTTP1.Put(comando);
-          end;
-        5: httpResponse := lHTTP1.Get(comando);
-      end;
-
-      ElapsedMs := GetTickCount64 - StartTick;
-      FLastLatencyMs := Int64(ElapsedMs);
-      FTotalLatencyMs := FTotalLatencyMs + FLastLatencyMs;
-      if (FMinLatencyMs = 0) or (FLastLatencyMs < FMinLatencyMs) then
-        FMinLatencyMs := FLastLatencyMs;
-      if FLastLatencyMs > FMaxLatencyMs then
-        FMaxLatencyMs := FLastLatencyMs;
-
-      FLastStatusCode := lHTTP1.ResponseStatusCode;
-      FLastStatusText := lHTTP1.ResponseStatusText;
-      FLastPayloadBytes := Length(httpResponse);
-
-      if (httpResponse <> '') or ((FLastStatusCode >= 200) and (FLastStatusCode < 300)) then
-      begin
-        inc(contrespostas);
-        if (FLastStatusCode = 0) or ((FLastStatusCode >= 200) and (FLastStatusCode < 400)) then
-          inc(contsucesso)
-        else
-          inc(conterro);
-        meLastReceive.Text := httpResponse;
-        melog.Lines.Append(Format('[%s] %s %s -> HTTP %d (%d ms, %d bytes)',
-          [TimeToStr(Now), Verb, comando, FLastStatusCode, FLastLatencyMs, FLastPayloadBytes]));
-        if FLblResponseMeta <> nil then
-          FLblResponseMeta.Caption := Format('HTTP %d %s  |  %d ms  |  %d bytes',
-            [FLastStatusCode, FLastStatusText, FLastLatencyMs, FLastPayloadBytes]);
-        AddHistoryRow(Verb, comando, FLastStatusCode, FLastLatencyMs,
-          FLastPayloadBytes, FLastStatusText);
-      end
-      else
-      begin
-        inc(conterro);
-        AddHistoryRow(Verb, comando, FLastStatusCode, FLastLatencyMs, 0, 'Sem resposta');
-      end;
-    finally
-      lHTTP1.RequestBody := nil;
-      if BodyStream <> nil then BodyStream.Free;
-      if lData <> nil then lData.Free;
-      if lHTTP1 <> nil then lHTTP1.Free;
-    end;
-  except
-    on E: Exception do
-    begin
-      ElapsedMs := GetTickCount64 - StartTick;
-      FLastLatencyMs := Int64(ElapsedMs);
-      FTotalLatencyMs := FTotalLatencyMs + FLastLatencyMs;
-      inc(conterro);
-      melog.Lines.Append('Erro [' + TimeToStr(Now) + ']: ' + E.Message);
-      AddHistoryRow(Verb, comando, FLastStatusCode, FLastLatencyMs, 0, E.Message);
-    end;
-  end;
-
-  // Atualizar a interface do usuário
+  FLblResponseMeta.Caption := Format('HTTP %d %s | %d ms | %d bytes',
+    [FLastStatusCode, ResultText, FLastLatencyMs, FLastPayloadBytes]);
+  melog.Lines.Append(Format('[%s] %s %s → %s',
+    [TimeToStr(Now), FRequest.Verb, FRequest.URL, FLblResponseMeta.Caption]));
+  if melog.Lines.Count > 1000 then melog.Lines.Delete(0);
+  AddHistoryRow(FRequest.Verb, FRequest.URL, FLastStatusCode, FLastLatencyMs,
+    FLastPayloadBytes, ResultText);
+  FreeAndNil(FRequest);
+  btSend.Enabled := True;
+  FBtnReset.Enabled := True;
   ledRealizadas.Caption := IntToStr(contador);
   ledFalhas.Caption := IntToStr(conterro);
   ledRespostas.Caption := IntToStr(contrespostas);
   ledSucesso.Caption := IntToStr(contsucesso);
-
-  if (FSpMaxRequests <> nil) and (FSpMaxRequests.Value > 0) and
-    (contador >= FSpMaxRequests.Value) and Timer1.Enabled then
-  begin
-    Timer1.Enabled := False;
-    OnOffSwitch1.Checked := False;
-  end;
-
   UpdateMetricsUI;
   SyncStressButtons;
 end;
 
 procedure Tfrmporradawebapi.FormDestroy(Sender: TObject);
 begin
+  if FRequestTimer <> nil then FRequestTimer.Enabled := False;
   Timer1.Enabled := False;
+  FreeAndNil(FRequest);
 end;
 
 procedure Tfrmporradawebapi.mrequestChange(Sender: TObject; AValue: Longint);
@@ -966,8 +983,11 @@ end;
 
 procedure Tfrmporradawebapi.OnOffSwitch1Change(Sender: TObject);
 begin
+  if OnOffSwitch1.Checked and not Timer1.Enabled then FStressRequests := 0;
   Timer1.Enabled := OnOffSwitch1.Checked;
   SyncStressButtons;
+  if not Timer1.Enabled and FRequestIsStress and (FRequest <> nil) then
+    FRequest.Cancel;
 end;
 
 end.

@@ -8,7 +8,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
   EditBtn, ComCtrls, fpjson, jsonparser, base, funcoes, hint, setmain,
-  mnote_ai_service, mnote_visual_identity;
+  mnote_ai_service, mnote_visual_identity, mnote_i18n;
 
 type
   TWizardTaskItem = record
@@ -81,8 +81,11 @@ type
     procedure AjustaCamposBanco;
     function ValidateProjectPage(out AError: string): Boolean;
     function ValidateDatabasePage(out AError: string): Boolean;
-    function EnsureProjectDatabaseInitialized: Boolean;
-    function SaveDatabaseSettings(ARequireConnectionTest: Boolean): Boolean;
+    function TestDatabaseConnection: Boolean;
+    function CreateProjectFiles: Boolean;
+    function LegacyDatabasePath: string;
+    procedure SaveConnectionDefaults;
+    procedure DatabaseTypeChange(Sender: TObject);
     procedure PopulateDefaultDatabaseFields;
     procedure PopulateFallbackTasks;
     procedure SyncTasksToListView;
@@ -99,6 +102,7 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     function ValidaConexao(): boolean;
+    function ProjectFileName: string;
     function WizardTaskCount: Integer;
     function WizardTaskAt(AIndex: Integer): TWizardTaskItem;
   end;
@@ -110,12 +114,15 @@ implementation
 
 {$R *.lfm}
 
-uses mquery2;
+uses FileUtil, LazFileUtils, ZConnection, mquery2, mquery_sqlassist, mnote_project_service
+  {$IFDEF WINDOWS}, Windows{$ELSE}, BaseUnix{$ENDIF};
 
 constructor TfrmNewProject.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
+  MNoteTranslateResourceText(Self);
   InitializeWizardUI;
+  cbDataBase.OnChange := @DatabaseTypeChange;
 end;
 
 procedure TfrmNewProject.InitializeWizardUI;
@@ -134,7 +141,7 @@ begin
   if FWizardInitialized then Exit;
   FWizardInitialized := True;
 
-  Caption := 'Assistente de Novo Projeto (Wizard + IA)';
+  Caption := MNoteUI('Assistente de Novo Projeto (Wizard + IA)');
   Width := 820;
   Height := 580;
   Constraints.MinWidth := 740;
@@ -159,14 +166,14 @@ begin
   FLblWizardTitle := TLabel.Create(Self);
   FLblWizardTitle.Parent := FWizardHeader;
   FLblWizardTitle.SetBounds(16, 10, 500, 22);
-  FLblWizardTitle.Caption := 'Novo Projeto Guiado por IA';
+  FLblWizardTitle.Caption := MNoteUI('Novo Projeto Guiado por IA');
   FLblWizardTitle.Font.Size := 13;
   FLblWizardTitle.Font.Style := [fsBold];
 
   FLblWizardStep := TLabel.Create(Self);
   FLblWizardStep.Parent := FWizardHeader;
   FLblWizardStep.SetBounds(16, 34, 620, 18);
-  FLblWizardStep.Caption := 'Etapa 1 de 4 — Identificação e Proposta';
+  FLblWizardStep.Caption := MNoteUI('Etapa 1 de 4 - Identificação, Proposta e Destino');
   FLblWizardStep.Font.Color := clGrayText;
 
   X := 16;
@@ -183,7 +190,7 @@ begin
     FStepPillLabels[I].Align := alClient;
     FStepPillLabels[I].Alignment := taCenter;
     FStepPillLabels[I].Layout := tlCenter;
-    FStepPillLabels[I].Caption := StepNames[I];
+    FStepPillLabels[I].Caption := MNoteUI(StepNames[I]);
     FStepPillLabels[I].Font.Style := [fsBold];
     Inc(X, 185);
   end;
@@ -198,28 +205,28 @@ begin
   FBtnCancel := TButton.Create(Self);
   FBtnCancel.Parent := FWizardFooter;
   FBtnCancel.SetBounds(16, 11, 100, 30);
-  FBtnCancel.Caption := 'Cancelar';
+  FBtnCancel.Caption := MNoteTr('cancel');
   FBtnCancel.OnClick := @WizardCancelClick;
 
   FBtnBack := TButton.Create(Self);
   FBtnBack.Parent := FWizardFooter;
   FBtnBack.SetBounds(420, 11, 110, 30);
   FBtnBack.Anchors := [akTop, akRight];
-  FBtnBack.Caption := '< Voltar';
+  FBtnBack.Caption := MNoteTr('wizard_back');
   FBtnBack.OnClick := @WizardBackClick;
 
   FBtnNext := TButton.Create(Self);
   FBtnNext.Parent := FWizardFooter;
   FBtnNext.SetBounds(538, 11, 120, 30);
   FBtnNext.Anchors := [akTop, akRight];
-  FBtnNext.Caption := 'Avançar >';
+  FBtnNext.Caption := MNoteTr('wizard_next');
   FBtnNext.OnClick := @WizardNextClick;
 
   FBtnFinish := TButton.Create(Self);
   FBtnFinish.Parent := FWizardFooter;
   FBtnFinish.SetBounds(666, 11, 138, 30);
   FBtnFinish.Anchors := [akTop, akRight];
-  FBtnFinish.Caption := 'Criar Projeto';
+  FBtnFinish.Caption := MNoteTr('wizard_finish');
   FBtnFinish.OnClick := @WizardFinishClick;
 
   // Step 2 (tsSpec): AI Spec toolbar
@@ -232,13 +239,13 @@ begin
   FBtnAISpec := TButton.Create(Self);
   FBtnAISpec.Parent := SpecToolbar;
   FBtnAISpec.SetBounds(10, 7, 195, 28);
-  FBtnAISpec.Caption := 'Gerar Especificação com IA';
+  FBtnAISpec.Caption := MNoteUI('Gerar Especificação com IA');
   FBtnAISpec.OnClick := @GenerateAISpecClick;
 
   FLblAISpecStatus := TLabel.Create(Self);
   FLblAISpecStatus.Parent := SpecToolbar;
   FLblAISpecStatus.SetBounds(216, 12, 540, 18);
-  FLblAISpecStatus.Caption := 'Use a IA para estruturar escopo, módulos e requisitos a partir da proposta.';
+  FLblAISpecStatus.Caption := MNoteUI('Use a IA para estruturar escopo, módulos e requisitos a partir da proposta.');
   FLblAISpecStatus.Font.Color := clGrayText;
 
   mespec.Align := alClient;
@@ -254,19 +261,19 @@ begin
   FBtnTestDB := TButton.Create(Self);
   FBtnTestDB.Parent := DBFooterBar;
   FBtnTestDB.SetBounds(16, 8, 150, 28);
-  FBtnTestDB.Caption := 'Testar Conexão';
+  FBtnTestDB.Caption := MNoteUI('Testar Conexão');
   FBtnTestDB.OnClick := @TestDatabaseClick;
 
   FChkSkipDBValidation := TCheckBox.Create(Self);
   FChkSkipDBValidation.Parent := DBFooterBar;
   FChkSkipDBValidation.SetBounds(182, 12, 390, 22);
-  FChkSkipDBValidation.Caption := 'Permitir concluir sem conexão ativa (configurar banco depois)';
+  FChkSkipDBValidation.Caption := MNoteUI('Permitir concluir sem conexão ativa (configurar banco depois)');
   FChkSkipDBValidation.Checked := True;
 
   // Step 4: Project Management & Activities
   FStepTasksPage := TTabSheet.Create(PageControl1);
   FStepTasksPage.PageControl := PageControl1;
-  FStepTasksPage.Caption := 'Atividades do Projeto';
+  FStepTasksPage.Caption := MNoteUI('Atividades do Projeto');
 
   TasksToolbar := TPanel.Create(Self);
   TasksToolbar.Parent := FStepTasksPage;
@@ -277,25 +284,25 @@ begin
   FBtnAITasks := TButton.Create(Self);
   FBtnAITasks.Parent := TasksToolbar;
   FBtnAITasks.SetBounds(10, 8, 185, 28);
-  FBtnAITasks.Caption := 'Gerar Atividades com IA';
+  FBtnAITasks.Caption := MNoteUI('Gerar Atividades com IA');
   FBtnAITasks.OnClick := @GenerateAITasksClick;
 
   FBtnAddTask := TButton.Create(Self);
   FBtnAddTask.Parent := TasksToolbar;
   FBtnAddTask.SetBounds(202, 8, 130, 28);
-  FBtnAddTask.Caption := '+ Adicionar Tarefa';
+  FBtnAddTask.Caption := MNoteUI('+ Adicionar Tarefa');
   FBtnAddTask.OnClick := @AddManualTaskClick;
 
   FBtnRemoveTask := TButton.Create(Self);
   FBtnRemoveTask.Parent := TasksToolbar;
   FBtnRemoveTask.SetBounds(340, 8, 130, 28);
-  FBtnRemoveTask.Caption := 'Remover';
+  FBtnRemoveTask.Caption := MNoteUI('Remover');
   FBtnRemoveTask.OnClick := @RemoveSelectedTaskClick;
 
   FLblAITasksStatus := TLabel.Create(Self);
   FLblAITasksStatus.Parent := TasksToolbar;
   FLblAITasksStatus.SetBounds(480, 13, 300, 18);
-  FLblAITasksStatus.Caption := 'Atividades criadas serão enviadas ao painel Tasks.';
+  FLblAITasksStatus.Caption := MNoteUI('Atividades criadas serão enviadas ao painel Tasks.');
   FLblAITasksStatus.Font.Color := clGrayText;
 
   FLvTasks := TListView.Create(Self);
@@ -307,10 +314,10 @@ begin
   FLvTasks.GridLines := True;
 
   Col := FLvTasks.Columns.Add; Col.Caption := '#'; Col.Width := 42;
-  Col := FLvTasks.Columns.Add; Col.Caption := 'Atividade / Tarefa'; Col.Width := 220;
-  Col := FLvTasks.Columns.Add; Col.Caption := 'Descrição'; Col.Width := 320;
-  Col := FLvTasks.Columns.Add; Col.Caption := 'Prioridade'; Col.Width := 85;
-  Col := FLvTasks.Columns.Add; Col.Caption := 'Área'; Col.Width := 110;
+  Col := FLvTasks.Columns.Add; Col.Caption := MNoteUI('Atividade / Tarefa'); Col.Width := 220;
+  Col := FLvTasks.Columns.Add; Col.Caption := MNoteUI('Descrição'); Col.Width := 320;
+  Col := FLvTasks.Columns.Add; Col.Caption := MNoteUI('Prioridade'); Col.Width := 85;
+  Col := FLvTasks.Columns.Add; Col.Caption := MNoteUI('Área'); Col.Width := 110;
 
   PageControl1.ActivePage := tsProject;
   MNoteApplyVisualIdentity(Self);
@@ -332,7 +339,7 @@ begin
   Idx := PageControl1.ActivePageIndex;
   if (Idx < 0) or (Idx > 3) then Idx := 0;
 
-  FLblWizardStep.Caption := StepDescriptions[Idx];
+  FLblWizardStep.Caption := MNoteUI(StepDescriptions[Idx]);
   for I := 0 to 3 do
   begin
     if I = Idx then
@@ -370,13 +377,22 @@ begin
     AError := 'Informe o nome do projeto.';
     Exit(False);
   end;
-  if not DirectoryExists(deTarget.Text) then
+  if (Trim(edproject.Text) = '.') or (Trim(edproject.Text) = '..') or
+    (ExtractFileName(Trim(edproject.Text)) <> Trim(edproject.Text)) or
+    (Pos(':', edproject.Text) > 0) or (Pos('*', edproject.Text) > 0) or
+    (Pos('?', edproject.Text) > 0) or (Pos('"', edproject.Text) > 0) or
+    (Pos('<', edproject.Text) > 0) or (Pos('>', edproject.Text) > 0) or
+    (Pos('|', edproject.Text) > 0) or (Pos('/', edproject.Text) > 0) or
+    (Pos(#92, edproject.Text) > 0) then
   begin
-    if not ForceDirectories(deTarget.Text) then
-    begin
-      AError := 'Não foi possível criar a pasta de destino.';
-      Exit(False);
-    end;
+    AError := 'Informe um nome de arquivo válido para o projeto.';
+    Exit(False);
+  end;
+  if FileExists(ProjectFileName) or DirectoryExists(ProjectFileName) or
+    FileExists(LegacyDatabasePath) or DirectoryExists(LegacyDatabasePath) then
+  begin
+    AError := 'Já existe um projeto ou banco com esse nome na pasta selecionada.';
+    Exit(False);
   end;
   Result := True;
 end;
@@ -414,9 +430,35 @@ begin
   Result := True;
 end;
 
-function TfrmNewProject.EnsureProjectDatabaseInitialized: Boolean;
+function TfrmNewProject.LegacyDatabasePath: string;
+begin
+  Result := IncludeTrailingPathDelimiter(ExpandFileName(Trim(deTarget.Text))) +
+    Trim(edproject.Text) + '.db';
+end;
+
+function TfrmNewProject.ProjectFileName: string;
+begin
+  Result := ChangeFileExt(LegacyDatabasePath, '.mnoteproj.json');
+end;
+
+function PublishProjectFile(const ASource, ADestination: string): Boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := Windows.MoveFileW(PWideChar(UTF8Decode(ASource)),
+    PWideChar(UTF8Decode(ADestination)));
+  {$ELSE}
+  Result := fpLink(PChar(ASource), PChar(ADestination)) = 0;
+  {$ENDIF}
+end;
+
+function TfrmNewProject.CreateProjectFiles: Boolean;
 var
-  original, destino, biblioteca, basePath, ErrorText: string;
+  Root, Stage, StageDB, StageProject, Template, ExeDir, LibraryPath, ErrorText: string;
+  StageID: TGUID;
+  DB: TdmBase;
+  Project: TMNoteProjectService;
+  DBPublished: Boolean;
+  I: Integer;
 begin
   Result := False;
   if not ValidateProjectPage(ErrorText) then
@@ -424,53 +466,188 @@ begin
     MessageHint(ErrorText);
     Exit;
   end;
-
-  basePath := IncludeTrailingPathDelimiter(ExtractFilePath(Application.ExeName));
-
+  Root := ExtractFileDir(LegacyDatabasePath);
+  ExeDir := IncludeTrailingPathDelimiter(ExtractFilePath(Application.ExeName));
+  Template := ExeDir + 'db' + PathDelim + 'projeto_padrao.db';
+  if not FileExists(Template) then
+    Template := ExpandFileName(ExeDir + '..' + PathDelim + 'db' + PathDelim + 'projeto_padrao.db');
+  LibraryPath := ObterCaminhoSQLiteLib;
   {$IFDEF WINDOWS}
-  original := basePath + 'db\projeto_padrao.db';
-  destino := IncludeTrailingPathDelimiter(deTarget.Text) + edproject.Text + '.db';
-  if Pos('\src', LowerCase(basePath)) > 0 then
-    biblioteca := ExpandFileName(basePath + '..\libs\sqlite\win32\sqlite3.dll')
-  else
-    biblioteca := basePath + 'libs\sqlite\win32\sqlite3.dll';
+  if not FileExists(LibraryPath) then
+    LibraryPath := ExeDir + 'libs\sqlite\win32\sqlite3.dll';
+  if not FileExists(LibraryPath) then
+    LibraryPath := ExpandFileName(ExeDir + '..\libs\sqlite\win32\sqlite3.dll');
   {$ENDIF}
 
-  {$IFDEF LINUX}
-  original := basePath + 'db/projeto_padrao.db';
-  destino := IncludeTrailingPathDelimiter(deTarget.Text) + edproject.Text + '.db';
-  biblioteca := basePath + 'libs/linux64/libsqlite3.so';
-  {$ENDIF}
-
-  if not FileExists(original) then
+  if not ForceDirectories(Root) or (CreateGUID(StageID) <> 0) then
   begin
-    MessageHint('Arquivo de base não encontrado: ' + original);
+    MessageHint(MNoteUI('Não foi possível preparar a pasta do projeto.'));
     Exit;
   end;
-
-  try
-    CopiarArquivo(original, destino);
-  except
-    on E: Exception do
-    begin
-      MessageHint('Falha ao copiar o arquivo: ' + E.Message);
-      Exit;
-    end;
-  end;
-
-  if dmBase = nil then
-    dmBase := TdmBase.Create(Self);
-
-  if dmBase.ConectaSQLite(destino, biblioteca) then
+  Stage := IncludeTrailingPathDelimiter(Root) + '.mnote-' + GUIDToString(StageID);
+  if not CreateDirUTF8(Stage) then
   begin
-    dmBase.SalvarDadosMaster(edproject.Text, edPropose.Text, destino,
-      cbDataBase.ItemIndex);
-    FSetMain.Project := destino;
-    FSetMain.Defaultfolder := deTarget.Text;
-    Result := True;
-  end
-  else
-    MessageHint('Não foi possível conectar ao SQLite.');
+    MessageHint(MNoteUI('Não foi possível preparar os arquivos do projeto.'));
+    Exit;
+  end;
+  StageDB := IncludeTrailingPathDelimiter(Stage) + 'project.db';
+  StageProject := IncludeTrailingPathDelimiter(Stage) + 'project.mnoteproj.json';
+  DBPublished := False;
+  try
+    try
+      if not FileUtil.CopyFile(Template, StageDB, []) then
+        raise Exception.Create(MNoteUI('Não foi possível copiar o banco modelo: ') + Template);
+      DB := TdmBase.Create(nil);
+      try
+        if not DB.ConectaSQLite(StageDB, LibraryPath) then
+          raise Exception.Create(MNoteUI('Não foi possível abrir o banco modelo SQLite.'));
+        if not DB.SalvarDadosMaster(Trim(edproject.Text), edPropose.Text,
+          LegacyDatabasePath, cbDataBase.ItemIndex) then
+          raise Exception.Create(MNoteUI('Não foi possível salvar os dados do projeto.'));
+        DB.RegistraParam('SPEC', mespec.Text);
+        DB.RegistraParam('HOSTNAME', Trim(edHostNamePost.Text));
+        DB.RegistraParam('SCHEMA', Trim(edSchemaPost.Text));
+        DB.RegistraParam('DATABASE', Trim(edBancoPost.Text));
+        DB.RegistraParam('USER', Trim(edusuarioPost.Text));
+        DB.RegistraParam('PASSWORD', edPasswrdPost.Text);
+        DB.RegistraParam('DEFAULTFOLDER', Root);
+      finally
+        DB.Free;
+      end;
+      Project := TMNoteProjectService.Create;
+      try
+        Project.NewProject(Trim(edproject.Text), Root);
+        Project.Project.Description := edPropose.Text;
+        Project.Project.Goal := edPropose.Text;
+        Project.Project.Scope := mespec.Text;
+        for I := 0 to High(FWizardTasks) do
+          Project.Tasks.AddTask(FWizardTasks[I].Title, FWizardTasks[I].Description,
+            FWizardTasks[I].Priority, FWizardTasks[I].OwnerRole, '', I + 1);
+        if not Project.SaveAs(StageProject) then
+          raise Exception.Create(Project.LastError);
+      finally
+        Project.Free;
+      end;
+      DBPublished := PublishProjectFile(StageDB, LegacyDatabasePath);
+      if not DBPublished or not PublishProjectFile(StageProject, ProjectFileName) then
+        raise Exception.Create(MNoteUI('Não foi possível publicar o projeto. Confira se o nome está disponível.'));
+      Result := True;
+    except
+      on E: Exception do
+        MessageHint(E.Message);
+    end;
+  finally
+    if DBPublished and not Result then
+      if not DeleteFileUTF8(LegacyDatabasePath) then
+        MessageHint(MNoteUI('Não foi possível remover o banco criado parcialmente: ') + LegacyDatabasePath);
+    if FileExists(StageDB) then DeleteFileUTF8(StageDB);
+    if FileExists(StageProject) then DeleteFileUTF8(StageProject);
+    RemoveDirUTF8(Stage);
+  end;
+end;
+
+function TfrmNewProject.TestDatabaseConnection: Boolean;
+var
+  Connection: TZConnection;
+  ErrorText, ExeDir: string;
+begin
+  Result := False;
+  if not ValidateDatabasePage(ErrorText) then
+  begin
+    MessageHint(ErrorText);
+    Exit;
+  end;
+  ExeDir := IncludeTrailingPathDelimiter(ExtractFilePath(Application.ExeName));
+  Connection := TZConnection.Create(nil);
+  try
+    try
+      Connection.HostName := Trim(edHostNamePost.Text);
+      Connection.Database := Trim(edBancoPost.Text);
+      Connection.User := Trim(edusuarioPost.Text);
+      Connection.Password := edPasswrdPost.Text;
+      case cbDataBase.ItemIndex of
+        0:
+          begin
+            Connection.Protocol := 'mysql';
+            Connection.LibraryLocation := FSetMain.DLLMyPath;
+            {$IFDEF WINDOWS}
+            if Connection.LibraryLocation = '' then
+              if FileExists(ExeDir + 'libmysql.dll') then
+                Connection.LibraryLocation := ExeDir + 'libmysql.dll';
+            {$ENDIF}
+          end;
+        1:
+          begin
+            Connection.Protocol := 'postgresql';
+            {$IFDEF WINDOWS}
+            Connection.LibraryLocation := ResolvePostgresLibPath(FSetMain.DLLPostPath);
+            {$ELSE}
+            Connection.LibraryLocation := FSetMain.DLLPostPath;
+            {$ENDIF}
+            if FSetMain.PortaPost > 0 then
+              Connection.Port := FSetMain.PortaPost;
+          end;
+        2:
+          begin
+            Connection.Protocol := 'sqlite';
+            if SameFileName(Connection.Database, LegacyDatabasePath) then
+            begin
+              Connection.Database := ExeDir + 'db' + PathDelim + 'projeto_padrao.db';
+              if not FileExists(Connection.Database) then
+                Connection.Database := ExpandFileName(ExeDir + '..' + PathDelim +
+                  'db' + PathDelim + 'projeto_padrao.db');
+            end;
+            if not FileExists(Connection.Database) then
+              raise Exception.Create(MNoteUI('Arquivo SQLite não encontrado.'));
+            Connection.ReadOnly := True;
+            Connection.LibraryLocation := ObterCaminhoSQLiteLib;
+            if not FileExists(Connection.LibraryLocation) then
+              Connection.LibraryLocation := LocalizaBibliotecaBanco('sqlite',
+                ['sqlite3.dll', 'libsqlite3.so'], '');
+          end;
+        3:
+          begin
+            Connection.Protocol := 'mssql';
+            {$IFDEF WINDOWS}
+            Connection.LibraryLocation := LocalizaBibliotecaBanco('mssql',
+              ['sybdb.dll', 'libsybdb-5.dll', 'ntwdblib.dll'], FSetMain.DLLMSSQLPath);
+            {$ELSE}
+            Connection.LibraryLocation := LocalizaBibliotecaBanco('mssql',
+              ['libsybdb.so.5', 'libsybdb.so'], FSetMain.DLLMSSQLPath);
+            {$ENDIF}
+            PreparaPastaBiblioteca(Connection.LibraryLocation);
+            if Pos('sybdb', LowerCase(ExtractFileName(Connection.LibraryLocation))) > 0 then
+              Connection.Protocol := 'FreeTDS_MsSQL>=2005';
+          end;
+        4:
+          begin
+            Connection.Protocol := 'oracle';
+            {$IFDEF WINDOWS}
+            Connection.LibraryLocation := LocalizaBibliotecaBanco('oracle',
+              ['oci.dll'], FSetMain.DLLOraclePath);
+            {$ELSE}
+            Connection.LibraryLocation := LocalizaBibliotecaBanco('oracle',
+              ['libclntsh.so'], FSetMain.DLLOraclePath);
+            {$ENDIF}
+            PreparaPastaBiblioteca(Connection.LibraryLocation);
+            Connection.Database := BuildOracleConnectString(Connection.HostName,
+              Connection.Database, Connection.Port, False);
+          end;
+      end;
+      Connection.Connect;
+      Result := Connection.Connected;
+    except
+      on E: Exception do
+        MessageHint(MNoteUI('Conexão inválida: ') + E.Message);
+    end;
+  finally
+    Connection.Free;
+  end;
+end;
+
+procedure TfrmNewProject.DatabaseTypeChange(Sender: TObject);
+begin
+  PopulateDefaultDatabaseFields;
 end;
 
 procedure TfrmNewProject.PopulateDefaultDatabaseFields;
@@ -499,8 +676,7 @@ begin
         if Trim(FSetMain.BancoSQLite) <> '' then
           edBancoPost.Text := FSetMain.BancoSQLite
         else
-          edBancoPost.Text := IncludeTrailingPathDelimiter(deTarget.Text) +
-            edproject.Text + '.db';
+          edBancoPost.Text := LegacyDatabasePath;
         edusuarioPost.Text := '';
         edPasswrdPost.Text := '';
       end;
@@ -524,34 +700,8 @@ begin
   AjustaCamposBanco;
 end;
 
-function TfrmNewProject.SaveDatabaseSettings(ARequireConnectionTest: Boolean): Boolean;
-var
-  ErrorText: string;
+procedure TfrmNewProject.SaveConnectionDefaults;
 begin
-  Result := False;
-  if not ValidateProjectPage(ErrorText) then
-  begin
-    MessageHint(ErrorText);
-    Exit;
-  end;
-
-  if ARequireConnectionTest and not ValidateDatabasePage(ErrorText) then
-  begin
-    MessageHint(ErrorText);
-    Exit;
-  end;
-
-  if dmBase = nil then
-    dmBase := TdmBase.Create(Self);
-
-  if Trim(edHostNamePost.Text) <> '' then dmBase.RegistraParam('HOSTNAME', Trim(edHostNamePost.Text));
-  if Trim(edSchemaPost.Text) <> '' then dmBase.RegistraParam('SCHEMA', Trim(edSchemaPost.Text));
-  if Trim(edBancoPost.Text) <> '' then dmBase.RegistraParam('DATABASE', Trim(edBancoPost.Text));
-  if Trim(edusuarioPost.Text) <> '' then dmBase.RegistraParam('USER', Trim(edusuarioPost.Text));
-  if edPasswrdPost.Text <> '' then dmBase.RegistraParam('PASSWORD', edPasswrdPost.Text);
-  dmBase.RegistraParam('DEFAULTFOLDER', Trim(deTarget.Text));
-  dmBase.RegistraParam('DATABASETYPE', IntToStr(cbDataBase.ItemIndex));
-
   case cbDataBase.ItemIndex of
     0:
       begin
@@ -588,57 +738,21 @@ begin
       end;
   end;
 
-  FSetMain.Defaultfolder := Trim(deTarget.Text);
-  FSetMain.Project := IncludeTrailingPathDelimiter(deTarget.Text) +
-    edproject.Text + '.db';
-
-  if ARequireConnectionTest then
-  begin
-    if frmmquery2 = nil then
-      frmmquery2 := Tfrmmquery2.Create(Self);
-    if not frmmquery2.ValidaConexao(cbDataBase.ItemIndex) then
-    begin
-      MessageHint('Conexão inválida. Verifique os parâmetros do banco.');
-      Exit;
-    end;
-  end;
-
-  FSetMain.SalvaContexto(False);
-  Result := True;
 end;
 
 procedure TfrmNewProject.Button1Click(Sender: TObject);
 begin
-  if EnsureProjectDatabaseInitialized then
-  begin
-    PageControl1.ActivePage := tsSpec;
-    UpdateWizardStepUI;
-  end;
+  WizardNextClick(Sender);
 end;
 
 procedure TfrmNewProject.btProcessClick(Sender: TObject);
 begin
-  if SaveDatabaseSettings(not ((FChkSkipDBValidation <> nil) and FChkSkipDBValidation.Checked)) then
-  begin
-    ModalResult := mrOK;
-    Close;
-  end;
+  WizardNextClick(Sender);
 end;
 
 procedure TfrmNewProject.Button2Click(Sender: TObject);
 begin
-  if Trim(mespec.Text) = '' then
-  begin
-    MessageHint('Informe a especificação do projeto.');
-    Exit;
-  end;
-
-  if dmBase = nil then
-    dmBase := TdmBase.Create(Self);
-  dmBase.RegistraParam('SPEC', mespec.Text);
-  PageControl1.ActivePage := tsDatabase;
-  PopulateDefaultDatabaseFields;
-  UpdateWizardStepUI;
+  WizardNextClick(Sender);
 end;
 
 procedure TfrmNewProject.WizardBackClick(Sender: TObject);
@@ -660,43 +774,29 @@ begin
   case PageControl1.ActivePageIndex of
     0:
       begin
-        if EnsureProjectDatabaseInitialized then
+        if not ValidateProjectPage(ErrorText) then
         begin
-          PageControl1.ActivePage := tsSpec;
-          UpdateWizardStepUI;
+          MessageHint(ErrorText);
+          Exit;
         end;
+        PageControl1.ActivePage := tsSpec;
+        UpdateWizardStepUI;
       end;
     1:
       begin
         if Trim(mespec.Text) = '' then
         begin
-          MessageHint('Informe ou gere com IA a especificação do projeto.');
+          MessageHint(MNoteUI('Informe ou gere com IA a especificação do projeto.'));
           Exit;
         end;
-        if dmBase = nil then
-          dmBase := TdmBase.Create(Self);
-        dmBase.RegistraParam('SPEC', mespec.Text);
         PageControl1.ActivePage := tsDatabase;
         PopulateDefaultDatabaseFields;
         UpdateWizardStepUI;
       end;
     2:
       begin
-        if not ((FChkSkipDBValidation <> nil) and FChkSkipDBValidation.Checked) then
-        begin
-          if not ValidateDatabasePage(ErrorText) then
-          begin
-            MessageHint(ErrorText);
-            Exit;
-          end;
-          if frmmquery2 = nil then
-            frmmquery2 := Tfrmmquery2.Create(Self);
-          if not frmmquery2.ValidaConexao(cbDataBase.ItemIndex) then
-          begin
-            MessageHint('Conexão inválida. Verifique os parâmetros ou marque a opção para configurar depois.');
-            Exit;
-          end;
-        end;
+        if not FChkSkipDBValidation.Checked and not TestDatabaseConnection then
+          Exit;
         PageControl1.ActivePage := FStepTasksPage;
         if Length(FWizardTasks) = 0 then
           PopulateFallbackTasks;
@@ -710,8 +810,10 @@ var
   RequireConn: Boolean;
 begin
   RequireConn := not ((FChkSkipDBValidation <> nil) and FChkSkipDBValidation.Checked);
-  if SaveDatabaseSettings(RequireConn) then
+  if RequireConn and not TestDatabaseConnection then Exit;
+  if CreateProjectFiles then
   begin
+    SaveConnectionDefaults;
     ModalResult := mrOk;
     Close;
   end;
@@ -727,7 +829,7 @@ procedure TfrmNewProject.GenerateAISpecClick(Sender: TObject);
 var
   Prompt, DevMsg, Response: string;
 begin
-  FLblAISpecStatus.Caption := 'Consultando IA para gerar especificação...';
+  FLblAISpecStatus.Caption := MNoteUI('Consultando IA para gerar especificação...');
   Application.ProcessMessages;
 
   Prompt := Format(
@@ -744,7 +846,7 @@ begin
   if MNoteAI.SendQuestion(Prompt, DevMsg, Response) and (Trim(Response) <> '') then
   begin
     mespec.Text := Trim(Response);
-    FLblAISpecStatus.Caption := 'Especificação gerada com IA. Revise ou edite antes de avançar.';
+    FLblAISpecStatus.Caption := MNoteUI('Especificação gerada com IA. Revise ou edite antes de avançar.');
   end
   else
   begin
@@ -759,7 +861,7 @@ begin
         '- Interface e fluxo do usuário' + LineEnding + LineEnding +
         '3. Critérios de Pronto' + LineEnding +
         '- Build limpo e validação funcional das entregas.';
-    FLblAISpecStatus.Caption := 'IA indisponível; modelo base preenchido para edição.';
+    FLblAISpecStatus.Caption := MNoteUI('IA indisponível; modelo base preenchido para edição.');
   end;
 end;
 
@@ -801,6 +903,7 @@ var
   Data: TJSONData;
   Arr: TJSONArray;
   Obj: TJSONObject;
+  Tasks: array of TWizardTaskItem;
 begin
   Result := False;
   CleanText := Trim(AResponse);
@@ -814,18 +917,23 @@ begin
       if not (Data is TJSONArray) then Exit;
       Arr := TJSONArray(Data);
       if Arr.Count = 0 then Exit;
-      SetLength(FWizardTasks, Arr.Count);
+      if Arr.Count > 8 then Exit;
+      SetLength(Tasks, Arr.Count);
       for I := 0 to Arr.Count - 1 do
       begin
-        if Arr.Items[I] is TJSONObject then
-        begin
-          Obj := TJSONObject(Arr.Items[I]);
-          FWizardTasks[I].Title := Obj.Get('title', 'Atividade ' + IntToStr(I + 1));
-          FWizardTasks[I].Description := Obj.Get('description', '');
-          FWizardTasks[I].Priority := Obj.Get('priority', 'normal');
-          FWizardTasks[I].OwnerRole := Obj.Get('area', 'Dev');
-        end;
+        if not (Arr.Items[I] is TJSONObject) then Exit;
+        Obj := TJSONObject(Arr.Items[I]);
+        if (Obj.Find('title') = nil) or
+          (Obj.Find('title').JSONType <> jtString) then Exit;
+        Tasks[I].Title := Trim(Obj.Get('title', ''));
+        if Tasks[I].Title = '' then Exit;
+        Tasks[I].Description := Trim(Obj.Get('description', ''));
+        Tasks[I].Priority := LowerCase(Trim(Obj.Get('priority', 'normal')));
+        if (Tasks[I].Priority <> 'alta') and (Tasks[I].Priority <> 'normal') and
+          (Tasks[I].Priority <> 'baixa') then Exit;
+        Tasks[I].OwnerRole := Trim(Obj.Get('area', 'Dev'));
       end;
+      FWizardTasks := Tasks;
       SyncTasksToListView;
       Result := True;
     finally
@@ -863,7 +971,7 @@ procedure TfrmNewProject.GenerateAITasksClick(Sender: TObject);
 var
   Prompt, DevMsg, Response: string;
 begin
-  FLblAITasksStatus.Caption := 'Gerando plano de atividades com IA...';
+  FLblAITasksStatus.Caption := MNoteUI('Gerando plano de atividades com IA...');
   Application.ProcessMessages;
 
   Prompt := Format(
@@ -875,11 +983,12 @@ begin
   DevMsg := 'Retorne somente um array JSON válido sem markdown.';
 
   if MNoteAI.SendQuestion(Prompt, DevMsg, Response) and ParseAITasksJSON(Response) then
-    FLblAITasksStatus.Caption := Format('%d atividades geradas com IA.', [Length(FWizardTasks)])
+    FLblAITasksStatus.Caption := Format(MNoteUI('%d atividades geradas com IA.'), [Length(FWizardTasks)])
   else
   begin
-    PopulateFallbackTasks;
-    FLblAITasksStatus.Caption := 'Plano inicial padrão gerado (IA indisponível ou resposta não estruturada).';
+    if Length(FWizardTasks) = 0 then
+      PopulateFallbackTasks;
+    FLblAITasksStatus.Caption := MNoteUI('A IA não retornou um plano válido. A lista atual foi preservada.');
   end;
 end;
 
@@ -889,11 +998,11 @@ var
   N: Integer;
 begin
   Title := '';
-  if not InputQuery('Nova Atividade', 'Título da atividade:', Title) then Exit;
+  if not InputQuery(MNoteUI('Nova Atividade'), MNoteUI('Título da atividade:'), Title) then Exit;
   Title := Trim(Title);
   if Title = '' then Exit;
   Desc := '';
-  InputQuery('Nova Atividade', 'Descrição:', Desc);
+  InputQuery(MNoteUI('Nova Atividade'), MNoteUI('Descrição:'), Desc);
 
   N := Length(FWizardTasks);
   SetLength(FWizardTasks, N + 1);
@@ -926,8 +1035,8 @@ begin
     MessageHint(ErrorText);
     Exit;
   end;
-  if SaveDatabaseSettings(True) then
-    MessageDlg('Banco de Dados', 'Conexão validada com sucesso!', mtInformation, [mbOK], 0);
+  if TestDatabaseConnection then
+    MessageDlg(MNoteUI('Banco de Dados'), MNoteUI('Conexão validada com sucesso!'), mtInformation, [mbOK], 0);
 end;
 
 function TfrmNewProject.WizardTaskCount: Integer;
@@ -991,10 +1100,7 @@ end;
 
 function TfrmNewProject.ValidaConexao(): boolean;
 begin
-  if frmmquery2 = nil then
-    frmmquery2 := Tfrmmquery2.Create(Self);
-
-  Result := frmmquery2.ValidaConexao(cbDataBase.ItemIndex);
+  Result := TestDatabaseConnection;
 end;
 
 end.

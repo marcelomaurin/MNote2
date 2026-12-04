@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ExtCtrls, StdCtrls, Menus, ComCtrls,
-  SynEdit, mnote_search_types, mnote_text_search_service,
+  SynEdit, mnote_find_in_files_dialog, mnote_search_types, mnote_text_search_service,
   mnote_file_search_service, mnote_file_replace_service;
 
 type
@@ -56,6 +56,8 @@ type
     FFileReplaceService: TMNoteFileReplaceService;
     FFolderRoot: string;
     FOnCollectDocuments: TMNoteCollectDocumentsEvent;
+    FOnCanReplaceFile: TMNoteCanReplaceFileEvent;
+    FOnFileReplaced: TMNoteFileReplacedEvent;
     FOnNavigate: TMNoteNavigateSearchEvent;
     FOnGetProjectFolder: TMNoteGetProjectFolderEvent;
     procedure QueryChanged(Sender: TObject);
@@ -104,6 +106,8 @@ type
     procedure FindPrevious;
     procedure FindAllReferences(const AQuery: string);
     procedure NavigateResult(AIndex: Integer);
+    property OnFileReplaced: TMNoteFileReplacedEvent read FOnFileReplaced write FOnFileReplaced;
+    property OnCanReplaceFile: TMNoteCanReplaceFileEvent read FOnCanReplaceFile write FOnCanReplaceFile;
     property OnCollectDocuments: TMNoteCollectDocumentsEvent
       read FOnCollectDocuments write FOnCollectDocuments;
     property OnNavigate: TMNoteNavigateSearchEvent read FOnNavigate
@@ -115,8 +119,7 @@ type
 implementation
 
 uses
-  Dialogs, Forms, LCLType, Types, SynEditTypes, LazUTF8, CheckLst,
-  mnote_find_in_files_dialog;
+  Dialogs, Forms, LCLType, Types, SynEditTypes, LazUTF8;
 
 constructor TMNoteSearchPanel.Create(AOwner: TComponent);
 begin
@@ -276,6 +279,7 @@ begin
   begin
     FSearchMenu := TMenuItem.Create(Self);
     FSearchMenu.Caption := 'Search';
+  FSearchMenu.Name := 'i18n_search';
     if AMainMenu.Items.Count >= 3 then
       AMainMenu.Items.Insert(3, FSearchMenu)
     else
@@ -284,18 +288,21 @@ begin
 
   FFindTabMenuItem := TMenuItem.Create(Self);
   FFindTabMenuItem.Caption := 'Pesquisa na aba...';
+  FFindTabMenuItem.Name := 'i18n_find_tab';
   FFindTabMenuItem.ShortCut := Menus.ShortCut(VK_F, [ssCtrl]);
   FFindTabMenuItem.OnClick := @FindTabMenuClick;
   FSearchMenu.Add(FFindTabMenuItem);
 
   FFindFilesMenuItem := TMenuItem.Create(Self);
   FFindFilesMenuItem.Caption := 'Pesquisa em fontes...';
+  FFindFilesMenuItem.Name := 'i18n_find_files';
   FFindFilesMenuItem.ShortCut := Menus.ShortCut(VK_F, [ssCtrl, ssShift]);
   FFindFilesMenuItem.OnClick := @FindFilesMenuClick;
   FSearchMenu.Add(FFindFilesMenuItem);
 
   FFindDirMenuItem := TMenuItem.Create(Self);
   FFindDirMenuItem.Caption := 'Pesquisa por diretório...';
+  FFindDirMenuItem.Name := 'i18n_find_dir';
   FFindDirMenuItem.OnClick := @FindDirMenuClick;
   FSearchMenu.Add(FFindDirMenuItem);
 
@@ -305,12 +312,14 @@ begin
 
   FNextMenuItem := TMenuItem.Create(Self);
   FNextMenuItem.Caption := 'Find Next';
+  FNextMenuItem.Name := 'i18n_find_next';
   FNextMenuItem.ShortCut := Menus.ShortCut(VK_F3, []);
   FNextMenuItem.OnClick := @NextMenuClick;
   FSearchMenu.Add(FNextMenuItem);
 
   FPreviousMenuItem := TMenuItem.Create(Self);
   FPreviousMenuItem.Caption := 'Find Previous';
+  FPreviousMenuItem.Name := 'i18n_find_prev';
   FPreviousMenuItem.ShortCut := Menus.ShortCut(VK_F3, [ssShift]);
   FPreviousMenuItem.OnClick := @PreviousMenuClick;
   FSearchMenu.Add(FPreviousMenuItem);
@@ -321,6 +330,7 @@ begin
 
   FReplaceTabMenuItem := TMenuItem.Create(Self);
   FReplaceTabMenuItem.Caption := 'Substituir na aba...';
+  FReplaceTabMenuItem.Name := 'i18n_replace_tab';
   FReplaceTabMenuItem.ShortCut := Menus.ShortCut(VK_H, [ssCtrl]);
   FReplaceTabMenuItem.OnClick := @ReplaceTabMenuClick;
   FSearchMenu.Add(FReplaceTabMenuItem);
@@ -408,7 +418,7 @@ begin
     ActiveDir := ExtractFileDir(FActiveFile);
 
   ShowFindInFilesDialog(Application.MainForm, InitialQuery, ProjectDir,
-    ActiveDir, FOnNavigate);
+    ActiveDir, FOnNavigate, FOnCanReplaceFile, FOnFileReplaced);
 end;
 
 procedure TMNoteSearchPanel.ShowFindInDirectory;
@@ -651,10 +661,6 @@ end;
 procedure TMNoteSearchPanel.ApplyFileReplacePreview;
 var
   Preview: TMNoteFileReplacePreview;
-  PreviewForm: TForm;
-  FileList: TCheckListBox;
-  ButtonPanel: TPanel;
-  ApplyButton, CancelButton: TButton;
   I, FilesChanged, Replacements: Integer;
 begin
   if FFileService.IsRunning then
@@ -680,51 +686,7 @@ begin
       Exit;
     end;
 
-    PreviewForm := TForm.CreateNew(nil);
-    try
-      PreviewForm.Caption := 'Preview — Substituir em arquivos';
-      PreviewForm.Position := poOwnerFormCenter;
-      PreviewForm.Width := 760;
-      PreviewForm.Height := 440;
-      PreviewForm.BorderStyle := bsSizeable;
-
-      FileList := TCheckListBox.Create(PreviewForm);
-      FileList.Parent := PreviewForm;
-      FileList.Align := alClient;
-      for I := 0 to Preview.Count - 1 do
-      begin
-        FileList.Items.Add(Format('%s — %d ocorrência(s)',
-          [Preview[I].FileName, Preview[I].MatchCount]));
-        FileList.Checked[I] := True;
-      end;
-
-      ButtonPanel := TPanel.Create(PreviewForm);
-      ButtonPanel.Parent := PreviewForm;
-      ButtonPanel.Align := alBottom;
-      ButtonPanel.Height := 46;
-      ButtonPanel.BevelOuter := bvNone;
-
-      ApplyButton := TButton.Create(PreviewForm);
-      ApplyButton.Parent := ButtonPanel;
-      ApplyButton.Caption := 'Aplicar selecionados';
-      ApplyButton.ModalResult := mrOK;
-      ApplyButton.SetBounds(470, 8, 140, 30);
-      ApplyButton.Anchors := [akTop, akRight];
-
-      CancelButton := TButton.Create(PreviewForm);
-      CancelButton.Parent := ButtonPanel;
-      CancelButton.Caption := 'Cancelar';
-      CancelButton.ModalResult := mrCancel;
-      CancelButton.SetBounds(618, 8, 100, 30);
-      CancelButton.Anchors := [akTop, akRight];
-
-      if PreviewForm.ShowModal <> mrOK then Exit;
-      for I := 0 to Preview.Count - 1 do
-        Preview[I].Enabled := FileList.Checked[I];
-    finally
-      PreviewForm.Free;
-    end;
-
+    if not ConfirmFileReplacePreview(Preview, FOnCanReplaceFile) then Exit;
     if not FFileReplaceService.ApplyPreview(Preview, FilesChanged,
       Replacements) then
     begin
@@ -732,6 +694,9 @@ begin
         mtError, [mbOK], 0);
       Exit;
     end;
+    if Assigned(FOnFileReplaced) then
+      for I := 0 to Preview.Count - 1 do
+        if Preview[I].Enabled then FOnFileReplaced(Preview[I].FileName);
     MessageDlg('Substituir em arquivos',
       Format('%d substituição(ões) aplicada(s) em %d arquivo(s).',
         [Replacements, FilesChanged]), mtInformation, [mbOK], 0);

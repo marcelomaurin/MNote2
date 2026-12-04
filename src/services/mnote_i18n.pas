@@ -31,9 +31,13 @@ function MNoteUILanguageDisplayName(ALang: TMNoteUILanguage): string;
 function MNoteUILanguageFromCode(const ACode: string): TMNoteUILanguage;
 
 function MNoteTr(const AKey: string): string;
+function MNoteUI(const ASource: string): string;
+procedure MNoteTranslateResourceText(AOwner: TComponent);
 procedure MNoteTranslateMainMenu(AMainMenu: TMainMenu);
 
 implementation
+
+uses TypInfo;
 
 type
   TI18nEntry = record
@@ -60,7 +64,7 @@ const
   );
 
   { Tabela principal de traduções: pt, en, es, ru, fr, de, ja, zh, hi, ar }
-  I18N_TABLE: array[0..54] of TI18nEntry = (
+  I18N_TABLE: array[0..67] of TI18nEntry = (
     (Key: 'file'; Values: ('Arquivo', 'File', 'Archivo', 'Файл', 'Fichier', 'Datei', 'ファイル', '文件', 'फ़ाइल', 'ملف')),
     (Key: 'edit'; Values: ('Editar', 'Edit', 'Editar', 'Правка', 'Édition', 'Bearbeiten', '編集', '编辑', 'संपादित करें', 'تحرير')),
     (Key: 'scripts'; Values: ('Scripts', 'Scripts', 'Scripts', 'Скрипты', 'Scripts', 'Skripte', 'スクリプト', '脚本', 'स्क्रिप्ट', 'السكربتات')),
@@ -125,12 +129,32 @@ const
     (Key: 'blue'; Values: ('Azul', 'Blue', 'Azul', 'Синяя', 'Bleu', 'Blau', 'ブルー', '蓝色', 'नीला', 'أزرق')),
 
     (Key: 'new_project'; Values: ('Novo Projeto', 'New Project', 'Nuevo proyecto', 'Новый проект', 'Nouveau projet', 'Neues Projekt', '新規プロジェクト', '新建项目', 'नया प्रोजेक्ट', 'مشروع جديد')),
-    (Key: 'open_project'; Values: ('Abrir Projeto', 'Open Project', 'Abrir proyecto', 'Открыть проект', 'Ouvrir un projet', 'Projekt öffnen', 'プロジェクトを開く', '打开项目', 'प्रोजेक्ट खोलें', 'فتح مشروع'))
+    (Key: 'open_project'; Values: ('Abrir Projeto', 'Open Project', 'Abrir proyecto', 'Открыть проект', 'Ouvrir un projet', 'Projekt öffnen', 'プロジェクトを開く', '打开项目', 'प्रोजेक्ट खोलें', 'فتح مشروع')),
+    (Key: 'cancel'; Values: ('Cancelar', 'Cancel', 'Cancelar', 'Отмена', 'Annuler', 'Abbrechen', 'キャンセル', '取消', 'रद्द करें', 'إلغاء')),
+    (Key: 'wizard_back'; Values: ('< Voltar', '< Back', '< Atrás', '< Назад', '< Retour', '< Zurück', '< 戻る', '< 上一步', '< वापस', '< رجوع')),
+    (Key: 'wizard_next'; Values: ('Avançar >', 'Next >', 'Siguiente >', 'Далее >', 'Suivant >', 'Weiter >', '次へ >', '下一步 >', 'आगे >', 'التالي >')),
+    (Key: 'wizard_finish'; Values: ('Concluir', 'Finish', 'Finalizar', 'Завершить', 'Terminer', 'Abschließen', '完了', '完成', 'पूरा करें', 'إنهاء')),
+    (Key: 'find_files_title'; Values: ('Pesquisa em Fontes (Localizar nos Arquivos)', 'Find in Files', 'Buscar en archivos', 'Поиск по файлам', 'Rechercher dans les fichiers', 'In Dateien suchen', 'ファイル内検索', '在文件中查找', 'फ़ाइलों में खोजें', 'البحث في الملفات')),
+    (Key: 'find_label'; Values: ('Localizar:', 'Find:', 'Buscar:', 'Найти:', 'Rechercher :', 'Suchen:', '検索:', '查找：', 'खोजें:', 'بحث:')),
+    (Key: 'replace_label'; Values: ('Substituir por:', 'Replace with:', 'Reemplazar por:', 'Заменить на:', 'Remplacer par :', 'Ersetzen durch:', '置換後:', '替换为：', 'इससे बदलें:', 'الاستبدال بـ:')),
+    (Key: 'folder_label'; Values: ('Pasta:', 'Folder:', 'Carpeta:', 'Папка:', 'Dossier :', 'Ordner:', 'フォルダー:', '文件夹：', 'फ़ोल्डर:', 'المجلد:')),
+    (Key: 'find_all'; Values: ('Localizar todos', 'Find all', 'Buscar todo', 'Найти все', 'Tout rechercher', 'Alle suchen', 'すべて検索', '查找全部', 'सभी खोजें', 'بحث عن الكل')),
+    (Key: 'replace_files'; Values: ('Substituir nos arquivos', 'Replace in files', 'Reemplazar en archivos', 'Заменить в файлах', 'Remplacer dans les fichiers', 'In Dateien ersetzen', 'ファイル内で置換', '在文件中替换', 'फ़ाइलों में बदलें', 'الاستبدال في الملفات')),
+    (Key: 'apply_selected'; Values: ('Aplicar selecionados', 'Apply selected', 'Aplicar selección', 'Применить выбранное', 'Appliquer la sélection', 'Auswahl anwenden', '選択分を適用', '应用所选项', 'चुने गए लागू करें', 'تطبيق المحدد')),
+    (Key: 'replace_preview'; Values: ('Preview — Substituir em arquivos', 'Preview — Replace in files', 'Vista previa — Reemplazar en archivos', 'Предпросмотр замены в файлах', 'Aperçu du remplacement', 'Vorschau der Ersetzung', 'ファイル内置換のプレビュー', '文件替换预览', 'फ़ाइलों में बदलाव का पूर्वावलोकन', 'معاينة الاستبدال في الملفات')),
+    (Key: 'python_debug_title'; Values: ('Motor de Debug Python (pdb)', 'Python Debugger (pdb)', 'Depurador de Python (pdb)', 'Отладчик Python (pdb)', 'Débogueur Python (pdb)', 'Python-Debugger (pdb)', 'Python デバッガー (pdb)', 'Python 调试器 (pdb)', 'Python डीबगर (pdb)', 'مصحّح Python ‏(pdb)'))
   );
+
+type
+  TMNoteUIText = record
+    Source: string;
+    Values: array[TMNoteUILanguage] of string;
+  end;
+
+{$I mnote_ui_texts.inc}
 
 var
   GCurrentLanguage: TMNoteUILanguage = mulPortuguese;
-  GMenuOriginalCaptions: TStringList = nil;
 
 function MNoteGetUILanguage: TMNoteUILanguage;
 begin
@@ -190,96 +214,136 @@ var
 begin
   for I := Low(I18N_TABLE) to High(I18N_TABLE) do
     if SameText(I18N_TABLE[I].Key, AKey) then
-      Exit(I18N_TABLE[I].Values[GCurrentLanguage]);
+    begin
+      Result := I18N_TABLE[I].Values[GCurrentLanguage];
+      if Result = '' then Result := I18N_TABLE[I].Values[mulEnglish];
+      Exit;
+    end;
   Result := AKey;
 end;
 
-function KeyForCanonicalCaption(const ACap: string): string;
+function MNoteUI(const ASource: string): string;
 var
-  S: string;
+  I: Integer;
 begin
-  S := LowerCase(Trim(StringReplace(ACap, '&', '', [rfReplaceAll])));
-  if S = 'file' then Exit('file');
-  if S = 'edit' then Exit('edit');
-  if S = 'scripts' then Exit('scripts');
-  if S = 'search' then Exit('search');
-  if S = 'project' then Exit('project');
-  if S = 'tools' then Exit('tools');
-  if S = 'setup' then Exit('setup');
-  if S = 'windows' then Exit('windows');
-  if (S = 'navegação') or (S = 'navigation') then Exit('navigation');
-  if S = 'ia' then Exit('ai');
-  if S = 'view' then Exit('view');
-  if S = 'theme' then Exit('theme');
-  if S = 'about' then Exit('about');
-  if S = 'new' then Exit('new');
-  if (S = 'open...') or (S = 'open') then Exit('open');
-  if S = 'save' then Exit('save');
-  if S = 'save as...' then Exit('save_as');
-  if S = 'save all' then Exit('save_all');
-  if S = 'close' then Exit('close');
-  if S = 'exit' then Exit('exit');
-  if S = 'undo' then Exit('undo');
-  if S = 'redo' then Exit('redo');
-  if S = 'cut' then Exit('cut');
-  if S = 'copy' then Exit('copy');
-  if S = 'paste' then Exit('paste');
-  if S = 'run' then Exit('run');
-  if S = 'debug' then Exit('debug');
-  if S = 'compile' then Exit('compile');
-  if S = 'clean' then Exit('clean');
-  if (S = 'pesquisa na aba...') or (S = 'find in tab...') then Exit('find_tab');
-  if (S = 'pesquisa em fontes...') or (S = 'find in files...') then Exit('find_files');
-  if (S = 'pesquisa por diretório...') or (S = 'find in directory...') then Exit('find_dir');
-  if S = 'find next' then Exit('find_next');
-  if S = 'find previous' then Exit('find_prev');
-  if (S = 'substituir na aba...') or (S = 'replace in tab...') then Exit('replace_tab');
-  if S = 'prompt cmd' then Exit('prompt_cmd');
-  if S = 'gerador de hash completo...' then Exit('hash_generator');
-  if S = 'gerar da aba/seleção (copiar)' then Exit('hash_from_editor');
-  if S = 'gerar de arquivo...' then Exit('hash_from_file');
-  if S = 'language' then Exit('language');
-  if S = 'fonts' then Exit('fonts');
-  if S = 'database' then Exit('database');
-  if S = 'voice output' then Exit('voice_output');
-  if S = 'voice recognition' then Exit('voice_recognition');
-  if S = 'fix' then Exit('fix');
-  if S = 'on top' then Exit('on_top');
-  if S = 'desktop center' then Exit('desktop_center');
-  if S = 'janelas abertas...' then Exit('open_windows');
-  if S = 'toolbar' then Exit('toolbar');
-  if S = 'reset layout' then Exit('reset_layout');
-  if S = 'light' then Exit('light');
-  if S = 'dark' then Exit('dark');
-  if S = 'blue' then Exit('blue');
-  if S = 'new project' then Exit('new_project');
-  if S = 'open project' then Exit('open_project');
-  Result := '';
+  for I := Low(UI_TEXTS) to High(UI_TEXTS) do
+    if UI_TEXTS[I].Source = ASource then
+    begin
+      Result := UI_TEXTS[I].Values[GCurrentLanguage];
+      if Result = '' then Result := UI_TEXTS[I].Values[mulEnglish];
+      Exit;
+    end;
+  Result := ASource;
+end;
+
+procedure MNoteTranslateResourceText(AOwner: TComponent);
+const
+  TextProperties: array[0..2] of string = ('Caption', 'Hint', 'TextHint');
+var
+  I: Integer;
+  PropName, Source, Localized: string;
+  Info: PPropInfo;
+begin
+  for PropName in TextProperties do
+  begin
+    Info := GetPropInfo(AOwner, PropName);
+    if (Info = nil) or (Info^.PropType^.Kind <> tkAString) then Continue;
+    Source := GetStrProp(AOwner, Info);
+    Localized := MNoteUI(Source);
+    if Localized <> Source then SetStrProp(AOwner, Info, Localized);
+  end;
+  for I := 0 to AOwner.ComponentCount - 1 do
+    MNoteTranslateResourceText(AOwner.Components[I]);
+end;
+
+function KeyForMenuItem(const AName: string): string;
+begin
+  case LowerCase(AName) of
+    'menuitem1': Result := 'file';
+    'btnovo': Result := 'new';
+    'mncarregar': Result := 'open';
+    'mnsalvarcomo': Result := 'save_as';
+    'miconfig': Result := 'setup';
+    'mnsalvar': Result := 'save';
+    'menuitem9': Result := 'save_all';
+    'menuitem6': Result := 'exit';
+    'menuitem3': Result := 'edit';
+    'micopy': Result := 'copy';
+    'mipaste': Result := 'paste';
+    'menuitem14': Result := 'cut';
+    'miundo': Result := 'undo';
+    'miredo': Result := 'redo';
+    'mnscript', 'miscriptsconfig': Result := 'scripts';
+    'mnrun': Result := 'run';
+    'mndebug': Result := 'debug';
+    'mnclean': Result := 'clean';
+    'mncompile': Result := 'compile';
+    'menuitem22': Result := 'project';
+    'menuitem23': Result := 'new_project';
+    'menuitem24': Result := 'open_project';
+    'menuitem25', 'mnfechar', 'mnfechar2': Result := 'close';
+    'menuitem12': Result := 'tools';
+    'mipromptcmd': Result := 'prompt_cmd';
+    'mimd5fromeditor', 'misha1fromeditor', 'misha256fromeditor', 'misha512fromeditor': Result := 'hash_from_editor';
+    'mimd5fromfile', 'misha1fromfile', 'misha256fromfile', 'misha512fromfile': Result := 'hash_from_file';
+    'mihashgenerator': Result := 'hash_generator';
+    'mnsetup': Result := 'setup';
+    'miiaconfig', 'i18n_ai': Result := 'ai';
+    'mivoiceoutputconfig': Result := 'voice_output';
+    'mivoicerecognitionconfig': Result := 'voice_recognition';
+    'midatabaseconfig': Result := 'database';
+    'mnfont': Result := 'fonts';
+    'menuitem5': Result := 'language';
+    'menuitem13': Result := 'windows';
+    'mnfixw', 'mnfixar': Result := 'fix';
+    'mnontopw', 'mnstay': Result := 'on_top';
+    'mndesktopcenterw', 'mndesktopcenter': Result := 'desktop_center';
+    'mnwindowmanagerw': Result := 'open_windows';
+    'menuitem10': Result := 'about';
+    'i18n_search': Result := 'search';
+    'i18n_find_tab': Result := 'find_tab';
+    'i18n_find_files': Result := 'find_files';
+    'i18n_find_dir': Result := 'find_dir';
+    'i18n_find_next': Result := 'find_next';
+    'i18n_find_prev': Result := 'find_prev';
+    'i18n_replace_tab': Result := 'replace_tab';
+    'i18n_navigation': Result := 'navigation';
+    'i18n_theme': Result := 'theme';
+    'i18n_toolbar': Result := 'toolbar';
+    'i18n_light': Result := 'light';
+    'i18n_dark': Result := 'dark';
+    'i18n_blue': Result := 'blue';
+  else
+    Result := '';
+  end;
 end;
 
 procedure TranslateMenuItemRecursive(AItem: TMenuItem);
 var
   I: Integer;
-  ItemKey, OrigCap, KeyName: string;
+  KeyName: string;
 begin
-  if AItem = nil then
-    Exit;
-
-  if GMenuOriginalCaptions = nil then
-    GMenuOriginalCaptions := TStringList.Create;
-
-  ItemKey := IntToStr(PtrUInt(AItem));
-  OrigCap := GMenuOriginalCaptions.Values[ItemKey];
-  if OrigCap = '' then
-  begin
-    OrigCap := AItem.Caption;
-    if OrigCap <> '' then
-      GMenuOriginalCaptions.Values[ItemKey] := OrigCap;
-  end;
-
-  KeyName := KeyForCanonicalCaption(OrigCap);
+  if AItem = nil then Exit;
+  KeyName := KeyForMenuItem(AItem.Name);
   if KeyName <> '' then
-    AItem.Caption := MNoteTr(KeyName);
+    AItem.Caption := MNoteTr(KeyName)
+  else
+    case LowerCase(AItem.Name) of
+      'menuitem15': AItem.Caption := MNoteUI('Pastas');
+      'miporrada': AItem.Caption := MNoteUI('Stress Web API Studio');
+      'mitestarpython': AItem.Caption := MNoteUI('Testar componente Python');
+      'menuitem17': AItem.Caption := MNoteUI('Selecionar');
+      'miselectall': AItem.Caption := MNoteUI('Selecionar Tudo');
+      'miselectcmd': AItem.Caption := MNoteUI('Selecionar Comando');
+      'miselectblock': AItem.Caption := MNoteUI('Selecionar Bloco');
+      'mnpesqitem': AItem.Caption := MNoteUI('Localizar');
+      'mnreplaceitem': AItem.Caption := MNoteUI('Substituir');
+      'mninstall': AItem.Caption := MNoteUI('Instalar');
+      'menuitem26': AItem.Caption := MNoteUI('Salvar Projeto');
+      'menuitem16': AItem.Caption := MNoteUI('Visualizador de Log');
+      'mnijsonvalid': AItem.Caption := MNoteUI('Validar JSON');
+      'midiagnosticopython': AItem.Caption := MNoteUI('Diagnóstico Python');
+    end;
 
   for I := 0 to AItem.Count - 1 do
     TranslateMenuItemRecursive(AItem.Items[I]);
@@ -294,10 +358,5 @@ begin
   for I := 0 to AMainMenu.Items.Count - 1 do
     TranslateMenuItemRecursive(AMainMenu.Items[I]);
 end;
-
-initialization
-
-finalization
-  FreeAndNil(GMenuOriginalCaptions);
 
 end.

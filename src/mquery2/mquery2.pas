@@ -546,9 +546,6 @@ type
     function CarregarConexaoArquivo(const AFileName: string): Boolean;
     function GetActiveSQLEditor: TSynEdit;
     function EditorDoMenu(Sender: TObject): TSynEdit;
-    function LocalizaBibliotecaBanco(const APasta: string;
-      const AArquivos: array of string; const AConfigurado: string): string;
-    procedure PreparaPastaBiblioteca(const ABiblioteca: string);
 
     // Comparar estrutura
     function CmpNomeMotor(AEngine: Integer): string;
@@ -714,6 +711,13 @@ function NormalizarTipoBanco(const ATipo: string): string;
 function ConnectionToJsonString(const ATipo, AHost: string; APort: Integer; const ADatabase, AUsername, APassword, ASchema: string): string;
 function JsonStringToConnection(const AJson: string; out ATipo, AHost: string; out APort: Integer; out ADatabase, AUsername, APassword, ASchema: string): Boolean;
 
+function LocalizaBibliotecaBanco(const APasta: string;
+  const AArquivos: array of string; const AConfigurado: string): string;
+procedure PreparaPastaBiblioteca(const ABiblioteca: string);
+{$IFDEF WINDOWS}
+function ResolvePostgresLibPath(const ConfiguredPath: string): string;
+{$ENDIF}
+
 var
   frmmquery2: Tfrmmquery2;
 
@@ -734,7 +738,6 @@ function MQueryFreeLibrary(hLibModule: THandle): LongBool; stdcall;
   external 'kernel32.dll' name 'FreeLibrary';
 function MQueryGetLastError: Cardinal; stdcall;
   external 'kernel32.dll' name 'GetLastError';
-function ResolvePostgresLibPath(const ConfiguredPath: string): string; forward;
 {$ENDIF}
 
 function SQLiteSelectedTableName: string;
@@ -6407,7 +6410,7 @@ end;
   o caminho configurado em Configurações de banco e a pasta do executavel.
   ============================================================================ }
 
-function Tfrmmquery2.LocalizaBibliotecaBanco(const APasta: string;
+function LocalizaBibliotecaBanco(const APasta: string;
   const AArquivos: array of string; const AConfigurado: string): string;
 var
   Pastas: TStringList;
@@ -6470,7 +6473,7 @@ begin
   end;
 end;
 
-procedure Tfrmmquery2.PreparaPastaBiblioteca(const ABiblioteca: string);
+procedure PreparaPastaBiblioteca(const ABiblioteca: string);
 {$IFDEF WINDOWS}
 var
   Dir, Atual: string;

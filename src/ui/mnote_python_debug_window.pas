@@ -53,7 +53,7 @@ function ShowPythonDebugger(AOwner: TComponent; const APythonExe, AScriptPath: s
 implementation
 
 uses
-  mnote_visual_identity;
+  mnote_visual_identity, mnote_i18n;
 
 var
   GPythonDebugWindow: TfrmPythonDebug = nil;
@@ -94,7 +94,7 @@ var
 
 begin
   inherited CreateNew(AOwner, 1);
-  Caption := 'Motor de Debug Python (pdb)';
+  Caption := MNoteTr('python_debug_title');
   Position := poScreenCenter;
   Width := 780;
   Height := 520;
@@ -114,13 +114,13 @@ begin
   ToolPanel.BevelOuter := bvNone;
 
   X := 8;
-  AddBtn(ToolPanel, 'Continuar (c)', 105, @BtnContinueClick);
-  AddBtn(ToolPanel, 'Step Over (n)', 105, @BtnStepOverClick);
-  AddBtn(ToolPanel, 'Step Into (s)', 100, @BtnStepIntoClick);
-  AddBtn(ToolPanel, 'Step Out (r)', 95, @BtnStepOutClick);
-  AddBtn(ToolPanel, 'Locais', 70, @BtnLocalsClick);
-  AddBtn(ToolPanel, 'Pilha', 70, @BtnStackClick);
-  AddBtn(ToolPanel, 'Parar', 70, @BtnStopClick);
+  AddBtn(ToolPanel, MNoteUI('Continuar (c)'), 105, @BtnContinueClick);
+  AddBtn(ToolPanel, MNoteUI('Step Over (n)'), 105, @BtnStepOverClick);
+  AddBtn(ToolPanel, MNoteUI('Step Into (s)'), 100, @BtnStepIntoClick);
+  AddBtn(ToolPanel, MNoteUI('Step Out (r)'), 95, @BtnStepOutClick);
+  AddBtn(ToolPanel, MNoteUI('Locais'), 70, @BtnLocalsClick);
+  AddBtn(ToolPanel, MNoteUI('Pilha'), 70, @BtnStackClick);
+  AddBtn(ToolPanel, MNoteUI('Parar'), 70, @BtnStopClick);
 
   BpPanel := TPanel.Create(Self);
   BpPanel.Parent := Self;
@@ -131,7 +131,7 @@ begin
 
   Lbl := TLabel.Create(Self);
   Lbl.Parent := BpPanel;
-  Lbl.Caption := 'Linha BP:';
+  Lbl.Caption := MNoteUI('Linha BP:');
   Lbl.SetBounds(10, 10, 56, 16);
 
   FEdBpLine := TEdit.Create(Self);
@@ -141,19 +141,19 @@ begin
 
   Btn := TButton.Create(Self);
   Btn.Parent := BpPanel;
-  Btn.Caption := 'Add BP';
+  Btn.Caption := MNoteUI('Add BP');
   Btn.SetBounds(136, 5, 72, 26);
   Btn.OnClick := @BtnAddBpClick;
 
   Btn := TButton.Create(Self);
   Btn.Parent := BpPanel;
-  Btn.Caption := 'Limpar BP';
+  Btn.Caption := MNoteUI('Limpar BP');
   Btn.SetBounds(214, 5, 82, 26);
   Btn.OnClick := @BtnClearBpClick;
 
   FLblLocation := TLabel.Create(Self);
   FLblLocation.Parent := BpPanel;
-  FLblLocation.Caption := 'Aguardando inicio...';
+  FLblLocation.Caption := MNoteUI('Aguardando inicio...');
   FLblLocation.SetBounds(310, 10, 450, 16);
 
   FMeOutput := TMemo.Create(Self);
@@ -174,12 +174,12 @@ begin
   FEdCmd.Parent := CmdPanel;
   FEdCmd.SetBounds(8, 8, 660, 24);
   FEdCmd.Anchors := [akLeft, akTop, akRight];
-  FEdCmd.TextHint := 'Comando pdb (ex: p minha_var, l, w, pp locals())';
+  FEdCmd.TextHint := MNoteUI('Comando pdb (ex: p minha_var, l, w, pp locals())');
   FEdCmd.OnKeyPress := @EdCmdKeyPress;
 
   Btn := TButton.Create(Self);
   Btn.Parent := CmdPanel;
-  Btn.Caption := 'Enviar';
+  Btn.Caption := MNoteUI('Enviar');
   Btn.SetBounds(676, 7, 92, 26);
   Btn.Anchors := [akTop, akRight];
   Btn.OnClick := @BtnSendCmdClick;
@@ -206,17 +206,18 @@ function TfrmPythonDebug.StartSession(const APythonExe, AScriptPath: string;
 begin
   FMeOutput.Lines.Clear;
   FEdBpLine.Text := IntToStr(AInitialLine);
-  AppendOutput('>>> Iniciando debug: ' + APythonExe + ' -u -m pdb "' + AScriptPath + '"' + LineEnding);
+  AppendOutput('>>> ' + MNoteUI('Iniciando depuração: ') + APythonExe + ' -u -m pdb "' + AScriptPath + '"' + LineEnding);
   Result := FDebugger.Start(APythonExe, AScriptPath);
   if Result then
   begin
+    if AInitialLine > 1 then FDebugger.AddBreakpoint(AInitialLine);
     FTimer.Enabled := True;
-    FLblLocation.Caption := 'Em execução: ' + ExtractFileName(AScriptPath);
+    FLblLocation.Caption := MNoteUI('Em execução: ') + ExtractFileName(AScriptPath);
   end
   else
   begin
     AppendOutput('[ERRO] ' + FDebugger.LastError + LineEnding);
-    FLblLocation.Caption := 'Erro ao iniciar';
+    FLblLocation.Caption := MNoteUI('Erro ao iniciar');
   end;
 end;
 
@@ -239,7 +240,7 @@ end;
 procedure TfrmPythonDebug.DebuggerLocationChanged(Sender: TObject;
   const AFileName: string; ALine: Integer);
 begin
-  FLblLocation.Caption := 'Linha ' + IntToStr(ALine) + ' — ' + ExtractFileName(AFileName);
+  FLblLocation.Caption := Format(MNoteUI('Linha %d — %s'), [ALine, ExtractFileName(AFileName)]);
   FEdBpLine.Text := IntToStr(ALine);
   if Assigned(FOnEditorLocation) then
     FOnEditorLocation(Self, AFileName, ALine);
@@ -248,8 +249,8 @@ end;
 procedure TfrmPythonDebug.DebuggerFinished(Sender: TObject; AExitCode: Integer);
 begin
   FTimer.Enabled := False;
-  AppendOutput(LineEnding + '>>> Sessão de debug encerrada (exit code ' + IntToStr(AExitCode) + ').' + LineEnding);
-  FLblLocation.Caption := 'Encerrado (exit ' + IntToStr(AExitCode) + ')';
+  AppendOutput(LineEnding + '>>> ' + Format(MNoteUI('Sessão de depuração encerrada (código %d).'), [AExitCode]) + LineEnding);
+  FLblLocation.Caption := Format(MNoteUI('Encerrado (código %d)'), [AExitCode]);
 end;
 
 procedure TfrmPythonDebug.TimerTick(Sender: TObject);
@@ -291,7 +292,7 @@ procedure TfrmPythonDebug.BtnStopClick(Sender: TObject);
 begin
   FDebugger.Stop;
   FTimer.Enabled := False;
-  FLblLocation.Caption := 'Interrompido pelo usuário';
+  FLblLocation.Caption := MNoteUI('Interrompido pelo usuário');
 end;
 
 procedure TfrmPythonDebug.BtnAddBpClick(Sender: TObject);

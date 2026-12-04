@@ -157,16 +157,17 @@ begin
     Exit;
   Delete(S, 1, 2);
 
-  PStart := LastDelimiter('(', S);
-  if PStart <= 1 then
-    Exit;
-  PEnd := Pos(')', Copy(S, PStart + 1, Length(S)));
-  if PEnd <= 1 then
-    Exit;
-
+  LineNum := 0;
+  for PStart := Length(S) - 2 downto 2 do
+  begin
+    if S[PStart] <> '(' then Continue;
+    PEnd := Pos(')', Copy(S, PStart + 1, MaxInt));
+    if PEnd <= 1 then Continue;
+    LinePart := Copy(S, PStart + 1, PEnd - 1);
+    LineNum := StrToIntDef(LinePart, 0);
+    if LineNum > 0 then Break;
+  end;
   FilePart := Copy(S, 1, PStart - 1);
-  LinePart := Copy(S, PStart + 1, PEnd - 1);
-  LineNum := StrToIntDef(LinePart, 0);
   if LineNum > 0 then
   begin
     FCurrentFile := FilePart;
@@ -188,6 +189,7 @@ begin
     if P = 0 then
       Break;
     OneLine := Copy(FLineBuffer, 1, P - 1);
+    while Pos('(Pdb) ', OneLine) = 1 do Delete(OneLine, 1, 6);
     Delete(FLineBuffer, 1, P);
     TryParsePdbLocation(OneLine);
   end;
@@ -260,13 +262,13 @@ end;
 procedure TMNotePythonDebugger.AddBreakpoint(ALine: Integer);
 begin
   if ALine > 0 then
-    SendCommand('b ' + IntToStr(ALine));
+    SendCommand('b ' + FCurrentFile + ':' + IntToStr(ALine));
 end;
 
 procedure TMNotePythonDebugger.ClearBreakpoint(ALine: Integer);
 begin
   if ALine > 0 then
-    SendCommand('cl ' + IntToStr(ALine));
+    SendCommand('cl ' + FCurrentFile + ':' + IntToStr(ALine));
 end;
 
 procedure TMNotePythonDebugger.ShowLocals;

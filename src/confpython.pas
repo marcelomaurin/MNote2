@@ -45,6 +45,8 @@ var
 
 implementation
 
+uses mnote_i18n;
+
 {$R *.lfm}
 
 { TfrmconfPython }
@@ -55,7 +57,7 @@ begin
   if (cbPythonExecutionMode.ItemIndex < 0) or
      (cbPythonExecutionMode.ItemIndex > 1) then
   begin
-    AError := 'Selecione o modo de execução do Python.';
+    AError := MNoteUI('Selecione o modo de execução do Python.');
     Exit(False);
   end;
 
@@ -68,7 +70,7 @@ begin
         edDLLPATH.Text := ResolveBundledPythonPath(cbPythonExecutionMode.ItemIndex)
       else
       begin
-        AError := 'Informe a DLL do Python ou o executável python/python3.';
+        AError := MNoteUI('Informe a DLL do Python ou o executável python/python3.');
         Exit(False);
       end;
     end;
@@ -101,10 +103,10 @@ procedure TfrmconfPython.btAutoDetectClick(Sender: TObject);
 begin
   PopulateDetectedPythons(True);
   if FDetectedList.Count > 0 then
-    ShowMessage('Python detectado (' + IntToStr(FDetectedList.Count) + ' opção(ões)):' +
+    ShowMessage(Format(MNoteUI('Python detectado (%d opção(ões)):'), [FDetectedList.Count]) +
       LineEnding + cbDetectedPython.Text)
   else
-    ShowMessage('Nenhuma instalação Python foi encontrada automaticamente no sistema.');
+    ShowMessage(MNoteUI('Nenhuma instalação Python foi encontrada automaticamente no sistema.'));
 end;
 
 procedure TfrmconfPython.cbDetectedPythonChange(Sender: TObject);
@@ -149,6 +151,7 @@ end;
 
 procedure TfrmconfPython.FormCreate(Sender: TObject);
 begin
+  MNoteTranslateResourceText(Self);
   FDetectedList := TStringList.Create;
 
   if (FSetMain.PythonExecutionMode >= 0) and
@@ -199,11 +202,11 @@ begin
       'print("Versao Python:", sys.version)' + LineEnding +
       'print("Executavel:", sys.executable)';
     if Py.ExecuteCode(Code) then
-      ShowMessage('Sucesso!' + LineEnding + Py.LastOutput)
+      ShowMessage(MNoteUI('Sucesso!') + LineEnding + Py.LastOutput)
     else
     begin
       Py.GetDiagnosticReport(Report);
-      ShowMessage('Erro: ' + Py.LastError + LineEnding + LineEnding + Report.Text);
+      ShowMessage(MNoteUI('Erro: ') + Py.LastError + LineEnding + LineEnding + Report.Text);
     end;
   finally
     Report.Free;

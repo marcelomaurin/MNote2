@@ -452,6 +452,8 @@ type
     function FindFilePage(const Arquivo: string): Integer;  // helper
     procedure ModelessFormClose(Sender: TObject; var CloseAction: TCloseAction);
     function ShowOrFocusModelessForm(AFormClass: TFormClass): TForm;
+    function CanReplaceSearchFile(const AFileName: string): Boolean;
+    procedure ReloadReplacedSearchFile(const AFileName: string);
     procedure OnPythonDebugLocation(Sender: TObject; const AFileName: string; ALine: Integer);
     procedure AttachTopBarHideMenu;
     procedure BuildLanguageMenu;
@@ -1553,6 +1555,7 @@ begin
 
   NavigationMenu := TMenuItem.Create(Self);
   NavigationMenu.Caption := 'Navegação';
+  NavigationMenu.Name := 'i18n_navigation';
   NavigationMenu.ImageIndex := MNOTE_ICON_NAVIGATE;
   MainMenu1.Items.Add(NavigationMenu);
   GoDefinitionItem := TMenuItem.Create(Self);
@@ -1569,6 +1572,7 @@ begin
   NavigationMenu.Add(FindReferencesItem);
   AIMenu := TMenuItem.Create(Self);
   AIMenu.Caption := 'IA';
+  AIMenu.Name := 'i18n_ai';
   AIMenu.ImageIndex := MNOTE_ICON_AI;
   MainMenu1.Items.Add(AIMenu);
   AICompletionItem := TMenuItem.Create(Self);
@@ -2727,6 +2731,46 @@ begin
   end;
 end;
 
+function TfrmMNote.CanReplaceSearchFile(const AFileName: string): Boolean;
+var
+  I: Integer;
+  EditorItem: TItem;
+begin
+  for I := 0 to pgMain.PageCount - 1 do
+    if pgMain.Pages[I].Tag <> 0 then
+    begin
+      EditorItem := TItem(pgMain.Pages[I].Tag);
+      if (EditorItem.syn <> nil) and EditorItem.syn.Modified and
+        SameFileName(EditorItem.Nome, AFileName) then Exit(False);
+    end;
+  Result := True;
+end;
+
+procedure TfrmMNote.ReloadReplacedSearchFile(const AFileName: string);
+var
+  I: Integer;
+  EditorItem: TItem;
+  Caret: TPoint;
+begin
+  for I := 0 to pgMain.PageCount - 1 do
+    if pgMain.Pages[I].Tag <> 0 then
+    begin
+      EditorItem := TItem(pgMain.Pages[I].Tag);
+      if (EditorItem.syn = nil) or EditorItem.syn.Modified or
+        not SameFileName(EditorItem.Nome, AFileName) then Continue;
+      Caret := EditorItem.syn.CaretXY;
+      try
+        EditorItem.Loadfile(AFileName);
+        EditorItem.syn.ClearUndo;
+        EditorItem.syn.Modified := False;
+        EditorItem.syn.CaretXY := Caret;
+      except
+        on E: Exception do MessageHint('O arquivo foi alterado no disco. Reabra a aba: ' +
+          AFileName + ' (' + E.Message + ')');
+      end;
+    end;
+end;
+
 procedure TfrmMNote.NavigateSearchResult(const AFileName: string;
   ALine, AColumn, ALength: Integer);
 var
@@ -2822,51 +2866,29 @@ end;
 
 procedure TfrmMNote.CommandProjectNew(Sender: TObject);
 var
-  Location, ProjectName, Description: string;
-  I: Integer;
-  WTask: TWizardTaskItem;
+  Wizard: TfrmNewProject;
 begin
-  if frmNewProject = nil then
-    Application.CreateForm(TfrmNewProject, frmNewProject);
-  if DirectoryExists(FSetMain.Defaultfolder) then
-    frmNewProject.deTarget.Text := FSetMain.Defaultfolder;
-  if frmNewProject.ShowModal = mrOk then
-  begin
-    Location := frmNewProject.deTarget.Text;
-    ProjectName := frmNewProject.edproject.Text;
-    Description := frmNewProject.edPropose.Text;
-    if FProjectContext = nil then
-      FProjectContext := TMNoteProjectContext.Create;
-    if not FProjectContext.CreateNew(Location, ProjectName, Description, False) then
+  Wizard := TfrmNewProject.Create(Self);
+  try
+    if DirectoryExists(FSetMain.Defaultfolder) then
+      Wizard.deTarget.Text := FSetMain.Defaultfolder;
+    if (Wizard.ShowModal = mrOk) and ActivateProject(Wizard.ProjectFileName, True) then
     begin
-      MessageHint(FProjectContext.LastError);
-      Exit;
-    end;
-    FSetMain.Project := FProjectContext.PreferredPath;
-    FSetMain.Defaultfolder := FProjectContext.RootPath;
-    FSetMain.SalvaContexto(False);
-    RefreshProjectIntegration;
-    if FTasksPanel <> nil then
-    begin
-      FTasksPanel.Service.Project.Goal := Description;
-      FTasksPanel.Service.Project.Scope := frmNewProject.mespec.Text;
-      for I := 0 to frmNewProject.WizardTaskCount - 1 do
+      if FTasksPanel <> nil then
       begin
-        WTask := frmNewProject.WizardTaskAt(I);
-        FTasksPanel.Service.Tasks.AddTask(WTask.Title, WTask.Description,
-          WTask.Priority, WTask.OwnerRole, '', I + 1);
+        if Wizard.WizardTaskCount > 0 then
+          FTasksPanel.ShowTasksTab
+        else
+          FTasksPanel.ShowObjectivesTab;
       end;
-      FTasksPanel.Service.Save;
-      FTasksPanel.Refresh;
-      if frmNewProject.WizardTaskCount > 0 then
-        FTasksPanel.ShowTasksTab
-      else
-        FTasksPanel.ShowObjectivesTab;
       if FIDEShell <> nil then
         FIDEShell.ShowToolWindow(twkTaskList);
     end;
+  finally
+    Wizard.Free;
   end;
 end;
+
 procedure TfrmMNote.CommandProjectOpen(Sender: TObject);
 var
   Dialog: TOpenDialog;
@@ -2987,12 +3009,14 @@ var
 begin
   FThemeMenu := TMenuItem.Create(Self);
   FThemeMenu.Caption := 'Theme';
+  FThemeMenu.Name := 'i18n_theme';
   FThemeMenu.ImageIndex := MNOTE_ICON_THEME;
   MainMenu1.Items.Add(FThemeMenu);
   for I := Low(FThemeItems) to High(FThemeItems) do
   begin
     FThemeItems[I] := TMenuItem.Create(Self);
     FThemeItems[I].Caption := ThemeNames[I];
+    FThemeItems[I].Name := 'i18n_' + LowerCase(ThemeNames[I]);
     FThemeItems[I].ImageIndex := MNOTE_ICON_THEME;
     FThemeItems[I].RadioItem := True;
     FThemeItems[I].GroupIndex := 42;
@@ -3037,6 +3061,8 @@ begin
 end;
 
 procedure TfrmMNote.ApplyTheme(const AThemeName: string);
+const
+  ThemeNames: array[0..2] of string = ('Light', 'Dark', 'Blue');
 var
   I: Integer;
   ThemeName, CleanName: string;
@@ -3050,7 +3076,7 @@ begin
   FSetMain.EditorTheme := ThemeName;
   FSetMain.SalvaContexto(False);
   for I := Low(FThemeItems) to High(FThemeItems) do
-    FThemeItems[I].Checked := SameText(StringReplace(FThemeItems[I].Caption, '&', '', [rfReplaceAll]), ThemeName);
+    FThemeItems[I].Checked := SameText(ThemeNames[I], ThemeName);
   ApplyThemeToAll;
 end;
 
@@ -3195,6 +3221,8 @@ begin
   RefreshPropertiesInspector;
   FSearchPanel := TMNoteSearchPanel.Create(Self);
   FSearchPanel.OnCollectDocuments := @CollectSearchDocuments;
+  FSearchPanel.OnCanReplaceFile := @CanReplaceSearchFile;
+  FSearchPanel.OnFileReplaced := @ReloadReplacedSearchFile;
   FSearchPanel.OnNavigate := @NavigateSearchResult;
   FSearchPanel.OnGetProjectFolder := @GetProjectSearchFolder;
   FSearchPanel.Initialize(Panel4, MainMenu1, FIDEShell.SearchResultsList);
@@ -3928,19 +3956,9 @@ end;
 
 procedure TfrmMNote.OnPythonDebugLocation(Sender: TObject;
   const AFileName: string; ALine: Integer);
-var
-  tb: TTabSheet;
-  item: TItem;
 begin
-  if (pgMain = nil) or (pgMain.ActivePage = nil) then Exit;
-  tb := pgMain.ActivePage;
-  if tb.Tag = 0 then Exit;
-  item := TItem(tb.Tag);
-  if (item <> nil) and (item.syn <> nil) and (ALine >= 1) and (ALine <= item.syn.Lines.Count) then
-  begin
-    item.syn.CaretY := ALine;
-    item.syn.EnsureCursorPosVisible;
-  end;
+  if (ALine < 1) or not FileExists(AFileName) then Exit;
+  NavigateSearchResult(AFileName, ALine, 1, 0);
 end;
 
 procedure TfrmMNote.mndebugClick(Sender: TObject);
@@ -3969,9 +3987,9 @@ begin
       end
       else
       begin
-        ScriptPath := GetTempDir + 'mnote2_debug_tmp.py';
-        if item.syn <> nil then
-          item.syn.Lines.SaveToFile(ScriptPath);
+        MessageDlg('Debug Python', 'Salve o script antes de iniciar a depuração.',
+          mtInformation, [mbOK], 0);
+        Exit;
       end;
 
       PyExe := ResolvePythonExecutable(FSetMain.DLLPath);
@@ -4651,7 +4669,7 @@ begin
     MenuItem5.Items[I].Checked := (MenuItem5.Items[I].Tag = Ord(Lang));
 
   MNoteTranslateMainMenu(MainMenu1);
-  MessageHint('Idioma / Language: ' + MNoteUILanguageDisplayName(Lang));
+  MessageHint(MNoteUI('Interface em ') + MNoteUILanguageDisplayName(Lang));
 end;
 
 procedure TfrmMNote.AttachTopBarHideMenu;
@@ -4674,6 +4692,7 @@ begin
     begin
       FTopBarMenuItem := TMenuItem.Create(Self);
       FTopBarMenuItem.Caption := 'Toolbar';
+  FTopBarMenuItem.Name := 'i18n_toolbar';
       FTopBarMenuItem.Checked := Panel1.Visible;
       FTopBarMenuItem.OnClick := @TopBarViewToggleClick;
       MainMenu1.Items[I].Insert(0, FTopBarMenuItem);

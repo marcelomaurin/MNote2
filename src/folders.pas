@@ -222,7 +222,7 @@ var
 
 implementation
 
-uses  main, IA;
+uses mnote_i18n,  main, IA;
 
 {$R *.lfm}
 
@@ -2803,12 +2803,20 @@ begin
   end;
 end;
 
+const
+  FolderCategories: array[0..7] of string = (
+    'Todas', 'Código-Fonte', 'Dados/Config', 'Documento', 'Imagem',
+    'Compactado', 'Binário/Executável', 'Outros'
+  );
+
 procedure TfrmFolders.InitializeModernFoldersUI;
 var
   TopClassPanel: TPanel;
   Lbl: TLabel;
   Btn: TButton;
   X: Integer;
+
+  Category: string;
 
   function AddActionBtn(const ACaption: string; AWidth: Integer; AOnClick: TNotifyEvent): TButton;
   begin
@@ -2829,17 +2837,17 @@ begin
   pnModernActions.BevelOuter := bvNone;
 
   X := 6;
-  AddActionBtn('+ Pasta', 76, @miCreatedirClick);
-  AddActionBtn('+ Arquivo', 84, @BtnNewFileClick);
-  AddActionBtn('Renomear', 82, @BtnRenameClick);
-  AddActionBtn('Copiar Caminho', 110, @BtnCopyPathClick);
-  AddActionBtn('Excluir', 68, @miDeleteClick);
-  AddActionBtn('Atualizar', 76, @mirefreshClick);
-  AddActionBtn('Classificar Pasta', 116, @BtnClassifyFolderClick);
-  AddActionBtn('Analisar Conteúdo', 124, @BtnAnalyzeContentClick);
+  AddActionBtn(MNoteUI('+ Pasta'), 76, @miCreatedirClick);
+  AddActionBtn(MNoteUI('+ Arquivo'), 84, @BtnNewFileClick);
+  AddActionBtn(MNoteUI('Renomear'), 82, @BtnRenameClick);
+  AddActionBtn(MNoteUI('Copiar Caminho'), 110, @BtnCopyPathClick);
+  AddActionBtn(MNoteUI('Excluir'), 68, @miDeleteClick);
+  AddActionBtn(MNoteUI('Atualizar'), 76, @mirefreshClick);
+  AddActionBtn(MNoteUI('Classificar Pasta'), 116, @BtnClassifyFolderClick);
+  AddActionBtn(MNoteUI('Analisar Conteúdo'), 124, @BtnAnalyzeContentClick);
 
   tsClassificacao := PageControl1.AddTabSheet;
-  tsClassificacao.Caption := 'Classificação & Análise';
+  tsClassificacao.Caption := MNoteUI('Classificação & Análise');
 
   TopClassPanel := TPanel.Create(Self);
   TopClassPanel.Parent := tsClassificacao;
@@ -2849,27 +2857,21 @@ begin
 
   Lbl := TLabel.Create(Self);
   Lbl.Parent := TopClassPanel;
-  Lbl.Caption := 'Categoria:';
+  Lbl.Caption := MNoteUI('Categoria:');
   Lbl.SetBounds(8, 11, 64, 16);
 
   cbCatFilter := TComboBox.Create(Self);
   cbCatFilter.Parent := TopClassPanel;
   cbCatFilter.Style := csDropDownList;
   cbCatFilter.SetBounds(76, 7, 170, 24);
-  cbCatFilter.Items.Add('Todas');
-  cbCatFilter.Items.Add('Código-Fonte');
-  cbCatFilter.Items.Add('Dados/Config');
-  cbCatFilter.Items.Add('Documento');
-  cbCatFilter.Items.Add('Imagem');
-  cbCatFilter.Items.Add('Compactado');
-  cbCatFilter.Items.Add('Binário/Executável');
-  cbCatFilter.Items.Add('Outros');
+  for Category in FolderCategories do
+    cbCatFilter.Items.Add(MNoteUI(Category));
   cbCatFilter.ItemIndex := 0;
   cbCatFilter.OnChange := @CatFilterChange;
 
   lblClassSummary := TLabel.Create(Self);
   lblClassSummary.Parent := TopClassPanel;
-  lblClassSummary.Caption := 'Clique em "Classificar Pasta" para analisar e classificar os arquivos.';
+  lblClassSummary.Caption := MNoteUI('Clique em "Classificar Pasta" para analisar e classificar os arquivos.');
   lblClassSummary.SetBounds(258, 11, 520, 16);
 
   meContentPreview := TMemo.Create(Self);
@@ -2887,13 +2889,13 @@ begin
   lvClassified.RowSelect := True;
   lvClassified.OnDblClick := @ClassifiedDblClick;
 
-  with lvClassified.Columns.Add do begin Caption := 'Arquivo'; Width := 200; end;
-  with lvClassified.Columns.Add do begin Caption := 'Extensão'; Width := 70; end;
-  with lvClassified.Columns.Add do begin Caption := 'Tipo / Linguagem'; Width := 140; end;
-  with lvClassified.Columns.Add do begin Caption := 'Categoria'; Width := 120; end;
-  with lvClassified.Columns.Add do begin Caption := 'Tamanho'; Width := 85; end;
-  with lvClassified.Columns.Add do begin Caption := 'Linhas'; Width := 65; end;
-  with lvClassified.Columns.Add do begin Caption := 'Caminho'; Width := 280; end;
+  with lvClassified.Columns.Add do begin Caption := MNoteUI('Arquivo'); Width := 200; end;
+  with lvClassified.Columns.Add do begin Caption := MNoteUI('Extensão'); Width := 70; end;
+  with lvClassified.Columns.Add do begin Caption := MNoteUI('Tipo / Linguagem'); Width := 140; end;
+  with lvClassified.Columns.Add do begin Caption := MNoteUI('Categoria'); Width := 120; end;
+  with lvClassified.Columns.Add do begin Caption := MNoteUI('Tamanho'); Width := 85; end;
+  with lvClassified.Columns.Add do begin Caption := MNoteUI('Linhas'); Width := 65; end;
+  with lvClassified.Columns.Add do begin Caption := MNoteUI('Caminho'); Width := 280; end;
 
   MNoteApplyVisualIdentity(Self);
 end;
@@ -2964,11 +2966,13 @@ begin
   end;
 end;
 
+function IsPlainTextPreview(const APath, ACategory: string): Boolean; forward;
+
 procedure TfrmFolders.PopulateClassification(const ARootDir: string);
 var
   SL: TStringList;
   I, TotalFiles, MatchCount, LineCnt: Integer;
-  TotalBytes: Int64;
+  TotalBytes, FileSize: Int64;
   FullPath, TypeLabel, CatLabel, FilterCat, LineStr: string;
   SR: TSearchRec;
   Item: TListItem;
@@ -2977,7 +2981,10 @@ begin
   if not DirectoryExists(ARootDir) then
     Exit;
 
-  FilterCat := cbCatFilter.Text;
+  FilterCat := FolderCategories[0];
+  if (cbCatFilter.ItemIndex >= Low(FolderCategories)) and
+    (cbCatFilter.ItemIndex <= High(FolderCategories)) then
+    FilterCat := FolderCategories[cbCatFilter.ItemIndex];
   lvClassified.Items.BeginUpdate;
   SL := TStringList.Create;
   TmpLines := TStringList.Create;
@@ -3004,15 +3011,17 @@ begin
       FullPath := SL[I];
       Inc(TotalFiles);
       ClassifyFileMeta(FullPath, TypeLabel, CatLabel);
-      if (FilterCat <> 'Todas') and (not SameText(FilterCat, CatLabel)) then
+      if (FilterCat <> FolderCategories[0]) and (not SameText(FilterCat, CatLabel)) then
         Continue;
 
       Inc(MatchCount);
       LineStr := '-';
+      FileSize := -1;
       if FindFirst(FullPath, faAnyFile, SR) = 0 then
       begin
-        TotalBytes := TotalBytes + SR.Size;
-        if (SR.Size <= 512 * 1024) and ((CatLabel = 'Código-Fonte') or (CatLabel = 'Dados/Config') or (CatLabel = 'Documento')) then
+        FileSize := SR.Size;
+        TotalBytes := TotalBytes + FileSize;
+        if (SR.Size <= 512 * 1024) and IsPlainTextPreview(FullPath, CatLabel) then
         begin
           try
             TmpLines.LoadFromFile(FullPath);
@@ -3029,19 +3038,45 @@ begin
       Item.Caption := ExtractFileName(FullPath);
       Item.SubItems.Add(ExtractFileExt(FullPath));
       Item.SubItems.Add(TypeLabel);
-      Item.SubItems.Add(CatLabel);
-      Item.SubItems.Add(IntToStr(SR.Size) + ' B');
+      Item.SubItems.Add(MNoteUI(CatLabel));
+      if FileSize >= 0 then Item.SubItems.Add(IntToStr(FileSize) + ' B')
+      else Item.SubItems.Add('-');
       Item.SubItems.Add(LineStr);
       Item.SubItems.Add(FullPath);
     end;
 
-    lblClassSummary.Caption := Format('%d de %d arquivo(s) exibido(s) | Total: %.1f KB',
+    lblClassSummary.Caption := Format(MNoteUI('%d de %d arquivo(s) exibido(s) | Total: %.1f KB'),
       [MatchCount, TotalFiles, TotalBytes / 1024.0]);
   finally
     TmpLines.Free;
     SL.Free;
     lvClassified.Items.EndUpdate;
   end;
+end;
+
+function ValidFolderEntryName(const AName: string): Boolean;
+const
+  InvalidChars = #92 + '/:*?"<>|';
+var
+  C: Char;
+begin
+  Result := False;
+  if (AName = '') or (AName = '.') or (AName = '..') then Exit;
+  for C in AName do
+    if (C < #32) or (Pos(C, InvalidChars) > 0) then Exit;
+  {$IFDEF WINDOWS}
+  if AName[Length(AName)] = '.' then Exit;
+  {$ENDIF}
+  Result := True;
+end;
+
+function IsPlainTextPreview(const APath, ACategory: string): Boolean;
+var
+  Ext: string;
+begin
+  Ext := LowerCase(ExtractFileExt(APath));
+  Result := (ACategory = 'Código-Fonte') or (ACategory = 'Dados/Config') or
+    (Ext = '.txt') or (Ext = '.md') or (Ext = '.csv') or (Ext = '.log');
 end;
 
 procedure TfrmFolders.BtnNewFileClick(Sender: TObject);
@@ -3056,22 +3091,33 @@ begin
     Exit;
 
   FileName := '';
-  if not InputQuery('Novo Arquivo', 'Nome do arquivo:', FileName) then
+  if not InputQuery(MNoteUI('Novo Arquivo'), MNoteUI('Nome do arquivo:'), FileName) then
     Exit;
   FileName := Trim(FileName);
-  if FileName = '' then
+  if not ValidFolderEntryName(FileName) then
+  begin
+    ShowMessage(MNoteUI('Informe um nome de arquivo válido, sem caminho.'));
     Exit;
+  end;
 
   FullPath := IncludeTrailingPathDelimiter(DirPath) + FileName;
-  if FileExists(FullPath) then
+  if FileExists(FullPath) or DirectoryExists(FullPath) then
   begin
-    ShowMessage('Arquivo já existe: ' + FullPath);
+    ShowMessage(MNoteUI('Arquivo já existe: ') + FullPath);
     Exit;
   end;
 
   SL := TStringList.Create;
   try
-    SL.SaveToFile(FullPath);
+    try
+      SL.SaveToFile(FullPath);
+    except
+      on E: Exception do
+      begin
+        ShowMessage(MNoteUI('Não foi possível criar o arquivo: ') + E.Message);
+        Exit;
+      end;
+    end;
   finally
     SL.Free;
   end;
@@ -3085,22 +3131,32 @@ begin
   OldPath := SelectedShellPath;
   if (OldPath = '') or ((not FileExists(OldPath)) and (not DirectoryExists(OldPath))) then
   begin
-    ShowMessage('Selecione um arquivo ou pasta para renomear.');
+    ShowMessage(MNoteUI('Selecione um arquivo ou pasta para renomear.'));
     Exit;
   end;
 
   NewName := ExtractFileName(ExcludeTrailingPathDelimiter(OldPath));
-  if not InputQuery('Renomear', 'Novo nome:', NewName) then
+  if not InputQuery(MNoteUI('Renomear'), MNoteUI('Novo nome:'), NewName) then
     Exit;
   NewName := Trim(NewName);
-  if NewName = '' then
+  if not ValidFolderEntryName(NewName) then
+  begin
+    ShowMessage(MNoteUI('Informe um nome válido, sem caminho.'));
     Exit;
+  end;
 
   NewPath := IncludeTrailingPathDelimiter(ExtractFileDir(ExcludeTrailingPathDelimiter(OldPath))) + NewName;
+  if OldPath = NewPath then Exit;
+  if (not SameFileName(OldPath, NewPath)) and
+    (FileExists(NewPath) or DirectoryExists(NewPath)) then
+  begin
+    ShowMessage(MNoteUI('Já existe um arquivo ou pasta com esse nome: ') + NewPath);
+    Exit;
+  end;
   if RenameFile(OldPath, NewPath) then
     mirefreshClick(Sender)
   else
-    ShowMessage('Não foi possível renomear para: ' + NewPath);
+    ShowMessage(MNoteUI('Não foi possível renomear para: ') + NewPath);
 end;
 
 procedure TfrmFolders.BtnCopyPathClick(Sender: TObject);
@@ -3111,7 +3167,7 @@ begin
   if P = '' then
     P := edFolder.Text;
   Clipboard.AsText := P;
-  meLog.Lines.Add('Caminho copiado: ' + P);
+  meLog.Lines.Add(MNoteUI('Caminho copiado: ') + P);
 end;
 
 procedure TfrmFolders.BtnClassifyFolderClick(Sender: TObject);
@@ -3131,15 +3187,17 @@ var
   SR: TSearchRec;
   SL: TStringList;
   I, MaxPreview: Integer;
+  FileSize: Int64;
 begin
   TargetPath := SelectedShellPath;
   if (TargetPath = '') or (not FileExists(TargetPath)) then
   begin
-    ShowMessage('Selecione um arquivo na lista para analisar o conteúdo.');
+    ShowMessage(MNoteUI('Selecione um arquivo na lista para analisar o conteúdo.'));
     Exit;
   end;
 
   PageControl1.ActivePage := tsClassificacao;
+  FileSize := -1;
   ClassifyFileMeta(TargetPath, TypeLabel, CatLabel);
   MD5Str := ComputeHashFile(mhkMD5, TargetPath);
   SHA256Str := ComputeHashFile(mhkSHA256, TargetPath);
@@ -3147,25 +3205,30 @@ begin
   meContentPreview.Lines.BeginUpdate;
   try
     meContentPreview.Lines.Clear;
-    meContentPreview.Lines.Add('=== Análise de Conteúdo ===');
+    meContentPreview.Lines.Add(MNoteUI('=== Análise de Conteúdo ==='));
     meContentPreview.Lines.Add('Arquivo: ' + TargetPath);
-    meContentPreview.Lines.Add('Tipo / Linguagem: ' + TypeLabel + '  |  Categoria: ' + CatLabel);
+    meContentPreview.Lines.Add('Tipo / Linguagem: ' + TypeLabel + '  |  ' + MNoteUI('Categoria:') + ' ' + MNoteUI(CatLabel));
     if FindFirst(TargetPath, faAnyFile, SR) = 0 then
     begin
-      meContentPreview.Lines.Add('Tamanho: ' + IntToStr(SR.Size) + ' bytes');
+      FileSize := SR.Size;
+      meContentPreview.Lines.Add('Tamanho: ' + IntToStr(FileSize) + ' bytes');
       SysUtils.FindClose(SR);
     end;
     meContentPreview.Lines.Add('MD5: ' + MD5Str);
     meContentPreview.Lines.Add('SHA-256: ' + SHA256Str);
-    meContentPreview.Lines.Add('--- Prévia ---');
+    meContentPreview.Lines.Add(MNoteUI('--- Prévia ---'));
 
-    if (CatLabel = 'Código-Fonte') or (CatLabel = 'Dados/Config') or (CatLabel = 'Documento') then
+    if not IsPlainTextPreview(TargetPath, CatLabel) then
+      meContentPreview.Lines.Add(MNoteUI('A prévia está disponível para arquivos de texto simples.'))
+    else if (FileSize < 0) or (FileSize > 512 * 1024) then
+      meContentPreview.Lines.Add(MNoteUI('A prévia de texto está limitada a arquivos de até 512 KB.'))
+    else
     begin
       SL := TStringList.Create;
       try
         try
           SL.LoadFromFile(TargetPath);
-          meContentPreview.Lines.Add('Total de linhas: ' + IntToStr(SL.Count));
+          meContentPreview.Lines.Add(MNoteUI('Total de linhas: ') + IntToStr(SL.Count));
           MaxPreview := SL.Count - 1;
           if MaxPreview > 40 then
             MaxPreview := 40;
@@ -3178,9 +3241,7 @@ begin
       finally
         SL.Free;
       end;
-    end
-    else
-      meContentPreview.Lines.Add('[Arquivo binário/mídia — prévia textual omitida]');
+    end;
   finally
     meContentPreview.Lines.EndUpdate;
   end;

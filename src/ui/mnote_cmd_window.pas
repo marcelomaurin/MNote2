@@ -29,7 +29,7 @@ procedure ShowPromptCMDWindow(AOwner: TComponent; const AWorkingDir: string);
 
 implementation
 
-uses
+uses mnote_i18n,
   mnote_visual_identity;
 
 var
@@ -61,7 +61,7 @@ var
   Lbl: TLabel;
 begin
   inherited CreateNew(AOwner, 1);
-  Caption := 'Prompt CMD';
+  Caption := MNoteUI('Prompt CMD');
   Position := poScreenCenter;
   Width := 780;
   Height := 480;
@@ -77,7 +77,7 @@ begin
 
   Lbl := TLabel.Create(Self);
   Lbl.Parent := TopBar;
-  Lbl.Caption := 'Diretório:';
+  Lbl.Caption := MNoteUI('Diretório:');
   Lbl.SetBounds(10, 11, 58, 16);
 
   FEdDir := TEdit.Create(Self);
@@ -88,7 +88,7 @@ begin
 
   FBtnApplyDir := TButton.Create(Self);
   FBtnApplyDir.Parent := TopBar;
-  FBtnApplyDir.Caption := 'Aplicar Pasta';
+  FBtnApplyDir.Caption := MNoteUI('Aplicar Pasta');
   FBtnApplyDir.SetBounds(668, 6, 100, 26);
   FBtnApplyDir.Anchors := [akTop, akRight];
   FBtnApplyDir.OnClick := @ApplyDirClick;
@@ -125,7 +125,7 @@ begin
   if DirectoryExists(Trim(FEdDir.Text)) then
     FTerminal.SetWorkingDirectory(Trim(FEdDir.Text))
   else
-    ShowMessage('Diretório não encontrado: ' + Trim(FEdDir.Text));
+    ShowMessage(MNoteUI('Diretório não encontrado: ') + Trim(FEdDir.Text));
 end;
 
 procedure TfrmPromptCMD.FormCloseHandler(Sender: TObject;
