@@ -28,7 +28,7 @@ uses
   mnote_git_read_service, mnote_files_panel, mnote_components_lab_panel,
   mnote_project_context, mnote_solution_explorer_panel,
   mnote_neural_api_bootstrap, mnote_memory_map_panel,
-  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_cmd_window, mnote_hash_tools, mnote_i18n, Clipbrd;
+  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_cmd_window, mnote_ssh_window, mnote_hash_tools, mnote_i18n, Clipbrd;
 
 type
 
@@ -292,6 +292,11 @@ type
     procedure MudaTodasaFontes();
     procedure mnWindowManagerWClick(Sender: TObject);
     procedure miPromptCMDClick(Sender: TObject);
+    procedure miSSHManagerClick(Sender: TObject);
+    procedure InstallSSHMenu;
+    procedure OpenRemoteSSHFile(const ARemotePath, AContent,
+      AHost: string; APort: Integer; const AUser: string; AAuthMethod: Integer;
+      const APass, AKeyFile: string);
     procedure miHashFromEditorClick(Sender: TObject);
     procedure miHashFromFileClick(Sender: TObject);
     procedure miHashGeneratorClick(Sender: TObject);
@@ -3272,6 +3277,8 @@ begin
     FSetMain.IDERightVisible, FSetMain.IDEBottomVisible,
     FSetMain.IDELeftTab, FSetMain.IDERightTab, FSetMain.IDEBottomTab);
 
+  InstallSSHMenu;
+
   basePath := ExtractFileDir(Application.ExeName);
   {$IFDEF WINDOWS}
   if (Pos('\src', basePath) > 0) then
@@ -4726,6 +4733,98 @@ begin
   ShowPromptCMDWindow(Self, WorkDir);
 end;
 
+procedure TfrmMNote.InstallSSHMenu;
+var
+  MI: TMenuItem;
+begin
+  if (miPromptCMD <> nil) and (miPromptCMD.Parent <> nil) then
+  begin
+    MI := TMenuItem.Create(Self);
+    MI.Caption := MNoteUI('Gerenciador SSH / SFTP...');
+    MI.OnClick := @miSSHManagerClick;
+    miPromptCMD.Parent.Insert(miPromptCMD.MenuIndex + 1, MI);
+  end;
+end;
+
+procedure TfrmMNote.miSSHManagerClick(Sender: TObject);
+var
+  WorkDir: string;
+begin
+  WorkDir := '';
+  if FProjectContext <> nil then
+    WorkDir := FProjectContext.RootPath;
+  if (Trim(WorkDir) = '') or (not DirectoryExists(WorkDir)) then
+    WorkDir := GetCurrentDir;
+  ShowSSHManagerWindow(Self, WorkDir, @OpenRemoteSSHFile);
+end;
+
+procedure TfrmMNote.OpenRemoteSSHFile(const ARemotePath, AContent,
+  AHost: string; APort: Integer; const AUser: string; AAuthMethod: Integer;
+  const APass, AKeyFile: string);
+var
+  I: Integer;
+  ts: TTabSheet;
+  it: TItem;
+  BaseName: string;
+begin
+  // Se ja estiver aberto, apenas foca a aba
+  if pgMain <> nil then
+  begin
+    for I := 0 to pgMain.PageCount - 1 do
+    begin
+      ts := pgMain.Pages[I];
+      it := TItem(ts.Tag);
+      if (it <> nil) and it.IsRemote and
+         SameText(it.RemoteHost, AHost) and (it.RemotePath = ARemotePath) then
+      begin
+        it.RemotePort := APort;
+        it.RemoteUser := AUser;
+        it.RemoteAuthMethod := AAuthMethod;
+        it.RemotePassword := APass;
+        it.RemoteKeyFile := AKeyFile;
+        it.syn.Lines.Text := AContent;
+        it.Salvo := True;
+        it.syn.Modified := False;
+        pgMain.ActivePage := ts;
+        Self.BringToFront;
+        if it.syn.CanFocus then it.syn.SetFocus;
+        Exit;
+      end;
+    end;
+  end;
+
+  BaseName := ExtractFileName(StringReplace(ARemotePath, '/', PathDelim, [rfReplaceAll]));
+  if BaseName = '' then BaseName := 'remoto.txt';
+
+  ts := NovoItem();
+  it := TItem(ts.Tag);
+  it.IsRemote := True;
+  it.RemoteHost := AHost;
+  it.RemotePort := APort;
+  it.RemoteUser := AUser;
+  it.RemoteAuthMethod := AAuthMethod;
+  it.RemotePassword := APass;
+  it.RemoteKeyFile := AKeyFile;
+  it.RemotePath := ARemotePath;
+
+  it.AtribuiNome(BaseName);
+  it.FileName := BaseName;
+  it.DirName := 'SSH://' + AUser + '@' + AHost + ':' + IntToStr(APort);
+  it.FileExt := ExtractFileExt(BaseName);
+  it.syn.Lines.Text := AContent;
+  it.Salvo := True;
+  it.syn.Modified := False;
+
+  ts.Caption := '[SSH] ' + BaseName;
+  ts.Hint := 'Remoto (SSH): ' + AUser + '@' + AHost + ':' + ARemotePath;
+  ts.ShowHint := True;
+
+  ApplyThemeToAll;
+  UpdateIDEStatus;
+  Self.BringToFront;
+  if it.syn.CanFocus then it.syn.SetFocus;
+end;
+
 procedure TfrmMNote.miHashFromEditorClick(Sender: TObject);
 var
   Kind: TMNoteHashKind;
@@ -4891,10 +4990,26 @@ procedure TfrmMNote.SalvarTab(tb: TTabSheet);
 var
   item: TItem;
   syn : TSynEdit;
-  fullname : string;
+  fullname, ErrMsg : string;
 begin
   item := TItem(tb.Tag);
   syn  := item.syn;
+
+  if item.IsRemote then
+  begin
+    if SaveRemoteFileOverSSH(item.RemoteHost, item.RemotePort, item.RemoteUser,
+         item.RemoteAuthMethod, item.RemotePassword, item.RemoteKeyFile,
+         item.RemotePath, syn.Lines.Text, ErrMsg) then
+    begin
+      item.Salvo := True;
+      syn.Modified := False;
+      tb.Caption := '[SSH] ' + item.FileName;
+      UpdateIDEStatus;
+    end
+    else
+      ShowMessage('Erro ao salvar arquivo remoto (' + item.RemotePath + '): ' + ErrMsg);
+    Exit;
+  end;
 
   if( item.FileName = '') then
   begin

@@ -51,7 +51,25 @@ begin
   {$ENDIF}
 end;
 
+var
+  AskPassVal: string;
+  AskPassBytes: DWORD;
 begin
+  AskPassBytes := 0;
+  if SysUtils.GetEnvironmentVariable('MNOTE_SSH_ASKPASS') = '1' then
+  begin
+    AskPassVal := SysUtils.GetEnvironmentVariable('MNOTE_SSH_PASS') + LineEnding;
+    {$IFDEF WINDOWS}
+    if Length(AskPassVal) > 0 then
+      Windows.WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), AskPassVal[1],
+        Length(AskPassVal), AskPassBytes, nil);
+    {$ELSE}
+    if Length(AskPassVal) > 0 then
+      FileWrite(StdOutputHandle, AskPassVal[1], Length(AskPassVal));
+    {$ENDIF}
+    Halt(0);
+  end;
+
   // Inicialização central do SSL antes de qualquer serviço ou chamada HTTPS
   InitializeMNoteSSL(SSLError);
 

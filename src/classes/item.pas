@@ -161,6 +161,14 @@ type
 
     ProjetoTipo: TProjetoTipo;
     Salvo: Boolean;
+    IsRemote: Boolean;
+    RemoteHost: string;
+    RemotePort: Integer;
+    RemoteUser: string;
+    RemoteAuthMethod: Integer;
+    RemotePassword: string;
+    RemoteKeyFile: string;
+    RemotePath: string;
 
     constructor Create(Sender: TComponent); override;
     destructor Destroy; override;
@@ -426,6 +434,14 @@ begin
   FLinhaError := 0;
   FColumError := 0;
   FFileError := '';
+  IsRemote := False;
+  RemoteHost := '';
+  RemotePort := 22;
+  RemoteUser := '';
+  RemoteAuthMethod := 0;
+  RemotePassword := '';
+  RemoteKeyFile := '';
+  RemotePath := '';
 
   if (FPythonCtrl <> nil) then
     FPythonCtrl.VarsCheck := False;

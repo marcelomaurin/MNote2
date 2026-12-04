@@ -9553,6 +9553,7 @@ procedure Tfrmmquery2.InicializarBotoesImportacaoCSV;
   end;
 begin
   AddBtn(tbTools, 269, 80, 0);
+  AddBtn(TabSheet3, 269, 40, 1);
   AddBtn(TabSheet4, 269, 40, 1);
   AddBtn(tbTools1, 269, 80, 2);
 end;
@@ -9648,12 +9649,47 @@ begin
   if pcOracle <> nil then
     CriarAba(4, pcOracle, zconOracle, OracleOwner);
 
-  // Ordena abas do PostgreSQL: Connection, DER, Grid, Tools, Log
+  // Ordena abas em todos os bancos: Connection, DER (SELECT), Grid, Tools, Log
+  // 0: MySQL
+  if tbConxao <> nil then tbConxao.PageIndex := 0;
+  if FDERTabs[0] <> nil then FDERTabs[0].PageIndex := 1;
+  if tsgrid <> nil then tsgrid.PageIndex := 2;
+  if tbTools <> nil then tbTools.PageIndex := 3;
+  if tbLog <> nil then tbLog.PageIndex := 4;
+  if tbSQL <> nil then tbSQL.PageIndex := pgMysql.PageCount - 1;
+  if TabSheet1 <> nil then TabSheet1.TabVisible := False;
+
+  // 1: PostgreSQL
   if tsSetupPostres <> nil then tsSetupPostres.PageIndex := 0;
   if FDERTabs[1] <> nil then FDERTabs[1].PageIndex := 1;
   if tsGridPostgres <> nil then tsGridPostgres.PageIndex := 2;
   if TabSheet4 <> nil then TabSheet4.PageIndex := 3;
   if TabSheet3 <> nil then TabSheet3.PageIndex := 4;
+  if tsSQLPostgreSQL <> nil then tsSQLPostgreSQL.PageIndex := pcPostgree.PageCount - 1;
+
+  // 2: SQLite
+  if tbConxao1 <> nil then tbConxao1.PageIndex := 0;
+  if FDERTabs[2] <> nil then FDERTabs[2].PageIndex := 1;
+  if tsgrid1 <> nil then tsgrid1.PageIndex := 2;
+  if tbTools1 <> nil then tbTools1.PageIndex := 3;
+  if tbLog1 <> nil then tbLog1.PageIndex := 4;
+  if tbSQL1 <> nil then tbSQL1.PageIndex := pgSQLite.PageCount - 1;
+
+  // 3: SQL Server
+  if FDyn[3].TSConn <> nil then FDyn[3].TSConn.PageIndex := 0;
+  if FDERTabs[3] <> nil then FDERTabs[3].PageIndex := 1;
+  if FDyn[3].TSGrid <> nil then FDyn[3].TSGrid.PageIndex := 2;
+  if FDyn[3].TSTools <> nil then FDyn[3].TSTools.PageIndex := 3;
+  if FDyn[3].TSLog <> nil then FDyn[3].TSLog.PageIndex := 4;
+  if (pcMSSQL <> nil) and (FDyn[3].TSSQL <> nil) then FDyn[3].TSSQL.PageIndex := pcMSSQL.PageCount - 1;
+
+  // 4: Oracle
+  if FDyn[4].TSConn <> nil then FDyn[4].TSConn.PageIndex := 0;
+  if FDERTabs[4] <> nil then FDERTabs[4].PageIndex := 1;
+  if FDyn[4].TSGrid <> nil then FDyn[4].TSGrid.PageIndex := 2;
+  if FDyn[4].TSTools <> nil then FDyn[4].TSTools.PageIndex := 3;
+  if FDyn[4].TSLog <> nil then FDyn[4].TSLog.PageIndex := 4;
+  if (pcOracle <> nil) and (FDyn[4].TSSQL <> nil) then FDyn[4].TSSQL.PageIndex := pcOracle.PageCount - 1;
 end;
 
 procedure Tfrmmquery2.TreeMouseDownDER(Sender: TObject; Button: TMouseButton;
