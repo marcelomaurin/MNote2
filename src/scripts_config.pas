@@ -1,6 +1,6 @@
 ﻿unit scripts_config;
 
-{ objfpc}{+}
+{$mode objfpc}{$H+}
 { utf8}
 
 interface

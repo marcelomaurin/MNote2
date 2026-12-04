@@ -1,6 +1,6 @@
 ﻿unit voice_recognition_config;
 
-{ objfpc}{+}
+{$mode objfpc}{$H+}
 { utf8}
 
 interface
@@ -36,8 +36,23 @@ type
 implementation
 
 uses
-  { WINDOWS} Windows, {}
+  {$IFDEF WINDOWS} Windows, {$ENDIF}
   mnote_visual_identity;
+
+{$IFNDEF WINDOWS}
+function libc_setenv(AName, AValue: PChar; AOverwrite: LongInt): LongInt; cdecl;
+  external 'c' name 'setenv';
+{$ENDIF}
+
+procedure SetEnvVar(const AName, AValue: string);
+begin
+  {$IFDEF WINDOWS}
+  Windows.SetEnvironmentVariable(PChar(AName), PChar(AValue));
+  {$ELSE}
+  libc_setenv(PChar(AName), PChar(AValue), 1);
+  {$ENDIF}
+end;
+
 
 procedure AddConfigLabel(AOwner: TComponent; AParent: TWinControl;
   const ACaption: string; ALeft, ATop: Integer);
@@ -282,19 +297,17 @@ end;
 
 procedure TfrmVoiceRecognitionConfig.SyncEnvironmentVariables;
 begin
-  { WINDOWS}
   if FSetMain.WhisperCliPath <> '' then
-    Windows.SetEnvironmentVariable(PChar('WHISPER_CLI'), PChar(FSetMain.WhisperCliPath));
+    SetEnvVar('WHISPER_CLI', FSetMain.WhisperCliPath);
   if FSetMain.WhisperModelPath <> '' then
-    Windows.SetEnvironmentVariable(PChar('WHISPER_MODEL'), PChar(FSetMain.WhisperModelPath));
+    SetEnvVar('WHISPER_MODEL', FSetMain.WhisperModelPath);
   if FSetMain.WhisperLanguage <> '' then
-    Windows.SetEnvironmentVariable(PChar('WHISPER_LANGUAGE'), PChar(FSetMain.WhisperLanguage));
-  Windows.SetEnvironmentVariable(PChar('WHISPER_THREADS'), PChar(IntToStr(FSetMain.WhisperThreads)));
+    SetEnvVar('WHISPER_LANGUAGE', FSetMain.WhisperLanguage);
+  SetEnvVar('WHISPER_THREADS', IntToStr(FSetMain.WhisperThreads));
   if FSetMain.WhisperGPU then
-    Windows.SetEnvironmentVariable(PChar('WHISPER_GPU'), PChar('1'))
+    SetEnvVar('WHISPER_GPU', '1')
   else
-    Windows.SetEnvironmentVariable(PChar('WHISPER_GPU'), PChar('0'));
-  {}
+    SetEnvVar('WHISPER_GPU', '0');
 end;
 
 procedure TfrmVoiceRecognitionConfig.SaveClick(Sender: TObject);
