@@ -24,6 +24,12 @@ uses
   SynEdit, SynEditKeyCmds, SynCompletion, SynEditHighlighter,
   ZConnection, ZDataset, mquery_sqlassist;
 
+{ Ajusta a exibição dos campos de um dataset aberto para a grade: campos de
+  ponto flutuante sem DisplayFormat passam a usar precisão 15. O Zeos copia
+  para Precision o tamanho declarado da coluna (no SQLite, REAL costuma vir
+  com 2), e o TFloatField mostrava 520 como "5,2E2". }
+procedure MQueryAjustarExibicaoCampos(ADataSet: TDataSet);
+
 type
 
   { TMQueryCompletionController }
@@ -148,6 +154,22 @@ type
   end;
 
 implementation
+
+procedure MQueryAjustarExibicaoCampos(ADataSet: TDataSet);
+var
+  I: Integer;
+  F: TField;
+begin
+  if (ADataSet = nil) or not ADataSet.Active then
+    Exit;
+  for I := 0 to ADataSet.FieldCount - 1 do
+  begin
+    F := ADataSet.Fields[I];
+    if (F is TFloatField) and (TFloatField(F).DisplayFormat = '') and
+       (TFloatField(F).Precision < 15) then
+      TFloatField(F).Precision := 15;
+  end;
+end;
 
 function FormatElapsed(AMs: QWord): string;
 var
@@ -556,6 +578,7 @@ begin
             FQuery.Close;
             FQuery.SQL.Text := Cmd;
             FQuery.Open;
+            MQueryAjustarExibicaoCampos(FQuery);
             Linhas := FQuery.RecordCount;
             AddMsg(Format('%d registro(s) retornado(s).', [Linhas]));
           end

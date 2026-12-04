@@ -560,6 +560,8 @@ type
     procedure GridGoDERClick(Sender: TObject);
     procedure GridExportCSVClick(Sender: TObject);
     procedure GridDataChange(Sender: TObject; Field: TField);
+    procedure GridStateChange(Sender: TObject);
+    procedure AjustarExibicaoGrades;
     procedure AtualizarStatusGrid(AEngineIndex: Integer; const AStatusMsg: string = '');
     procedure miAdicionarDERClick(Sender: TObject);
     procedure TreeMouseDownDER(Sender: TObject; Button: TMouseButton;
@@ -1550,6 +1552,33 @@ begin
   edPassOracle.Text := FSetMain.PasswordOracle;
   edSchemaOracle.Text := FSetMain.SchemaOracle;
 
+  AjustarExibicaoGrades;
+end;
+
+{ Todas as grades do formulário (inclusive as das abas SQL Server e Oracle,
+  criadas em código) mostram o texto de campos MEMO, em vez de "(MEMO)", e
+  cada DataSource sem tratador de estado passa a corrigir a precisão dos
+  campos de ponto flutuante quando o dataset abre. }
+procedure Tfrmmquery2.AjustarExibicaoGrades;
+var
+  I: Integer;
+begin
+  for I := 0 to ComponentCount - 1 do
+    if Components[I] is TDBGrid then
+      TDBGrid(Components[I]).Options :=
+        TDBGrid(Components[I]).Options + [dgDisplayMemoText]
+    else if (Components[I] is TDataSource) and
+            not Assigned(TDataSource(Components[I]).OnStateChange) then
+      TDataSource(Components[I]).OnStateChange := @GridStateChange;
+end;
+
+procedure Tfrmmquery2.GridStateChange(Sender: TObject);
+var
+  DS: TDataSource;
+begin
+  DS := TDataSource(Sender);
+  if (DS.DataSet <> nil) and (DS.DataSet.State = dsBrowse) then
+    MQueryAjustarExibicaoCampos(DS.DataSet);
 end;
 
 procedure Tfrmmquery2.setSelLength(var textComponent:TSynEdit; newValue:integer);
