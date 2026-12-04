@@ -140,6 +140,7 @@ type
     FWizardTasks: array of TWizardTaskItem;
     procedure InitializeWizardUI;
     procedure UpdateWizardStepUI;
+    procedure WizardFooterResize(Sender: TObject);
     procedure BuildStackStep;
     procedure BuildExtraDBPanel;
     procedure InitDefaultLanguages;
@@ -301,6 +302,7 @@ begin
   FWizardFooter.Align := alBottom;
   FWizardFooter.Height := 52;
   FWizardFooter.BevelOuter := bvNone;
+  FWizardFooter.OnResize := @WizardFooterResize;
 
   FBtnCancel := TButton.Create(Self);
   FBtnCancel.Parent := FWizardFooter;
@@ -310,24 +312,23 @@ begin
 
   FBtnBack := TButton.Create(Self);
   FBtnBack.Parent := FWizardFooter;
-  FBtnBack.SetBounds(420, 11, 110, 30);
-  FBtnBack.Anchors := [akTop, akRight];
+  FBtnBack.SetBounds(670, 11, 110, 30);
   FBtnBack.Caption := MNoteTr('wizard_back');
   FBtnBack.OnClick := @WizardBackClick;
 
   FBtnNext := TButton.Create(Self);
   FBtnNext.Parent := FWizardFooter;
-  FBtnNext.SetBounds(538, 11, 120, 30);
-  FBtnNext.Anchors := [akTop, akRight];
+  FBtnNext.SetBounds(788, 11, 120, 30);
   FBtnNext.Caption := MNoteTr('wizard_next');
   FBtnNext.OnClick := @WizardNextClick;
 
   FBtnFinish := TButton.Create(Self);
   FBtnFinish.Parent := FWizardFooter;
-  FBtnFinish.SetBounds(666, 11, 138, 30);
-  FBtnFinish.Anchors := [akTop, akRight];
+  FBtnFinish.SetBounds(770, 11, 138, 30);
   FBtnFinish.Caption := MNoteTr('wizard_finish');
   FBtnFinish.OnClick := @WizardFinishClick;
+
+  WizardFooterResize(nil);
 
   // Step 2 (tsSpec): AI Spec toolbar
   SpecToolbar := TPanel.Create(Self);
@@ -474,6 +475,31 @@ begin
   FBtnBack.Enabled := Idx > 0;
   FBtnNext.Visible := Idx < 4;
   FBtnFinish.Visible := Idx = 4;
+  WizardFooterResize(nil);
+end;
+
+procedure TfrmNewProject.WizardFooterResize(Sender: TObject);
+var
+  FooterW, RightX: Integer;
+begin
+  if (FWizardFooter = nil) or (FBtnFinish = nil) or (FBtnNext = nil) or (FBtnBack = nil) then
+    Exit;
+  FooterW := FWizardFooter.ClientWidth;
+  if FooterW < 400 then
+    FooterW := ClientWidth;
+  if FooterW < 400 then
+    FooterW := 924;
+
+  RightX := FooterW - 16;
+  FBtnFinish.SetBounds(RightX - FBtnFinish.Width, 11, FBtnFinish.Width, 30);
+  FBtnNext.SetBounds(RightX - FBtnNext.Width, 11, FBtnNext.Width, 30);
+
+  if FBtnFinish.Visible then
+    RightX := FBtnFinish.Left - 8
+  else if FBtnNext.Visible then
+    RightX := FBtnNext.Left - 8;
+
+  FBtnBack.SetBounds(RightX - FBtnBack.Width, 11, FBtnBack.Width, 30);
 end;
 
 function TfrmNewProject.ValidateProjectPage(out AError: string): Boolean;
