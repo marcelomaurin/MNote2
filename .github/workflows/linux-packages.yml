@@ -46,13 +46,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fpc libgtk2.0-dev libsqlite3-dev libpq-dev git dpkg-dev
           fpc -iV
+          # ATSynEdit usa IM_Context_Set_Cursor_Pos, que o LCL GTK2 só exporta
+          # com WITH_GTK2_IM. ~/.fpc.cfg substitui /etc/fpc.cfg, por isso o inclui.
+          printf '#INCLUDE /etc/fpc.cfg\n-dWITH_GTK2_IM\n' > ~/.fpc.cfg
 
       - name: Cache Lazarus
         id: cache-lazarus
         uses: actions/cache@v4
         with:
           path: ~/lazarus
-          key: lazarus-${{ env.LAZARUS_BRANCH }}-${{ matrix.os }}-v1
+          key: lazarus-${{ env.LAZARUS_BRANCH }}-${{ matrix.os }}-gtk2im-v2
 
       - name: Build lazbuild ${{ env.LAZARUS_BRANCH }}
         if: steps.cache-lazarus.outputs.cache-hit != 'true'
