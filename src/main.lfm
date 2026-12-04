@@ -1356,6 +1356,25 @@ object frmMNote: TfrmMNote
         OnClick = MenuItem6Click
       end
     end
+    object MenuItem22: TMenuItem
+      Caption = 'Project'
+      object MenuItem23: TMenuItem
+        Caption = 'New Project'
+        OnClick = MenuItem23Click
+      end
+      object MenuItem24: TMenuItem
+        Caption = 'Open Project'
+        OnClick = MenuItem24Click
+      end
+      object MenuItem26: TMenuItem
+        Caption = 'Save Project'
+        OnClick = MenuItem26Click
+      end
+      object MenuItem25: TMenuItem
+        Caption = 'Close'
+        OnClick = MenuItem25Click
+      end
+    end
     object MenuItem3: TMenuItem
       Caption = 'Edit'
       ImageIndex = 6
@@ -1449,25 +1468,6 @@ object frmMNote: TfrmMNote
         Caption = 'Compile'
         ShortCut = 8313
         OnClick = mnCompileClick
-      end
-    end
-    object MenuItem22: TMenuItem
-      Caption = 'Project'
-      object MenuItem23: TMenuItem
-        Caption = 'New Project'
-        OnClick = MenuItem23Click
-      end
-      object MenuItem24: TMenuItem
-        Caption = 'Open Project'
-        OnClick = MenuItem24Click
-      end
-      object MenuItem26: TMenuItem
-        Caption = 'Save Project'
-        OnClick = MenuItem26Click
-      end
-      object MenuItem25: TMenuItem
-        Caption = 'Close'
-        OnClick = MenuItem25Click
       end
     end
     object MenuItem12: TMenuItem
