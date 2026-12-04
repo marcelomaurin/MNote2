@@ -1,15 +1,15 @@
 # Manual do usuário — MNote2 IDE com IA
 
-Este manual descreve a interface e os recursos do MNote2 (versão 2.79).
+Este manual descreve a interface e os recursos do MNote2 (versão 2.81).
 
 ![Tela principal do MNote2 2.79](../screenshots/MNote2_2_79_editor.png)
 
 ### Instalação
 
-- **Windows**: execute `bin/win_MNote2_79.exe`.
+- **Windows**: execute `bin/win_MNote2_81.exe`.
 - **Linux x86_64 / ARM64**: baixe o `.deb` da arquitetura na
   [página de releases](https://github.com/marcelomaurin/MNote2/releases/latest) e instale com
-  `sudo apt install ./mnote2-2.80_amd64.deb` (ou `_arm64.deb` para Raspberry
+  `sudo apt install ./mnote2-2.81_amd64.deb` (ou `_arm64.deb` para Raspberry
   Pi 4/5 e outras placas ARM de 64 bits). Detalhes em
   [Build e pacotes Linux](build_linux.md).
 

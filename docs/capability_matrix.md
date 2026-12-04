@@ -25,7 +25,7 @@ localizáveis. O catálogo entregue ao modelo é gerado por
 | Stress Web API Studio | Integrado; HTTPS no Windows exige `libssl-1_1.dll` e `libcrypto-1_1.dll` | `src/porradawebapi.pas` | verificação manual na 2.79 |
 | Gerenciador SSH/SFTP | Integrado; perfis, senha ou chave `.pem`, SFTP, editor e terminal remotos | `src/ui/mnote_ssh_window.pas` | verificação manual da interface na 2.79; conexão real pendente de registro |
 | Prompt CMD e geradores de hash | Integrado | `src/ui/mnote_cmd_window.pas` e `src/ui/mnote_hash_tools.pas` | verificação manual na 2.79 |
-| Pacotes Linux amd64/arm64 | Integrado ao CI | `.github/workflows/linux-packages.yml`, `scripts/ci_fetch_deps.py` e `scripts/build_deb.sh` | release `v2.80` com `mnote2-2.80_amd64.deb` e `mnote2-2.80_arm64.deb` |
+| Pacotes Linux amd64/arm64 | Integrado ao CI | `.github/workflows/linux-packages.yml`, `scripts/ci_fetch_deps.py` e `scripts/build_deb.sh` | release `v2.81` com `mnote2-2.81_amd64.deb` e `mnote2-2.81_arm64.deb` |
 | `Compile` | Integrado com confirmação; falha retorna diagnóstico e `ok:false` | `src/ai/mnote_ai_actions.pas` (`ExecuteCompile`) | `TestAIActions`: recusa sem confirmação e erro real |
 | Ciclo de ferramentas | Integrado; dossiê acumulado, catálogo reinjetado, correção única de contrato e limites de rodada/chamadas/orçamento | `src/services/mnote_ai_service.pas` (`ExecuteWithTools`) e `src/ai/mnote_ai_profile.pas` | `TestAIToolLoop` sem acesso à rede |
 | Mudanças de fonte | Integrado por fluxo separado, revisável | `src/sourcechange/*` | `TestSourceChanges` e `TestEndToEndTaskExecution` |
