@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Gera o pacote .deb do MNote2 a partir de um binário Linux já compilado.
+# Compressão xz: compatível com dpkg antigos (Debian 11, Raspberry Pi OS bullseye),
+# que não leem o zstd padrão do Ubuntu 22.04+.
 #
 # Uso: scripts/build_deb.sh <binario_MNote2> <arquitetura_debian> [saida]
 #   arquitetura_debian: amd64, arm64, armhf ou i386
@@ -74,5 +76,5 @@ EOF
 
 mkdir -p "$OUTDIR"
 OUT="$OUTDIR/mnote2-${VERSION}_${ARCH}.deb"
-dpkg-deb --root-owner-group --build "$PKG" "$OUT"
+dpkg-deb -Zxz --root-owner-group --build "$PKG" "$OUT"
 echo "Pacote gerado: $OUT"
