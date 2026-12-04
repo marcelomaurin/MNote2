@@ -64,8 +64,18 @@ def main():
 
     chatgpt_dir = os.path.join(dest, "CHATGPT")
     if not os.path.isdir(chatgpt_dir):
+        # Commit fixado em scripts/chatgpt.ref (build reproduzível); sem o
+        # arquivo, usa a ponta do branch padrão.
+        ref_file = os.path.join(ROOT, "scripts", "chatgpt.ref")
+        ref = open(ref_file).read().strip() if os.path.exists(ref_file) else ""
         env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1")
-        subprocess.check_call(["git", "clone", "--depth", "1", CHATGPT_REPO, chatgpt_dir], env=env)
+        if ref:
+            print(f"CHATGPT fixado em {ref}")
+            subprocess.check_call(["git", "init", "-q", chatgpt_dir])
+            subprocess.check_call(["git", "-C", chatgpt_dir, "fetch", "-q", "--depth", "1", CHATGPT_REPO, ref], env=env)
+            subprocess.check_call(["git", "-C", chatgpt_dir, "checkout", "-q", "FETCH_HEAD"], env=env)
+        else:
+            subprocess.check_call(["git", "clone", "--depth", "1", CHATGPT_REPO, chatgpt_dir], env=env)
     available = index_lpks(os.path.join(chatgpt_dir, "pacote", "packages"))
 
     opm = json.loads(http_get(OPM_URL + "packagelist.json").decode("utf-8"))

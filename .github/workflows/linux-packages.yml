@@ -10,6 +10,7 @@ on:
     paths:
       - 'src/**'
       - 'scripts/ci_fetch_deps.py'
+      - 'scripts/chatgpt.ref'
       - 'scripts/build_deb.sh'
       - 'themes/**'
       - '.github/workflows/linux-packages.yml'
