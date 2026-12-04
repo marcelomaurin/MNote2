@@ -720,6 +720,7 @@ type
     function CriaDicionarioPost(const ATargetFile: string): string;
     function CriaDicionarioMSSQL(const ATargetFile: string): string;
     function CriaDicionarioOracle(const ATargetFile: string): string;
+    procedure AbrirDicionarioNoEditor(const AFileName: string);
     function CriaListaDependenciasPost(const outFile: string): string;
     function QuestionarSQLPost(const pergunta, deps, ddl: string): string;
     function ValidaConexao(TipoBanco: Integer ): Boolean;
@@ -1999,6 +2000,15 @@ begin
   EnviarSQLParaDER(2, 'SELECT * FROM ' + tbl + ' LIMIT 1000;', False, True);
 end;
 
+procedure Tfrmmquery2.AbrirDicionarioNoEditor(const AFileName: string);
+begin
+  { O dicionario gerado abre numa aba do editor do MNote2, nao so no MQuery. }
+  if (frmMNote <> nil) and FileExists(AFileName) then
+    frmMNote.OpenGeneratedFile(AFileName)
+  else
+    ShowMessage('Dicionário salvo em:' + LineEnding + AFileName);
+end;
+
 procedure Tfrmmquery2.mnCriaDicionarioClick(Sender: TObject);
 var
   baseDir, fileName: string;
@@ -2013,6 +2023,7 @@ begin
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario.sql';
 
   EnviarSQLParaDER(1, CriaDicionarioPost(fileName), False, True);
+  AbrirDicionarioNoEditor(fileName);
 end;
 
 procedure Tfrmmquery2.mnCriaDicionarioliteClick(Sender: TObject);
@@ -2035,8 +2046,7 @@ begin
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario_sqlite.sql';
 
   EnviarSQLParaDER(2, CriaDicionarioSQLite(fileName), False, True);
-
-  ShowMessage('Dicionário SQLite salvo em:' + LineEnding + fileName);
+  AbrirDicionarioNoEditor(fileName);
 end;
 
 procedure Tfrmmquery2.mnCriarSeqClick(Sender: TObject);
@@ -2066,7 +2076,7 @@ begin
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario.sql';
 
   edSQLPost.Text := CriaDicionarioPost(fileName);
-  ShowMessage('Dicionário salvo em:' + LineEnding + fileName);
+  AbrirDicionarioNoEditor(fileName);
 end;
 
 procedure Tfrmmquery2.mnFonteClick(Sender: TObject);
@@ -7211,8 +7221,7 @@ begin
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario_mssql.sql';
 
   EnviarSQLParaDER(3, CriaDicionarioMSSQL(fileName), False, True);
-
-  ShowMessage('Dicionário SQL Server salvo em:' + LineEnding + fileName);
+  AbrirDicionarioNoEditor(fileName);
 end;
 
 procedure Tfrmmquery2.mnCriaDicionarioOracleClick(Sender: TObject);
@@ -7235,8 +7244,7 @@ begin
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario_oracle.sql';
 
   EnviarSQLParaDER(4, CriaDicionarioOracle(fileName), False, True);
-
-  ShowMessage('Dicionário Oracle salvo em:' + LineEnding + fileName);
+  AbrirDicionarioNoEditor(fileName);
 end;
 
 function Tfrmmquery2.CriaDicionarioMSSQL(const ATargetFile: string): string;

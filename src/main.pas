@@ -470,6 +470,8 @@ type
   public
     { public declarations }
     function NovoItem():TTabSheet;
+    procedure OpenGeneratedFile(const AFileName: string);
+    procedure OpenDatabaseDictionaryTab;
     procedure CloseTab(APage: TTabSheet = nil);
     procedure AnalisaFonte();
 
@@ -1857,6 +1859,7 @@ begin
       Completions.Free;
     end;
     RefreshSolutionDatabase;
+    OpenDatabaseDictionaryTab;
   end;
   if (not Generated) and (FOutputPanel <> nil) then
     FOutputPanel.Add(mocDatabase, 'Dicionário não gerado: ' +
@@ -2701,6 +2704,69 @@ begin
       PageItem.FileName;
     if AFiles.IndexOf(FullName) < 0 then
       AFiles.Add(FullName);
+  end;
+end;
+
+procedure TfrmMNote.OpenDatabaseDictionaryTab;
+var
+  BaseDir, FileName: string;
+begin
+  { Gera o DDL do dicionario da conexao ativa do MQuery e abre numa aba. }
+  if frmmquery2 = nil then Exit;
+  {$IFDEF WINDOWS}
+  BaseDir := GetAppConfigDir(False);
+  {$ELSE}
+  BaseDir := GetUserDir;
+  {$ENDIF}
+  ForceDirectories(BaseDir);
+  try
+    if frmmquery2.zconpost.Connected then
+    begin
+      FileName := IncludeTrailingPathDelimiter(BaseDir) + 'dicionario.sql';
+      frmmquery2.CriaDicionarioPost(FileName);
+    end
+    else if frmmquery2.zconsqlite.Connected then
+    begin
+      FileName := IncludeTrailingPathDelimiter(BaseDir) + 'dicionario_sqlite.sql';
+      frmmquery2.CriaDicionarioSQLite(FileName);
+    end
+    else
+      Exit;
+    OpenGeneratedFile(FileName);
+  except
+    on E: Exception do
+      if FOutputPanel <> nil then
+        FOutputPanel.Add(mocDatabase, 'Dicionário não aberto no editor: ' +
+          E.Message + LineEnding);
+  end;
+end;
+
+procedure TfrmMNote.OpenGeneratedFile(const AFileName: string);
+var
+  Item: TItem;
+begin
+  { Abre (ou recarrega) um arquivo gerado por outra janela, como o dicionario
+    de dados do MQuery, numa aba do editor principal e traz o MNote2 a frente. }
+  if (Trim(AFileName) = '') or not FileExists(AFileName) then Exit;
+  if FocusFile(AFileName) then
+  begin
+    Item := TItem(pgMain.ActivePage.Tag);
+    if (Item <> nil) and (Item.syn <> nil) then
+    begin
+      Item.syn.Lines.LoadFromFile(AFileName);
+      Item.syn.Modified := False;
+    end;
+  end
+  else
+    Carregar(AFileName);
+  if WindowState = wsMinimized then WindowState := wsNormal;
+  Show;
+  BringToFront;
+  if (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+  begin
+    Item := TItem(pgMain.ActivePage.Tag);
+    if (Item <> nil) and (Item.syn <> nil) and Item.syn.CanFocus then
+      Item.syn.SetFocus;
   end;
 end;
 
