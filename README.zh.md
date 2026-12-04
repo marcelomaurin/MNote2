@@ -2,21 +2,39 @@
 
 MNote2 是一个使用 Lazarus/Free Pascal 开发的跨平台文本和代码编辑器。它把多标签编辑、脚本执行、数据库工具、AI 集成、文档提取和语音辅助工具整合在一起。
 
-当前源码版本：**2.64**。
+当前源码版本：**2.79**。
 
 ## 截图
 
-### 集成编辑器
-![Editor](screenshots/Editor%20com%20IA%20integrada.jpg)
+### 带 IDE 面板的多标签编辑器
+![带 IDE 面板的多标签编辑器](screenshots/MNote2_2_79_editor.png)
 
-### 文件管理
-![File management](screenshots/Gest%C3%A3o%20de%20Arquivos.jpg)
+### 打开项目：Solution 树、Build/Run 与 WBS 任务
+![打开项目：Solution 树、Build/Run 与 WBS 任务](screenshots/MNote2_2_79_ide_projeto_tarefas.png)
 
-### 人工智能
-![AI usage](screenshots/IA.jpg)
+### AI 引导的新建项目向导（5 步）
+![AI 引导的新建项目向导（5 步）](screenshots/MNote2_2_79_novo_projeto_1.png)
 
-### 数据库管理器
-![Database](screenshots/MQUERY.jpg)
+### 向导生成的活动发送到 Tasks 面板
+![向导生成的活动发送到 Tasks 面板](screenshots/MNote2_2_79_novo_projeto_5_atividades.png)
+
+### MQuery2：ER 图与 SELECT 生成
+![MQuery2：ER 图与 SELECT 生成](screenshots/MNote2_2_79_mquery_der_select.png)
+
+### MQuery2：查询结果表格
+![MQuery2：查询结果表格](screenshots/MNote2_2_79_mquery_grid.png)
+
+### MQuery2：图表
+![MQuery2：图表](screenshots/MNote2_2_79_mquery_grafico.png)
+
+### Stress Web API Studio
+![Stress Web API Studio](screenshots/MNote2_2_79_stress_web_api.png)
+
+### SSH / SFTP 管理器
+![SSH / SFTP 管理器](screenshots/MNote2_2_79_ssh_sftp.png)
+
+### 深色主题
+![深色主题](screenshots/MNote2_2_79_ide_tema_escuro.png)
 
 ## 主要功能
 
@@ -66,7 +84,7 @@ MNote2 是一个使用 Lazarus/Free Pascal 开发的跨平台文本和代码编�
 
 MQuery2 作为内置 SQL 管理器运行。
 
-- 通过 Zeos 连接 MySQL、PostgreSQL 和 SQLite。
+- 通过 Zeos 连接 MySQL、PostgreSQL、SQLite、SQL Server 和 Oracle。
 - 配置 MySQL、PostgreSQL 和 SQLite 的 DLL/SO 库。
 - 根据当前连接浏览数据库树、表、字段、视图、过程、函数、触发器和序列。
 - 从集成编辑器执行自由 SQL。
@@ -89,11 +107,11 @@ MQuery2 作为内置 SQL 管理器运行。
 ### 安装与分发
 
 - Windows 安装程序使用 Inno Setup，位于 instalador/MNote2.iss。
-- Windows 安装器版本：2.64。
+- Windows 安装器版本：2.79（`bin/win_MNote2_79.exe`）。
 - 会复制 MNote2.exe、DLL、.dci 文件、.txt 列表、.bat 脚本、示例和默认数据库。
 - 默认数据库复制到 C:db。
 - 历史二进制和安装包位于 bin。
-- buildlinux.sh 保持 Linux/deb 打包流程。
+- GitHub Actions 自动构建 **amd64** 与 **arm64** 的 Linux `.deb` 包，并发布在 [Releases 页面](https://github.com/marcelomaurin/MNote2/releases/latest)；`buildlinux.sh` 可打包本地编译的二进制（见 [docs/build_linux.md](docs/build_linux.md)）。
 
 ## 项目结构
 

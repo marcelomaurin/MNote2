@@ -6,25 +6,52 @@ Current source version: **2.79**.
 
 ## Screenshots
 
-### Version 2.79 — tabbed editor with IDE panels
-![MNote2 2.79](screenshots/MNote2_2_79_editor.png)
+### Tabbed editor with IDE panels
+![Tabbed editor with IDE panels](screenshots/MNote2_2_79_editor.png)
 
-### Dark theme with multiple tabs
-![Dark theme](screenshots/MNote2_2_79_tema_escuro_abas.png)
+### Project open with Solution tree, Build/Run and WBS tasks
+![Project open with Solution tree, Build/Run and WBS tasks](screenshots/MNote2_2_79_ide_projeto_tarefas.png)
 
-### Integrated editor
-![Editor](screenshots/Editor%20com%20IA%20integrada.jpg)
+### New Project wizard guided by AI (5 steps)
+![New Project wizard guided by AI (5 steps)](screenshots/MNote2_2_79_novo_projeto_1.png)
 
-### File management
-![File management](screenshots/Gest%C3%A3o%20de%20Arquivos.jpg)
+### Wizard activities sent to the Tasks panel
+![Wizard activities sent to the Tasks panel](screenshots/MNote2_2_79_novo_projeto_5_atividades.png)
 
-### Artificial Intelligence
-![AI usage](screenshots/IA.jpg)
+### MQuery2: ER diagram and SELECT generation
+![MQuery2: ER diagram and SELECT generation](screenshots/MNote2_2_79_mquery_der_select.png)
 
-### Database manager
-![Database](screenshots/MQUERY.jpg)
+### MQuery2: query results grid
+![MQuery2: query results grid](screenshots/MNote2_2_79_mquery_grid.png)
+
+### MQuery2: charts
+![MQuery2: charts](screenshots/MNote2_2_79_mquery_grafico.png)
+
+### Stress Web API Studio
+![Stress Web API Studio](screenshots/MNote2_2_79_stress_web_api.png)
+
+### SSH / SFTP manager
+![SSH / SFTP manager](screenshots/MNote2_2_79_ssh_sftp.png)
+
+### Dark theme
+![Dark theme](screenshots/MNote2_2_79_ide_tema_escuro.png)
 
 ## Key Features
+
+### New in the 2.7x series
+
+- **New Project wizard** (Project > New Project), 5 steps: project, AI-assisted
+  scope, languages and SSH, database, and activities. It creates the
+  `.mnoteproj.json` descriptor, the SQLite project database, and the WBS tasks.
+- **Tasks** panel with WBS (EAP) tasks, summaries and milestones, Objective/Scope,
+  and RF/RNF requirements.
+- **MQuery2**: SQL Server and Oracle connections, ER diagram with SELECT
+  generation, result grid with CSV/JSON export, and charts (Chart window and
+  chart wizard).
+- **Tools menu**: Stress Web API Studio, SSH/SFTP manager (login, SFTP files,
+  remote editor and terminal), Prompt CMD in the project folder, Python
+  diagnostics, and MD5/SHA hash generators.
+- Linux `.deb` packages for amd64 and arm64.
 
 ### Editor and files
 
@@ -72,7 +99,7 @@ Current source version: **2.79**.
 
 MQuery2 works as the built-in SQL manager.
 
-- Connects to MySQL, PostgreSQL, and SQLite through Zeos.
+- Connects to MySQL, PostgreSQL, SQLite, SQL Server, and Oracle through Zeos.
 - Configures DLL/SO libraries for MySQL, PostgreSQL, and SQLite.
 - Navigates database trees, tables, fields, views, procedures, functions, triggers, and sequences depending on the active connection.
 - Runs free-form SQL from the integrated editor.
@@ -95,7 +122,7 @@ MQuery2 works as the built-in SQL manager.
 ### Installation and distribution
 
 - Windows installer built with Inno Setup at instalador/MNote2.iss.
-- Windows installer version: 2.64.
+- Windows installer version: 2.79 (`bin/win_MNote2_79.exe`).
 - Copies MNote2.exe, DLLs, .dci files, .txt lists, .bat scripts, samples, and the default database.
 - Copies the default database to C:db.
 - Historical packages and binaries live under bin.

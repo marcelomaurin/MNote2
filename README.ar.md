@@ -6,17 +6,35 @@ MNote2 هو محرر نصوص وأكواد متعدد المنصات تم تطو
 
 ## لقطات
 
-### المحرر المتكامل
-![Editor](screenshots/Editor%20com%20IA%20integrada.jpg)
+### محرر بعلامات تبويب مع لوحات بيئة التطوير
+![محرر بعلامات تبويب مع لوحات بيئة التطوير](screenshots/MNote2_2_79_editor.png)
 
-### إدارة الملفات
-![File management](screenshots/Gest%C3%A3o%20de%20Arquivos.jpg)
+### مشروع مفتوح مع شجرة Solution وBuild/Run ومهام WBS
+![مشروع مفتوح مع شجرة Solution وBuild/Run ومهام WBS](screenshots/MNote2_2_79_ide_projeto_tarefas.png)
 
-### الذكاء الاصطناعي
-![AI usage](screenshots/IA.jpg)
+### معالج مشروع جديد بمساعدة الذكاء الاصطناعي (5 خطوات)
+![معالج مشروع جديد بمساعدة الذكاء الاصطناعي (5 خطوات)](screenshots/MNote2_2_79_novo_projeto_1.png)
 
-### مدير قواعد البيانات
-![Database](screenshots/MQUERY.jpg)
+### أنشطة المعالج المرسلة إلى لوحة Tasks
+![أنشطة المعالج المرسلة إلى لوحة Tasks](screenshots/MNote2_2_79_novo_projeto_5_atividades.png)
+
+### MQuery2: مخطط ER وتوليد SELECT
+![MQuery2: مخطط ER وتوليد SELECT](screenshots/MNote2_2_79_mquery_der_select.png)
+
+### MQuery2: شبكة النتائج
+![MQuery2: شبكة النتائج](screenshots/MNote2_2_79_mquery_grid.png)
+
+### MQuery2: الرسوم البيانية
+![MQuery2: الرسوم البيانية](screenshots/MNote2_2_79_mquery_grafico.png)
+
+### Stress Web API Studio
+![Stress Web API Studio](screenshots/MNote2_2_79_stress_web_api.png)
+
+### مدير SSH / SFTP
+![مدير SSH / SFTP](screenshots/MNote2_2_79_ssh_sftp.png)
+
+### السمة الداكنة
+![السمة الداكنة](screenshots/MNote2_2_79_ide_tema_escuro.png)
 
 ## الميزات الرئيسية
 
@@ -66,7 +84,7 @@ MNote2 هو محرر نصوص وأكواد متعدد المنصات تم تطو
 
 يعمل MQuery2 كمدير SQL مدمج.
 
-- الاتصال بـ MySQL وPostgreSQL وSQLite باستخدام Zeos.
+- الاتصال بـ MySQL وPostgreSQL وSQLite وSQL Server وOracle باستخدام Zeos.
 - ضبط مكتبات DLL/SO الخاصة بـ MySQL وPostgreSQL وSQLite.
 - التنقل في أشجار قواعد البيانات والجداول والحقول والعروض والإجراءات والدوال والمشغلات والتسلسلات بحسب الاتصال النشط.
 - تنفيذ SQL حر من المحرر المدمج.
@@ -89,11 +107,11 @@ MNote2 هو محرر نصوص وأكواد متعدد المنصات تم تطو
 ### التثبيت والتوزيع
 
 - مثبت Windows يعتمد على Inno Setup في instalador/MNote2.iss.
-- إصدار مثبت Windows: 2.64.
+- إصدار مثبت Windows: 2.79 (`bin/win_MNote2_79.exe`).
 - ينسخ MNote2.exe وملفات DLL وملفات .dci وقوائم .txt وسكربتات .bat والأمثلة وقاعدة البيانات الافتراضية.
 - ينسخ قاعدة البيانات الافتراضية إلى C:\db.
 - توجد الحزم والملفات الثنائية التاريخية داخل bin.
-- يحافظ buildlinux.sh على تدفق بناء Linux/deb.
+- حزم Linux بصيغة `.deb` لمعماريتي **amd64** و**arm64** يبنيها GitHub Actions وتُنشر في [صفحة الإصدارات](https://github.com/marcelomaurin/MNote2/releases/latest)؛ ويحزم `buildlinux.sh` ملفًا ثنائيًا مبنيًا محليًا (راجع [docs/build_linux.md](docs/build_linux.md)).
 
 ## بنية المشروع
 

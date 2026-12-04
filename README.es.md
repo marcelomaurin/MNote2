@@ -6,17 +6,35 @@ Versión actual del código fuente: **2.79**.
 
 ## Capturas
 
-### Editor integrado
-![Editor](screenshots/Editor%20com%20IA%20integrada.jpg)
+### Editor con pestañas y paneles de la IDE
+![Editor con pestañas y paneles de la IDE](screenshots/MNote2_2_79_editor.png)
 
-### Gestión de archivos
-![Gestión de archivos](screenshots/Gest%C3%A3o%20de%20Arquivos.jpg)
+### Proyecto abierto con Solution, Build/Run y tareas EDT
+![Proyecto abierto con Solution, Build/Run y tareas EDT](screenshots/MNote2_2_79_ide_projeto_tarefas.png)
 
-### Inteligencia Artificial
-![Uso de la IA](screenshots/IA.jpg)
+### Asistente de Nuevo Proyecto guiado por IA (5 pasos)
+![Asistente de Nuevo Proyecto guiado por IA (5 pasos)](screenshots/MNote2_2_79_novo_projeto_1.png)
 
-### Gestor de bases de datos
-![Base de datos](screenshots/MQUERY.jpg)
+### Actividades del asistente enviadas al panel Tasks
+![Actividades del asistente enviadas al panel Tasks](screenshots/MNote2_2_79_novo_projeto_5_atividades.png)
+
+### MQuery2: diagrama ER y generación de SELECT
+![MQuery2: diagrama ER y generación de SELECT](screenshots/MNote2_2_79_mquery_der_select.png)
+
+### MQuery2: cuadrícula de resultados
+![MQuery2: cuadrícula de resultados](screenshots/MNote2_2_79_mquery_grid.png)
+
+### MQuery2: gráficos
+![MQuery2: gráficos](screenshots/MNote2_2_79_mquery_grafico.png)
+
+### Stress Web API Studio
+![Stress Web API Studio](screenshots/MNote2_2_79_stress_web_api.png)
+
+### Gestor SSH / SFTP
+![Gestor SSH / SFTP](screenshots/MNote2_2_79_ssh_sftp.png)
+
+### Tema oscuro
+![Tema oscuro](screenshots/MNote2_2_79_ide_tema_escuro.png)
 
 ## Funciones principales
 
@@ -66,7 +84,7 @@ Versión actual del código fuente: **2.79**.
 
 MQuery2 funciona como gestor SQL integrado.
 
-- Conexión a MySQL, PostgreSQL y SQLite mediante Zeos.
+- Conexión a MySQL, PostgreSQL, SQLite, SQL Server y Oracle mediante Zeos.
 - Configuración de bibliotecas DLL/SO para MySQL, PostgreSQL y SQLite.
 - Navegación por árboles de base de datos, tablas, campos, vistas, procedimientos, funciones, triggers y secuencias según la conexión activa.
 - Ejecución de SQL libre desde el editor integrado.
@@ -89,11 +107,11 @@ MQuery2 funciona como gestor SQL integrado.
 ### Instalación y distribución
 
 - Instalador Windows basado en Inno Setup en instalador/MNote2.iss.
-- Versión del instalador Windows: 2.64.
+- Versión del instalador Windows: 2.79 (`bin/win_MNote2_79.exe`).
 - Copia MNote2.exe, DLLs, archivos .dci, listas .txt, scripts .bat, ejemplos y la base de datos predeterminada.
 - Copia la base de datos predeterminada a C:db.
 - Los paquetes y binarios históricos están en bin.
-- buildlinux.sh mantiene el flujo de empaquetado Linux/deb.
+- Paquetes Linux `.deb` para **amd64** y **arm64** generados por GitHub Actions y publicados en la [página de releases](https://github.com/marcelomaurin/MNote2/releases/latest); `buildlinux.sh` empaqueta un binario compilado localmente (ver [docs/build_linux.md](docs/build_linux.md)).
 
 ## Estructura del Proyecto
 

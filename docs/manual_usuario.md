@@ -22,7 +22,11 @@ ficam organizadas como em uma IDE:
 - direita: AI, Tasks, Properties, Changes, AI Monitor e AI Components Lab;
 - inferior: Search Results, Problems, Output, Terminal e Task List.
 
-![Painéis da IDE com IA](../screenshots/MNote2_IDE_IA_2_63.png)
+![Projeto aberto: Solution à esquerda, barra Build/Run e tarefas EAP à direita](../screenshots/MNote2_2_79_ide_projeto_tarefas.png)
+
+Com um projeto aberto, a barra contextual mostra a linguagem do documento e os
+botões **Outline**, **Build**, **Run**, **Ir para definição** e **Comentar**,
+além da pesquisa de comandos (`Ctrl+Q`) e do botão **IA**.
 
 O menu **View** mostra ou oculta cada painel. **View > Reset Layout** recupera
 as posições e tamanhos iniciais. O layout é preservado ao fechar normalmente o
@@ -101,8 +105,8 @@ arquivo restaura o que já havia sido alterado.
 
 ## 5. Projetos e tarefas
 
-Crie ou abra um projeto pelo menu **Project** ou pelos botões do **Solution
-Explorer**. O MNote2 reconhece a pasta diretamente, o descritor
+Crie ou abra um projeto pelo menu **Projeto** (logo após **Arquivo**: Novo,
+Abrir, Salvar e Fechar Projeto) ou pelos botões do **Solution Explorer**. O MNote2 reconhece a pasta diretamente, o descritor
 `.mnoteproj.json`, projetos Lazarus `.lpi`/`.lpr` e o formato legado `.db`.
 
 O projeto ativo é um contexto único. Ao trocá-lo, Solution Explorer, Files,
@@ -116,7 +120,38 @@ mostrar arquivos gerados, criar, renomear, excluir item vazio, copiar caminho e
 consultar propriedades. Diretórios internos como `.git`, `.mnote` e artefatos
 de compilação ficam ocultos por padrão.
 
-A aba Tasks permite criar,
+### 5.1. Assistente de Novo Projeto
+
+**Projeto > Novo Projeto** abre o assistente guiado por IA, em cinco etapas:
+
+1. **Projeto**: nome, proposta, origem (novo ou importar pasta existente),
+   pasta de destino e banco de dados;
+2. **Escopo IA**: especificação com escopo, módulos e requisitos. O botão
+   **Gerar Especificação com IA** escreve a partir da proposta, mas o texto
+   também pode ser digitado à mão;
+3. **Linguagens e SSH**: linguagens do projeto e, opcionalmente, o servidor
+   remoto;
+4. **Banco de Dados**: tipo e dados de conexão do banco do sistema;
+5. **Atividades**: lista inicial de tarefas (área, prioridade e descrição),
+   gerada com IA ou editada com **Adicionar Tarefa** e **Remover**.
+
+![Etapa 1 do assistente de novo projeto](../screenshots/MNote2_2_79_novo_projeto_1.png)
+
+![Etapa 3: linguagens e servidor SSH](../screenshots/MNote2_2_79_novo_projeto_3_linguagens_ssh.png)
+
+![Etapa 4: banco de dados do sistema](../screenshots/MNote2_2_79_novo_projeto_4_bancos.png)
+
+![Etapa 5: atividades que serão enviadas ao painel Tasks](../screenshots/MNote2_2_79_novo_projeto_5_atividades.png)
+
+**Concluir** cria na pasta de destino o descritor `<nome>.mnoteproj.json` e o
+banco `<nome>.db` (copiado de `db/projeto_padrao.db`), e envia as atividades ao
+painel Tasks. Abra o projeto em seguida por **Projeto > Abrir Projeto**.
+
+### 5.2. Tarefas
+
+A aba Tasks tem as subabas **Tarefas (EAP)**, **Objetivo/Escopo** e
+**Requisitos (RF/RNF)**. Os botões **+ Tarefa**, **+ Resumo** e **+ Marco**
+montam a estrutura analítica; as setas movem e indentam itens. A aba permite criar,
 editar, confirmar, iniciar e concluir tarefas. Cada tarefa pode conter descrição
 longa, critérios de aceite, dependências, estimativas, perfil responsável,
 arquivos, restrições, commits e arquivos exclusivos.
@@ -191,6 +226,8 @@ aba Data Dictionary reutiliza a mesma conexão Zeos:
 - MySQL, Firebird, Oracle e MSSQL: experimentais;
 - protocolo desconhecido: indisponível.
 
+![Conexão SQLite no MQuery2 com a árvore de tabelas, campos e chaves](../screenshots/MNote2_2_79_mquery_sqlite_conexao.png)
+
 O dicionário pode ser exportado sem consultar novamente e alimenta autocomplete
 e contexto resumido para IA. A IA de banco recebe metadados, propõe SQL e valida
 placeholders, mas nunca executa o SQL gerado. A transferência ao editor principal
@@ -243,12 +280,31 @@ antes de usar. No PostgreSQL a árvore guarda o nome da tabela sem o schema:
 As abas antigas **SQL** e **Grid** continuam disponíveis, porque a IA de banco
 e o envio de SQL a partir do editor principal ainda usam esses editores.
 
+A aba **Grid** mostra o resultado com navegação, edição opcional
+(**Editar na grade**), **Atualizar (F5)**, **Editar SQL (DER)**, **Chart**,
+**Exportar CSV** e exportação **JSON**.
+
+![Resultado de uma consulta na aba Grid](../screenshots/MNote2_2_79_mquery_grid.png)
+
+**Chart** abre a janela **Gráficos e Mapa**: escolha o tipo (barras, linhas,
+pizza…), a coluna da categoria (eixo X), a coluna do valor (eixo Y), a
+agregação e quantos itens exibir. **Exportar PNG**, **Imprimir**,
+**Personalizar** e **Wizard Gráfico** completam a janela.
+
+![Gráfico de pedidos por região](../screenshots/MNote2_2_79_mquery_grafico.png)
+
 ### 9.2. Diagrama do banco
 
 Na pasta do banco no MQuery, use **Abrir diagrama do banco**. O Solution Explorer
 oferece o mesmo comando em cada banco conectado e em suas tabelas. O comando
 mantém a conexão da pasta escolhida, independentemente da aba ativa. Ao partir
 de uma tabela, mostra essa tabela e suas relações diretas; **Todas** remove o foco.
+
+A aba **DER (SELECT)** da conexão mostra as tabelas e as relações e monta o
+`SELECT` com os `JOIN` das tabelas marcadas; o texto pode ser editado e
+executado direto (F5), com o resultado na aba **Grid**.
+
+![DER com SELECT gerado a partir de clientes, pedidos e produtos](../screenshots/MNote2_2_79_mquery_der_select.png)
 
 Arraste as tabelas pelo cabeçalho. Use **+**, **−**, **Ajustar**, as barras de
 rolagem e o filtro de schema/tabela para navegar. **Organizar** distribui as
@@ -314,7 +370,48 @@ AI Components Lab lista cada capacidade e sua disponibilidade. Chromium/CEF,
 visão, ML, rede, industrial e hardware são opcionais; a ausência deles nunca
 impede o núcleo da IDE de iniciar e não é apresentada como integração simulada.
 
-## 12. Configuração, privacidade e diagnóstico
+## 12. Menu Ferramentas
+
+O menu **Ferramentas** reúne MQuery (`F4`), Pastas (`F2`), Visualizador de Log
+(`F11`), ChatGPT, ImgJSON, DOS2UNIX, Validar JSON, Stress Web API Studio,
+Testar componente Python, Diagnóstico Python, Prompt CMD, Gerenciador SSH/SFTP
+e os geradores de hash MD5, SHA-1, SHA-256, SHA-512 e **Gerador de Hash
+Completo**.
+
+### 12.1. Stress Web API Studio
+
+Testa endpoints HTTP/HTTPS. Escolha o verbo, a URL base e o caminho; **Enviar
+(1x)** faz uma chamada e **Iniciar Stress** repete no intervalo definido (com
+limite opcional de requisições). Os cartões mostram enviadas, sucesso, falhas,
+retornos, latência e taxa; a grade registra cada chamada. As abas **Log de
+Eventos**, **Payload (JSON)**, **Última Resposta** e **Configurações**
+completam a ferramenta. **Zerar** limpa as métricas.
+
+![Stress Web API Studio](../screenshots/MNote2_2_79_stress_web_api.png)
+
+No Windows, HTTPS usa `libssl-1_1.dll` e `libcrypto-1_1.dll` na pasta do
+executável; sem elas a chamada falha com "Arquivo não encontrado".
+
+### 12.2. Gerenciador SSH / SFTP
+
+Guarda perfis de servidor (**Salvar Perfil**, **Salvar Como**, **Excluir
+Perfil**) com host, porta, pasta remota, usuário e autenticação por senha ou
+chave `.pem`. Depois de **Conectar SSH**, as abas **Arquivos (SFTP)**, **Editor
+Remoto** e **Terminal Remoto (SSH)** permitem navegar, editar e executar
+comandos no servidor.
+
+![Gerenciador SSH / SFTP](../screenshots/MNote2_2_79_ssh_sftp.png)
+
+### 12.3. Prompt CMD e Diagnóstico Python
+
+**Prompt CMD** abre um prompt de comando do sistema já posicionado na pasta do
+projeto ativo. **Diagnóstico Python** gera no canal Python do Output o
+relatório do conector (DLL carregada, versão e caminhos), útil quando a
+execução de scripts falha.
+
+![Prompt CMD na pasta do projeto](../screenshots/MNote2_2_79_prompt_cmd.png)
+
+## 13. Configuração, privacidade e diagnóstico
 
 `mnote.cfg` fica no perfil local do usuário e pode conter tokens, senhas de
 banco, endpoints, paths e preferências. Não publique esse arquivo. Use

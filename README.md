@@ -10,13 +10,19 @@ Versão desta entrega: **2.79**.
 
 ## Capturas de tela
 
-| Editor em abas com tema escuro | IDE com IA |
+| Projeto aberto com tarefas (EAP) | Tema escuro |
 | --- | --- |
-| ![Tema escuro com várias abas](screenshots/MNote2_2_79_tema_escuro_abas.png) | ![IDE com IA](screenshots/MNote2_IDE_IA_2_63.png) |
-| **AI Monitor** | **MQuery2 — consultas e autocomplete** |
-| ![AI Monitor](screenshots/MNote2_AI_Monitor_2_63.png) | ![MQuery2](imgs/mquery_consultas.png) |
-| **Gestão de arquivos** | **Gerenciador de banco** |
-| ![Gestão de arquivos](screenshots/Gest%C3%A3o%20de%20Arquivos.jpg) | ![MQuery](screenshots/MQUERY.jpg) |
+| ![Projeto com Solution, Build/Run e tarefas EAP](screenshots/MNote2_2_79_ide_projeto_tarefas.png) | ![Tema escuro](screenshots/MNote2_2_79_ide_tema_escuro.png) |
+| **Novo Projeto guiado por IA (5 etapas)** | **Atividades geradas para o painel Tasks** |
+| ![Assistente de novo projeto](screenshots/MNote2_2_79_novo_projeto_1.png) | ![Etapa de atividades](screenshots/MNote2_2_79_novo_projeto_5_atividades.png) |
+| **MQuery2 — DER e SELECT** | **MQuery2 — resultado na grade** |
+| ![DER do MQuery2](screenshots/MNote2_2_79_mquery_der_select.png) | ![Grade do MQuery2](screenshots/MNote2_2_79_mquery_grid.png) |
+| **MQuery2 — gráficos** | **MQuery2 — consultas e autocomplete** |
+| ![Gráfico do MQuery2](screenshots/MNote2_2_79_mquery_grafico.png) | ![MQuery2](imgs/mquery_consultas.png) |
+| **Stress Web API Studio** | **Gerenciador SSH / SFTP** |
+| ![Stress Web API Studio](screenshots/MNote2_2_79_stress_web_api.png) | ![Gerenciador SSH/SFTP](screenshots/MNote2_2_79_ssh_sftp.png) |
+| **AI Monitor** | **Editor em abas com tema escuro** |
+| ![AI Monitor](screenshots/MNote2_AI_Monitor_2_63.png) | ![Tema escuro com várias abas](screenshots/MNote2_2_79_tema_escuro_abas.png) |
 
 ## Instalação
 
@@ -53,7 +59,16 @@ e chama `scripts/build_deb.sh`.
 - perfis de linguagem, temas, snippets, símbolos, F12 e referências;
 - explorador de soluções com projeto, arquivos e a conexão
   ativa do MQuery2 organizada por banco e tabelas;
-- projetos, Tasks, Task List, Gantt, Timeline e Risk Matrix;
+- assistente **Novo Projeto** em 5 etapas (projeto, escopo com IA, linguagens e
+  SSH, banco de dados, atividades) que cria o projeto, o banco SQLite e as
+  tarefas EAP;
+- projetos, Tasks (EAP, objetivo/escopo, requisitos RF/RNF), Task List, Gantt,
+  Timeline e Risk Matrix;
+- MQuery2 com SQLite, PostgreSQL, MySQL, SQL Server e Oracle, DER com geração
+  de SELECT, gráficos, exportação CSV/JSON e Wizard de gráficos;
+- Ferramentas: Prompt CMD na pasta do projeto, Gerenciador SSH/SFTP (login,
+  arquivos, editor e terminal remotos), Stress Web API Studio, Diagnóstico
+  Python, Pastas e gerador de hash (MD5/SHA);
 - seis papéis de IA, router determinístico, limites, cancelamento e AI Monitor;
 - entrada digitada responde por texto; voz ativada por “OK MNote” responde por
   fala e também preserva o texto;
