@@ -80,7 +80,9 @@ jobs:
           tail -n 60 build.log
           if [ $status -ne 0 ] || [ ! -f src/MNote2 ]; then
             # As anotações tornam os erros visíveis mesmo sem acesso ao log.
-            grep -E '\((Error|Fatal)\)|Error:|Fatal:' build.log | head -n 10 | while IFS= read -r line; do
+            # Primeiro os erros com arquivo/linha (causa real), depois o resto.
+            { grep -E '\.(pas|pp|inc|lpr)\([0-9]+(,[0-9]+)?\) (Error|Fatal)' build.log | grep -v 'There were'
+              grep -E '\((Error|Fatal)\)|Error:|Fatal:' build.log; } | awk '!seen[$0]++' | head -n 10 | while IFS= read -r line; do
               echo "::error title=lazbuild ${{ matrix.arch }}::${line}"
             done
             exit 1
