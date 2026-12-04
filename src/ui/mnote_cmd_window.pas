@@ -229,18 +229,28 @@ procedure TfrmPromptCMD.WritePrompt(ANewLineFirst: Boolean);
 var
   PromptStr: string;
 begin
-  MoveCaretToEnd;
   PromptStr := FWorkingDir + '>';
-  if ANewLineFirst then
+  if FConsole.HandleAllocated then
   begin
-    if (Length(FConsole.Text) > 0) and
-       not (FConsole.Text[Length(FConsole.Text)] in [#10, #13]) then
-      FConsole.SelText := LineEnding + LineEnding + PromptStr
+    MoveCaretToEnd;
+    if ANewLineFirst then
+    begin
+      if (Length(FConsole.Text) > 0) and
+         not (FConsole.Text[Length(FConsole.Text)] in [#10, #13]) then
+        FConsole.SelText := LineEnding + LineEnding + PromptStr
+      else
+        FConsole.SelText := LineEnding + PromptStr;
+    end
     else
-      FConsole.SelText := LineEnding + PromptStr;
+      FConsole.SelText := PromptStr;
   end
   else
-    FConsole.SelText := PromptStr;
+  begin
+    if ANewLineFirst and (Length(FConsole.Text) > 0) then
+      FConsole.Text := FConsole.Text + LineEnding + PromptStr
+    else
+      FConsole.Text := FConsole.Text + PromptStr;
+  end;
 
   MoveCaretToEnd;
   FPromptStartPos := Length(FConsole.Text);

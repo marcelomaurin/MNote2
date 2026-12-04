@@ -74,6 +74,8 @@ type
     FOnOpenCommit: TMNoteTaskLinkEvent;
     FOnExecuteTaskAI: TMNoteTaskExecuteAIEvent;
     FOnOrchestratorAction: TMNoteOrchestratorActionEvent;
+    FOnNeedProject: TNotifyEvent;
+    function EnsureProjectOpen: Boolean;
 
     // Construtores de interface
     procedure BuildTasksTab;
@@ -166,6 +168,7 @@ type
     property OnOpenCommit: TMNoteTaskLinkEvent read FOnOpenCommit write FOnOpenCommit;
     property OnExecuteTaskAI: TMNoteTaskExecuteAIEvent read FOnExecuteTaskAI write FOnExecuteTaskAI;
     property OnOrchestratorAction: TMNoteOrchestratorActionEvent read FOnOrchestratorAction write FOnOrchestratorAction;
+    property OnNeedProject: TNotifyEvent read FOnNeedProject write FOnNeedProject;
   end;
 
 implementation
@@ -1350,18 +1353,31 @@ begin
     FPages.Pages[I].TabVisible := True;
 end;
 
+function TMNoteTasksPanel.EnsureProjectOpen: Boolean;
+begin
+  Result := (FService <> nil) and (Trim(FService.FileName) <> '');
+  if (not Result) and Assigned(FOnNeedProject) then
+  begin
+    FOnNeedProject(Self);
+    Result := (FService <> nil) and (Trim(FService.FileName) <> '');
+  end;
+end;
+
 procedure TMNoteTasksPanel.NewTask(Sender: TObject);
 begin
+  if not EnsureProjectOpen then Exit;
   if EditTaskDialog(nil, True, 'code') then SaveAndRefresh;
 end;
 
 procedure TMNoteTasksPanel.NewSummary(Sender: TObject);
 begin
+  if not EnsureProjectOpen then Exit;
   if EditTaskDialog(nil, True, 'summary') then SaveAndRefresh;
 end;
 
 procedure TMNoteTasksPanel.NewMilestone(Sender: TObject);
 begin
+  if not EnsureProjectOpen then Exit;
   if EditTaskDialog(nil, True, 'milestone') then SaveAndRefresh;
 end;
 

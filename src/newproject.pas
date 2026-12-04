@@ -6,8 +6,8 @@ unit newproject;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  EditBtn, ComCtrls, fpjson, jsonparser, base, funcoes, hint, setmain,
+  Classes, SysUtils, StrUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
+  EditBtn, ComCtrls, CheckLst, fpjson, jsonparser, base, funcoes, hint, setmain,
   mnote_ai_service, mnote_visual_identity, mnote_i18n;
 
 type
@@ -16,6 +16,41 @@ type
     Description: string;
     Priority: string;
     OwnerRole: string;
+  end;
+
+  TWizardLanguageItem = record
+    Name: string;
+    Focus: string;
+    Selected: Boolean;
+  end;
+
+  TWizardSSHTarget = record
+    Name: string;
+    TargetType: string;
+    Path: string;
+    Focus: string;
+  end;
+
+  TWizardSSHServer = record
+    ProfileName: string;
+    Host: string;
+    Port: Integer;
+    Username: string;
+    AuthMethod: Integer;
+    Password: string;
+    KeyFile: string;
+    Focus: string;
+    Targets: array of TWizardSSHTarget;
+  end;
+
+  TWizardDBItem = record
+    DBTypeIndex: Integer;
+    DBTypeName: string;
+    Host: string;
+    Schema: string;
+    Database: string;
+    Username: string;
+    Password: string;
   end;
 
   { TfrmNewProject }
@@ -59,16 +94,43 @@ type
     FWizardFooter: TPanel;
     FLblWizardTitle: TLabel;
     FLblWizardStep: TLabel;
-    FStepPills: array[0..3] of TPanel;
-    FStepPillLabels: array[0..3] of TLabel;
+    FStepPills: array[0..4] of TPanel;
+    FStepPillLabels: array[0..4] of TLabel;
     FBtnBack: TButton;
     FBtnNext: TButton;
     FBtnFinish: TButton;
     FBtnCancel: TButton;
+
+    // Step 1: Project Mode (Novo vs Importar)
+    FRgProjectMode: TRadioGroup;
+
+    // Step 2: AI Spec
     FBtnAISpec: TButton;
     FLblAISpecStatus: TLabel;
+
+    // Step 3: Languages + SSH Servers & Targets
+    FStepStackPage: TTabSheet;
+    FClbLanguages: TCheckListBox;
+    FCbLangFocus: TComboBox;
+    FLblSelectedLang: TLabel;
+    FWizardLangs: array of TWizardLanguageItem;
+
+    FCbSavedSSH: TComboBox;
+    FEdSSHHost, FEdSSHPort, FEdSSHUser, FEdSSHFocus: TEdit;
+    FLvSSHServers: TListView;
+    FLvSSHTargets: TListView;
+    FEdTargetName, FEdTargetPath, FEdTargetFocus: TEdit;
+    FCbTargetType: TComboBox;
+    FWizardSSH: array of TWizardSSHServer;
+    FSavedSSHProfiles: array of TWizardSSHServer;
+
+    // Step 4: Database(s)
     FBtnTestDB: TButton;
     FChkSkipDBValidation: TCheckBox;
+    FLvExtraDBs: TListView;
+    FWizardDBs: array of TWizardDBItem;
+
+    // Step 5: Activities
     FStepTasksPage: TTabSheet;
     FBtnAITasks: TButton;
     FBtnAddTask: TButton;
@@ -78,6 +140,32 @@ type
     FWizardTasks: array of TWizardTaskItem;
     procedure InitializeWizardUI;
     procedure UpdateWizardStepUI;
+    procedure BuildStackStep;
+    procedure BuildExtraDBPanel;
+    procedure InitDefaultLanguages;
+    procedure LoadSavedSSHProfiles;
+    procedure SyncLanguagesToUI;
+    procedure SyncSSHServersToUI;
+    procedure SyncSSHTargetsToUI(AServerIdx: Integer);
+    procedure SyncExtraDBsToUI;
+    function BuildStackSummaryText: string;
+    function BuildLanguagesJSON: TJSONArray;
+    function BuildSSHServersJSON: TJSONArray;
+    function BuildDatabasesJSON: TJSONArray;
+    procedure DetectLanguagesInFolder(const AFolder: string);
+    procedure ProjectModeClick(Sender: TObject);
+    procedure TargetDirChange(Sender: TObject);
+    procedure LanguageClick(Sender: TObject);
+    procedure LanguageCheckChange(Sender: TObject);
+    procedure LanguageFocusChange(Sender: TObject);
+    procedure SavedSSHChange(Sender: TObject);
+    procedure AddSSHServerClick(Sender: TObject);
+    procedure RemoveSSHServerClick(Sender: TObject);
+    procedure SSHServerSelect(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure AddSSHTargetClick(Sender: TObject);
+    procedure RemoveSSHTargetClick(Sender: TObject);
+    procedure AddExtraDBClick(Sender: TObject);
+    procedure RemoveExtraDBClick(Sender: TObject);
     procedure AjustaCamposBanco;
     function ValidateProjectPage(out AError: string): Boolean;
     function ValidateDatabasePage(out AError: string): Boolean;
@@ -127,11 +215,12 @@ end;
 
 procedure TfrmNewProject.InitializeWizardUI;
 const
-  StepNames: array[0..3] of string = (
+  StepNames: array[0..4] of string = (
     '1. Projeto',
     '2. Escopo IA',
-    '3. Banco de Dados',
-    '4. Atividades'
+    '3. Linguagens e SSH',
+    '4. Banco de Dados',
+    '5. Atividades'
   );
 var
   I, X: Integer;
@@ -142,10 +231,10 @@ begin
   FWizardInitialized := True;
 
   Caption := MNoteUI('Assistente de Novo Projeto (Wizard + IA)');
-  Width := 820;
-  Height := 580;
-  Constraints.MinWidth := 740;
-  Constraints.MinHeight := 520;
+  Width := 940;
+  Height := 640;
+  Constraints.MinWidth := 860;
+  Constraints.MinHeight := 580;
   Position := poMainFormCenter;
 
   // Hide legacy per-tab buttons; navigation is unified in the Wizard footer
@@ -172,16 +261,16 @@ begin
 
   FLblWizardStep := TLabel.Create(Self);
   FLblWizardStep.Parent := FWizardHeader;
-  FLblWizardStep.SetBounds(16, 34, 620, 18);
-  FLblWizardStep.Caption := MNoteUI('Etapa 1 de 4 - Identificação, Proposta e Destino');
+  FLblWizardStep.SetBounds(16, 34, 680, 18);
+  FLblWizardStep.Caption := MNoteUI('Etapa 1 de 5 - Identificação, Modo e Destino');
   FLblWizardStep.Font.Color := clGrayText;
 
   X := 16;
-  for I := 0 to 3 do
+  for I := 0 to 4 do
   begin
     FStepPills[I] := TPanel.Create(Self);
     FStepPills[I].Parent := FWizardHeader;
-    FStepPills[I].SetBounds(X, 56, 175, 24);
+    FStepPills[I].SetBounds(X, 56, 172, 24);
     FStepPills[I].BevelOuter := bvNone;
     FStepPills[I].BorderStyle := bsSingle;
 
@@ -192,8 +281,19 @@ begin
     FStepPillLabels[I].Layout := tlCenter;
     FStepPillLabels[I].Caption := MNoteUI(StepNames[I]);
     FStepPillLabels[I].Font.Style := [fsBold];
-    Inc(X, 185);
+    Inc(X, 180);
   end;
+
+  // Step 1 (tsProject): Caminho do Projeto (Novo vs Importar)
+  FRgProjectMode := TRadioGroup.Create(Self);
+  FRgProjectMode.Parent := tsProject;
+  FRgProjectMode.Caption := MNoteUI('Origem do Projeto');
+  FRgProjectMode.Items.Add(MNoteUI('Novo (recém criado)'));
+  FRgProjectMode.Items.Add(MNoteUI('Importar já pronto'));
+  FRgProjectMode.ItemIndex := 0;
+  FRgProjectMode.SetBounds(18, 152, 158, 92);
+  FRgProjectMode.OnClick := @ProjectModeClick;
+  deTarget.OnChange := @TargetDirChange;
 
   // Wizard Footer
   FWizardFooter := TPanel.Create(Self);
@@ -251,7 +351,11 @@ begin
   mespec.Align := alClient;
   mespec.ScrollBars := ssAutoBoth;
 
-  // Step 3 (tsDatabase): Test Connection + Skip validation option
+  // Step 3: Linguagens e Servidores SSH / Alvos
+  BuildStackStep;
+
+  // Step 4 (tsDatabase): Test Connection + Skip validation + Multi-DB panel
+  BuildExtraDBPanel;
   DBFooterBar := TPanel.Create(Self);
   DBFooterBar.Parent := tsDatabase;
   DBFooterBar.Align := alBottom;
@@ -270,10 +374,17 @@ begin
   FChkSkipDBValidation.Caption := MNoteUI('Permitir concluir sem conexão ativa (configurar banco depois)');
   FChkSkipDBValidation.Checked := True;
 
-  // Step 4: Project Management & Activities
+  // Step 5: Project Management & Activities
   FStepTasksPage := TTabSheet.Create(PageControl1);
   FStepTasksPage.PageControl := PageControl1;
   FStepTasksPage.Caption := MNoteUI('Atividades do Projeto');
+
+  // Ordem exata: 0=tsProject, 1=tsSpec, 2=FStepStackPage, 3=tsDatabase, 4=FStepTasksPage
+  tsProject.PageIndex := 0;
+  tsSpec.PageIndex := 1;
+  FStepStackPage.PageIndex := 2;
+  tsDatabase.PageIndex := 3;
+  FStepTasksPage.PageIndex := 4;
 
   TasksToolbar := TPanel.Create(Self);
   TasksToolbar.Parent := FStepTasksPage;
@@ -326,21 +437,22 @@ end;
 
 procedure TfrmNewProject.UpdateWizardStepUI;
 const
-  StepDescriptions: array[0..3] of string = (
-    'Etapa 1 de 4 — Identificação, Proposta e Destino',
-    'Etapa 2 de 4 — Especificação & Arquitetura assistida por IA',
-    'Etapa 3 de 4 — Configuração de Banco de Dados',
-    'Etapa 4 de 4 — Plano de Atividades & Gerenciamento de Projeto'
+  StepDescriptions: array[0..4] of string = (
+    'Etapa 1 de 5 — Identificação, Modo (Novo/Importar), Proposta e Destino',
+    'Etapa 2 de 5 — Especificação & Arquitetura assistida por IA',
+    'Etapa 3 de 5 — Linguagens Usadas (com foco) e Servidores SSH / Alvos',
+    'Etapa 4 de 5 — Configuração de Banco(s) de Dados',
+    'Etapa 5 de 5 — Plano de Atividades & Gerenciamento de Projeto'
   );
 var
   Idx, I: Integer;
 begin
   if not FWizardInitialized then Exit;
   Idx := PageControl1.ActivePageIndex;
-  if (Idx < 0) or (Idx > 3) then Idx := 0;
+  if (Idx < 0) or (Idx > 4) then Idx := 0;
 
   FLblWizardStep.Caption := MNoteUI(StepDescriptions[Idx]);
-  for I := 0 to 3 do
+  for I := 0 to 4 do
   begin
     if I = Idx then
     begin
@@ -360,8 +472,8 @@ begin
   end;
 
   FBtnBack.Enabled := Idx > 0;
-  FBtnNext.Visible := Idx < 3;
-  FBtnFinish.Visible := Idx = 3;
+  FBtnNext.Visible := Idx < 4;
+  FBtnFinish.Visible := Idx = 4;
 end;
 
 function TfrmNewProject.ValidateProjectPage(out AError: string): Boolean;
@@ -511,6 +623,28 @@ begin
         DB.RegistraParam('USER', Trim(edusuarioPost.Text));
         DB.RegistraParam('PASSWORD', edPasswrdPost.Text);
         DB.RegistraParam('DEFAULTFOLDER', Root);
+        if (FRgProjectMode <> nil) and (FRgProjectMode.ItemIndex = 1) then
+          DB.RegistraParam('PROJECT_MODE', 'import')
+        else
+          DB.RegistraParam('PROJECT_MODE', 'new');
+        with BuildLanguagesJSON do
+        try
+          DB.RegistraParam('LANGUAGES_JSON', AsJSON);
+        finally
+          Free;
+        end;
+        with BuildSSHServersJSON do
+        try
+          DB.RegistraParam('SSH_SERVERS_JSON', AsJSON);
+        finally
+          Free;
+        end;
+        with BuildDatabasesJSON do
+        try
+          DB.RegistraParam('DATABASES_JSON', AsJSON);
+        finally
+          Free;
+        end;
       finally
         DB.Free;
       end;
@@ -520,6 +654,16 @@ begin
         Project.Project.Description := edPropose.Text;
         Project.Project.Goal := edPropose.Text;
         Project.Project.Scope := mespec.Text;
+        if (FRgProjectMode <> nil) and (FRgProjectMode.ItemIndex = 1) then
+          Project.Project.ProjectData.Strings['project_mode'] := 'import'
+        else
+          Project.Project.ProjectData.Strings['project_mode'] := 'new';
+        Project.Project.ProjectData.Delete('languages');
+        Project.Project.ProjectData.Add('languages', BuildLanguagesJSON);
+        Project.Project.ProjectData.Delete('ssh_servers');
+        Project.Project.ProjectData.Add('ssh_servers', BuildSSHServersJSON);
+        Project.Project.ProjectData.Delete('databases');
+        Project.Project.ProjectData.Add('databases', BuildDatabasesJSON);
         for I := 0 to High(FWizardTasks) do
           Project.Tasks.AddTask(FWizardTasks[I].Title, FWizardTasks[I].Description,
             FWizardTasks[I].Priority, FWizardTasks[I].OwnerRole, '', I + 1);
@@ -789,11 +933,16 @@ begin
           MessageHint(MNoteUI('Informe ou gere com IA a especificação do projeto.'));
           Exit;
         end;
+        PageControl1.ActivePage := FStepStackPage;
+        UpdateWizardStepUI;
+      end;
+    2:
+      begin
         PageControl1.ActivePage := tsDatabase;
         PopulateDefaultDatabaseFields;
         UpdateWizardStepUI;
       end;
-    2:
+    3:
       begin
         if not FChkSkipDBValidation.Checked and not TestDatabaseConnection then
           Exit;
@@ -975,11 +1124,14 @@ begin
   Application.ProcessMessages;
 
   Prompt := Format(
-    'Com base no projeto "%s", proposta "%s", banco "%s" e especificação:' + LineEnding +
+    'Com base no projeto "%s" (modo: %s), proposta "%s", banco "%s", stack/infraestrutura:' + LineEnding +
+    '%s' + LineEnding + 'e especificação:' + LineEnding +
     '%s' + LineEnding + LineEnding +
     'Gere de 5 a 8 atividades práticas para o gerenciamento do projeto em JSON array puro, ' +
     'com objetos contendo: "title", "description", "priority" ("alta"|"normal"|"baixa"), "area".',
-    [Trim(edproject.Text), Trim(edPropose.Text), cbDataBase.Text, Trim(mespec.Text)]);
+    [Trim(edproject.Text),
+     IfThen((FRgProjectMode <> nil) and (FRgProjectMode.ItemIndex = 1), 'Importar projeto existente', 'Novo projeto'),
+     Trim(edPropose.Text), cbDataBase.Text, BuildStackSummaryText, Trim(mespec.Text)]);
   DevMsg := 'Retorne somente um array JSON válido sem markdown.';
 
   if MNoteAI.SendQuestion(Prompt, DevMsg, Response) and ParseAITasksJSON(Response) then
@@ -1101,6 +1253,750 @@ end;
 function TfrmNewProject.ValidaConexao(): boolean;
 begin
   Result := TestDatabaseConnection;
+end;
+
+procedure TfrmNewProject.InitDefaultLanguages;
+  procedure AddLang(const AName, AFocus: string);
+  var
+    N: Integer;
+  begin
+    N := Length(FWizardLangs);
+    SetLength(FWizardLangs, N + 1);
+    FWizardLangs[N].Name := AName;
+    FWizardLangs[N].Focus := AFocus;
+    FWizardLangs[N].Selected := False;
+  end;
+begin
+  SetLength(FWizardLangs, 0);
+  AddLang('Lazarus / Pascal', 'Desktop');
+  AddLang('PHP', 'Web');
+  AddLang('C', 'Sistema / Daemon');
+  AddLang('C++', 'Desktop / Alta Performance');
+  AddLang('C#', 'Desktop / Web / API');
+  AddLang('Java', 'Backend / Web / Mobile');
+  AddLang('Kotlin', 'Mobile / Backend');
+  AddLang('Python', 'IA / Scripts / Backend');
+  AddLang('JavaScript / TypeScript', 'Web / Frontend / Node');
+  AddLang('HTML', 'Web / Interface');
+  AddLang('CSS', 'Web / Estilo');
+  AddLang('SQL', 'Banco de Dados');
+  AddLang('Shell / Bash', 'Automação / Servidor Linux');
+  AddLang('Batch (.bat/.cmd)', 'Automação Windows');
+  AddLang('JSON / YAML / XML', 'Configuração / Integração');
+  AddLang('Markdown', 'Documentação');
+  SyncLanguagesToUI;
+end;
+
+procedure TfrmNewProject.LoadSavedSSHProfiles;
+var
+  ProfileFile: string;
+  SL: TStringList;
+  JData: TJSONData;
+  Arr: TJSONArray;
+  Obj: TJSONObject;
+  I, N: Integer;
+begin
+  SetLength(FSavedSSHProfiles, 0);
+  if FCbSavedSSH = nil then Exit;
+  FCbSavedSSH.Items.Clear;
+  FCbSavedSSH.Items.Add('(Novo servidor manual)');
+
+  ProfileFile := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + 'ssh_profiles.json';
+  if FileExists(ProfileFile) then
+  begin
+    SL := TStringList.Create;
+    JData := nil;
+    try
+      SL.LoadFromFile(ProfileFile, TEncoding.UTF8);
+      try
+        JData := GetJSON(SL.Text);
+      except
+        JData := nil;
+      end;
+      if (JData <> nil) and (JData is TJSONArray) then
+      begin
+        Arr := TJSONArray(JData);
+        for I := 0 to Arr.Count - 1 do
+        begin
+          if Arr.Items[I] is TJSONObject then
+          begin
+            Obj := TJSONObject(Arr.Items[I]);
+            N := Length(FSavedSSHProfiles);
+            SetLength(FSavedSSHProfiles, N + 1);
+            FSavedSSHProfiles[N].ProfileName := Obj.Get('name', 'Perfil');
+            FSavedSSHProfiles[N].Host := Obj.Get('host', '');
+            FSavedSSHProfiles[N].Port := Obj.Get('port', 22);
+            FSavedSSHProfiles[N].Username := Obj.Get('user', 'root');
+            FSavedSSHProfiles[N].AuthMethod := Obj.Get('auth', 0);
+            FSavedSSHProfiles[N].Password := Obj.Get('password', '');
+            FSavedSSHProfiles[N].KeyFile := Obj.Get('key_file', '');
+            FSavedSSHProfiles[N].Focus := '';
+            FCbSavedSSH.Items.Add(FSavedSSHProfiles[N].ProfileName + ' (' + FSavedSSHProfiles[N].Host + ')');
+          end;
+        end;
+      end;
+    finally
+      if JData <> nil then JData.Free;
+      SL.Free;
+    end;
+  end;
+  FCbSavedSSH.ItemIndex := 0;
+end;
+
+procedure TfrmNewProject.BuildStackStep;
+var
+  PnlLeft, PnlRight, PnlLangTop, PnlSSHTop, PnlTargetsBar: TPanel;
+  Split: TSplitter;
+  Lbl: TLabel;
+  B: TButton;
+  Col: TListColumn;
+begin
+  FStepStackPage := TTabSheet.Create(PageControl1);
+  FStepStackPage.PageControl := PageControl1;
+  FStepStackPage.Caption := MNoteUI('Linguagens e SSH');
+
+  // Left: Linguagens Usadas + Foco
+  PnlLeft := TPanel.Create(Self);
+  PnlLeft.Parent := FStepStackPage;
+  PnlLeft.Align := alLeft;
+  PnlLeft.Width := 340;
+  PnlLeft.BevelOuter := bvNone;
+
+  PnlLangTop := TPanel.Create(Self);
+  PnlLangTop.Parent := PnlLeft;
+  PnlLangTop.Align := alBottom;
+  PnlLangTop.Height := 76;
+  PnlLangTop.BevelOuter := bvNone;
+
+  FLblSelectedLang := TLabel.Create(Self);
+  FLblSelectedLang.Parent := PnlLangTop;
+  FLblSelectedLang.Caption := MNoteUI('Foco da linguagem selecionada:');
+  FLblSelectedLang.Font.Style := [fsBold];
+  FLblSelectedLang.SetBounds(8, 8, 320, 16);
+
+  FCbLangFocus := TComboBox.Create(Self);
+  FCbLangFocus.Parent := PnlLangTop;
+  FCbLangFocus.Style := csDropDown;
+  FCbLangFocus.Items.Add('Desktop');
+  FCbLangFocus.Items.Add('Web');
+  FCbLangFocus.Items.Add('Mobile');
+  FCbLangFocus.Items.Add('Backend / API');
+  FCbLangFocus.Items.Add('Daemon / Serviço');
+  FCbLangFocus.Items.Add('Banco de Dados');
+  FCbLangFocus.Items.Add('IA / Scripts / Automação');
+  FCbLangFocus.Items.Add('Documentação / Config');
+  FCbLangFocus.SetBounds(8, 30, 320, 24);
+  FCbLangFocus.OnChange := @LanguageFocusChange;
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := PnlLeft;
+  Lbl.Align := alTop;
+  Lbl.Height := 24;
+  Lbl.Caption := MNoteUI(' Linguagens usadas no projeto (marque e defina o foco):');
+  Lbl.Font.Style := [fsBold];
+
+  FClbLanguages := TCheckListBox.Create(Self);
+  FClbLanguages.Parent := PnlLeft;
+  FClbLanguages.Align := alClient;
+  FClbLanguages.OnClick := @LanguageClick;
+  FClbLanguages.OnClickCheck := @LanguageCheckChange;
+
+  Split := TSplitter.Create(Self);
+  Split.Parent := FStepStackPage;
+  Split.Align := alLeft;
+  Split.Width := 5;
+
+  // Right: Servidores SSH + Alvos
+  PnlRight := TPanel.Create(Self);
+  PnlRight.Parent := FStepStackPage;
+  PnlRight.Align := alClient;
+  PnlRight.BevelOuter := bvNone;
+
+  PnlSSHTop := TPanel.Create(Self);
+  PnlSSHTop.Parent := PnlRight;
+  PnlSSHTop.Align := alTop;
+  PnlSSHTop.Height := 124;
+  PnlSSHTop.BevelOuter := bvNone;
+
+  Lbl := TLabel.Create(Self); Lbl.Parent := PnlSSHTop;
+  Lbl.Caption := MNoteUI('Servidores SSH do Projeto (perfil ou manual):');
+  Lbl.Font.Style := [fsBold]; Lbl.SetBounds(8, 4, 340, 16);
+
+  FCbSavedSSH := TComboBox.Create(Self); FCbSavedSSH.Parent := PnlSSHTop;
+  FCbSavedSSH.Style := csDropDownList;
+  FCbSavedSSH.SetBounds(8, 24, 240, 24);
+  FCbSavedSSH.OnChange := @SavedSSHChange;
+
+  FEdSSHHost := TEdit.Create(Self); FEdSSHHost.Parent := PnlSSHTop;
+  FEdSSHHost.TextHint := 'Host / IP'; FEdSSHHost.SetBounds(254, 24, 150, 24);
+
+  FEdSSHPort := TEdit.Create(Self); FEdSSHPort.Parent := PnlSSHTop;
+  FEdSSHPort.Text := '22'; FEdSSHPort.SetBounds(410, 24, 46, 24);
+
+  FEdSSHUser := TEdit.Create(Self); FEdSSHUser.Parent := PnlSSHTop;
+  FEdSSHUser.Text := 'root'; FEdSSHUser.TextHint := 'Usuário';
+  FEdSSHUser.SetBounds(462, 24, 88, 24);
+
+  Lbl := TLabel.Create(Self); Lbl.Parent := PnlSSHTop;
+  Lbl.Caption := MNoteUI('Foco / Descrição do Servidor (para a IA):');
+  Lbl.SetBounds(8, 56, 280, 16);
+
+  FEdSSHFocus := TEdit.Create(Self); FEdSSHFocus.Parent := PnlSSHTop;
+  FEdSSHFocus.TextHint := 'Ex: Servidor produção Web + API + Daemon';
+  FEdSSHFocus.SetBounds(8, 74, 340, 24);
+
+  B := TButton.Create(Self); B.Parent := PnlSSHTop;
+  B.Caption := MNoteUI('+ Servidor'); B.SetBounds(354, 73, 96, 26);
+  B.OnClick := @AddSSHServerClick;
+
+  B := TButton.Create(Self); B.Parent := PnlSSHTop;
+  B.Caption := MNoteUI('Remover'); B.SetBounds(456, 73, 86, 26);
+  B.OnClick := @RemoveSSHServerClick;
+
+  // Targets panel at bottom
+  PnlTargetsBar := TPanel.Create(Self);
+  PnlTargetsBar.Parent := PnlRight;
+  PnlTargetsBar.Align := alBottom;
+  PnlTargetsBar.Height := 196;
+  PnlTargetsBar.BevelOuter := bvNone;
+
+  Lbl := TLabel.Create(Self); Lbl.Parent := PnlTargetsBar;
+  Lbl.Caption := MNoteUI('Alvos no servidor selecionado (pasta web, serviço daemon, etc.):');
+  Lbl.Font.Style := [fsBold]; Lbl.SetBounds(8, 4, 450, 16);
+
+  FEdTargetName := TEdit.Create(Self); FEdTargetName.Parent := PnlTargetsBar;
+  FEdTargetName.TextHint := 'Nome do alvo'; FEdTargetName.SetBounds(8, 24, 120, 24);
+
+  FCbTargetType := TComboBox.Create(Self); FCbTargetType.Parent := PnlTargetsBar;
+  FCbTargetType.Style := csDropDownList;
+  FCbTargetType.Items.Add('Pasta Web');
+  FCbTargetType.Items.Add('Serviço / Daemon');
+  FCbTargetType.Items.Add('Banco de Dados');
+  FCbTargetType.Items.Add('API / Backend');
+  FCbTargetType.Items.Add('Outro');
+  FCbTargetType.ItemIndex := 0;
+  FCbTargetType.SetBounds(134, 24, 125, 24);
+
+  FEdTargetPath := TEdit.Create(Self); FEdTargetPath.Parent := PnlTargetsBar;
+  FEdTargetPath.TextHint := '/var/www/html ou systemctl...';
+  FEdTargetPath.SetBounds(265, 24, 195, 24);
+
+  FEdTargetFocus := TEdit.Create(Self); FEdTargetFocus.Parent := PnlTargetsBar;
+  FEdTargetFocus.TextHint := 'Foco / Descrição do alvo';
+  FEdTargetFocus.SetBounds(8, 54, 340, 24);
+
+  B := TButton.Create(Self); B.Parent := PnlTargetsBar;
+  B.Caption := MNoteUI('+ Alvo'); B.SetBounds(354, 53, 85, 26);
+  B.OnClick := @AddSSHTargetClick;
+
+  B := TButton.Create(Self); B.Parent := PnlTargetsBar;
+  B.Caption := MNoteUI('Remover Alvo'); B.SetBounds(445, 53, 105, 26);
+  B.OnClick := @RemoveSSHTargetClick;
+
+  FLvSSHTargets := TListView.Create(Self);
+  FLvSSHTargets.Parent := PnlTargetsBar;
+  FLvSSHTargets.SetBounds(8, 84, 542, 106);
+  FLvSSHTargets.Anchors := [akLeft, akTop, akRight, akBottom];
+  FLvSSHTargets.ViewStyle := vsReport;
+  FLvSSHTargets.RowSelect := True;
+  FLvSSHTargets.ReadOnly := True;
+  FLvSSHTargets.GridLines := True;
+  Col := FLvSSHTargets.Columns.Add; Col.Caption := 'Alvo'; Col.Width := 110;
+  Col := FLvSSHTargets.Columns.Add; Col.Caption := 'Tipo'; Col.Width := 110;
+  Col := FLvSSHTargets.Columns.Add; Col.Caption := 'Caminho'; Col.Width := 155;
+  Col := FLvSSHTargets.Columns.Add; Col.Caption := 'Foco'; Col.Width := 155;
+
+  FLvSSHServers := TListView.Create(Self);
+  FLvSSHServers.Parent := PnlRight;
+  FLvSSHServers.Align := alClient;
+  FLvSSHServers.ViewStyle := vsReport;
+  FLvSSHServers.RowSelect := True;
+  FLvSSHServers.ReadOnly := True;
+  FLvSSHServers.GridLines := True;
+  Col := FLvSSHServers.Columns.Add; Col.Caption := 'Servidor'; Col.Width := 160;
+  Col := FLvSSHServers.Columns.Add; Col.Caption := 'Porta'; Col.Width := 52;
+  Col := FLvSSHServers.Columns.Add; Col.Caption := 'Usuário'; Col.Width := 85;
+  Col := FLvSSHServers.Columns.Add; Col.Caption := 'Foco (IA)'; Col.Width := 230;
+  FLvSSHServers.OnSelectItem := @SSHServerSelect;
+
+  InitDefaultLanguages;
+  LoadSavedSSHProfiles;
+end;
+
+procedure TfrmNewProject.BuildExtraDBPanel;
+var
+  PnlExtraDB, PnlTop: TPanel;
+  Lbl: TLabel;
+  B: TButton;
+  Col: TListColumn;
+begin
+  PnlExtraDB := TPanel.Create(Self);
+  PnlExtraDB.Parent := tsDatabase;
+  PnlExtraDB.Align := alRight;
+  PnlExtraDB.Width := 370;
+  PnlExtraDB.BevelOuter := bvNone;
+
+  PnlTop := TPanel.Create(Self);
+  PnlTop.Parent := PnlExtraDB;
+  PnlTop.Align := alTop;
+  PnlTop.Height := 58;
+  PnlTop.BevelOuter := bvNone;
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := PnlTop;
+  Lbl.Caption := MNoteUI('Bancos de Dados do Projeto (suporta múltiplos):');
+  Lbl.Font.Style := [fsBold];
+  Lbl.SetBounds(8, 6, 355, 16);
+
+  B := TButton.Create(Self);
+  B.Parent := PnlTop;
+  B.Caption := MNoteUI('+ Adicionar Banco Atual');
+  B.SetBounds(8, 28, 175, 25);
+  B.OnClick := @AddExtraDBClick;
+
+  B := TButton.Create(Self);
+  B.Parent := PnlTop;
+  B.Caption := MNoteUI('Remover Selecionado');
+  B.SetBounds(190, 28, 155, 25);
+  B.OnClick := @RemoveExtraDBClick;
+
+  FLvExtraDBs := TListView.Create(Self);
+  FLvExtraDBs.Parent := PnlExtraDB;
+  FLvExtraDBs.Align := alClient;
+  FLvExtraDBs.ViewStyle := vsReport;
+  FLvExtraDBs.RowSelect := True;
+  FLvExtraDBs.ReadOnly := True;
+  FLvExtraDBs.GridLines := True;
+  Col := FLvExtraDBs.Columns.Add; Col.Caption := 'Tipo'; Col.Width := 90;
+  Col := FLvExtraDBs.Columns.Add; Col.Caption := 'Host'; Col.Width := 110;
+  Col := FLvExtraDBs.Columns.Add; Col.Caption := 'Banco'; Col.Width := 105;
+  Col := FLvExtraDBs.Columns.Add; Col.Caption := 'Usuário'; Col.Width := 75;
+end;
+
+procedure TfrmNewProject.SyncLanguagesToUI;
+var
+  I: Integer;
+begin
+  if FClbLanguages = nil then Exit;
+  FClbLanguages.Items.BeginUpdate;
+  try
+    FClbLanguages.Items.Clear;
+    for I := 0 to High(FWizardLangs) do
+    begin
+      FClbLanguages.Items.Add(FWizardLangs[I].Name + ' [' + FWizardLangs[I].Focus + ']');
+      FClbLanguages.Checked[I] := FWizardLangs[I].Selected;
+    end;
+  finally
+    FClbLanguages.Items.EndUpdate;
+  end;
+end;
+
+procedure TfrmNewProject.SyncSSHServersToUI;
+var
+  I: Integer;
+  Item: TListItem;
+begin
+  if FLvSSHServers = nil then Exit;
+  FLvSSHServers.Items.BeginUpdate;
+  try
+    FLvSSHServers.Items.Clear;
+    for I := 0 to High(FWizardSSH) do
+    begin
+      Item := FLvSSHServers.Items.Add;
+      Item.Caption := FWizardSSH[I].Host;
+      Item.SubItems.Add(IntToStr(FWizardSSH[I].Port));
+      Item.SubItems.Add(FWizardSSH[I].Username);
+      Item.SubItems.Add(FWizardSSH[I].Focus);
+    end;
+  finally
+    FLvSSHServers.Items.EndUpdate;
+  end;
+end;
+
+procedure TfrmNewProject.SyncSSHTargetsToUI(AServerIdx: Integer);
+var
+  I: Integer;
+  Item: TListItem;
+begin
+  if FLvSSHTargets = nil then Exit;
+  FLvSSHTargets.Items.BeginUpdate;
+  try
+    FLvSSHTargets.Items.Clear;
+    if (AServerIdx < 0) or (AServerIdx > High(FWizardSSH)) then Exit;
+    for I := 0 to High(FWizardSSH[AServerIdx].Targets) do
+    begin
+      Item := FLvSSHTargets.Items.Add;
+      Item.Caption := FWizardSSH[AServerIdx].Targets[I].Name;
+      Item.SubItems.Add(FWizardSSH[AServerIdx].Targets[I].TargetType);
+      Item.SubItems.Add(FWizardSSH[AServerIdx].Targets[I].Path);
+      Item.SubItems.Add(FWizardSSH[AServerIdx].Targets[I].Focus);
+    end;
+  finally
+    FLvSSHTargets.Items.EndUpdate;
+  end;
+end;
+
+procedure TfrmNewProject.SyncExtraDBsToUI;
+var
+  I: Integer;
+  Item: TListItem;
+begin
+  if FLvExtraDBs = nil then Exit;
+  FLvExtraDBs.Items.BeginUpdate;
+  try
+    FLvExtraDBs.Items.Clear;
+    for I := 0 to High(FWizardDBs) do
+    begin
+      Item := FLvExtraDBs.Items.Add;
+      Item.Caption := FWizardDBs[I].DBTypeName;
+      Item.SubItems.Add(FWizardDBs[I].Host);
+      Item.SubItems.Add(FWizardDBs[I].Database);
+      Item.SubItems.Add(FWizardDBs[I].Username);
+    end;
+  finally
+    FLvExtraDBs.Items.EndUpdate;
+  end;
+end;
+
+function TfrmNewProject.BuildLanguagesJSON: TJSONArray;
+var
+  I: Integer;
+  Obj: TJSONObject;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(FWizardLangs) do
+  begin
+    if not FWizardLangs[I].Selected then Continue;
+    Obj := TJSONObject.Create;
+    Obj.Add('name', FWizardLangs[I].Name);
+    Obj.Add('focus', FWizardLangs[I].Focus);
+    Result.Add(Obj);
+  end;
+end;
+
+function TfrmNewProject.BuildSSHServersJSON: TJSONArray;
+var
+  I, J: Integer;
+  SrvObj, TgtObj: TJSONObject;
+  TgtArr: TJSONArray;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(FWizardSSH) do
+  begin
+    SrvObj := TJSONObject.Create;
+    SrvObj.Add('profile_name', FWizardSSH[I].ProfileName);
+    SrvObj.Add('host', FWizardSSH[I].Host);
+    SrvObj.Add('port', FWizardSSH[I].Port);
+    SrvObj.Add('user', FWizardSSH[I].Username);
+    SrvObj.Add('auth', FWizardSSH[I].AuthMethod);
+    SrvObj.Add('key_file', FWizardSSH[I].KeyFile);
+    SrvObj.Add('focus', FWizardSSH[I].Focus);
+    TgtArr := TJSONArray.Create;
+    for J := 0 to High(FWizardSSH[I].Targets) do
+    begin
+      TgtObj := TJSONObject.Create;
+      TgtObj.Add('name', FWizardSSH[I].Targets[J].Name);
+      TgtObj.Add('type', FWizardSSH[I].Targets[J].TargetType);
+      TgtObj.Add('path', FWizardSSH[I].Targets[J].Path);
+      TgtObj.Add('focus', FWizardSSH[I].Targets[J].Focus);
+      TgtArr.Add(TgtObj);
+    end;
+    SrvObj.Add('targets', TgtArr);
+    Result.Add(SrvObj);
+  end;
+end;
+
+function TfrmNewProject.BuildDatabasesJSON: TJSONArray;
+var
+  I: Integer;
+  Obj: TJSONObject;
+begin
+  Result := TJSONArray.Create;
+  if Length(FWizardDBs) = 0 then
+  begin
+    Obj := TJSONObject.Create;
+    Obj.Add('type_index', cbDataBase.ItemIndex);
+    Obj.Add('type', cbDataBase.Text);
+    Obj.Add('host', Trim(edHostNamePost.Text));
+    Obj.Add('schema', Trim(edSchemaPost.Text));
+    Obj.Add('database', Trim(edBancoPost.Text));
+    Obj.Add('user', Trim(edusuarioPost.Text));
+    Result.Add(Obj);
+    Exit;
+  end;
+  for I := 0 to High(FWizardDBs) do
+  begin
+    Obj := TJSONObject.Create;
+    Obj.Add('type_index', FWizardDBs[I].DBTypeIndex);
+    Obj.Add('type', FWizardDBs[I].DBTypeName);
+    Obj.Add('host', FWizardDBs[I].Host);
+    Obj.Add('schema', FWizardDBs[I].Schema);
+    Obj.Add('database', FWizardDBs[I].Database);
+    Obj.Add('user', FWizardDBs[I].Username);
+    Result.Add(Obj);
+  end;
+end;
+
+function TfrmNewProject.BuildStackSummaryText: string;
+var
+  SL: TStringList;
+  I, J: Integer;
+begin
+  SL := TStringList.Create;
+  try
+    SL.Add('Linguagens:');
+    for I := 0 to High(FWizardLangs) do
+      if FWizardLangs[I].Selected then
+        SL.Add('  - ' + FWizardLangs[I].Name + ' (Foco: ' + FWizardLangs[I].Focus + ')');
+    if Length(FWizardSSH) > 0 then
+    begin
+      SL.Add('Servidores SSH:');
+      for I := 0 to High(FWizardSSH) do
+      begin
+        SL.Add(Format('  - %s@%s:%d (%s)',
+          [FWizardSSH[I].Username, FWizardSSH[I].Host, FWizardSSH[I].Port, FWizardSSH[I].Focus]));
+        for J := 0 to High(FWizardSSH[I].Targets) do
+          SL.Add(Format('      * Alvo %s [%s]: %s (%s)',
+            [FWizardSSH[I].Targets[J].Name, FWizardSSH[I].Targets[J].TargetType,
+             FWizardSSH[I].Targets[J].Path, FWizardSSH[I].Targets[J].Focus]));
+      end;
+    end;
+    Result := SL.Text;
+  finally
+    SL.Free;
+  end;
+end;
+
+procedure TfrmNewProject.DetectLanguagesInFolder(const AFolder: string);
+  procedure MarkLang(const AName: string);
+  var
+    K: Integer;
+  begin
+    for K := 0 to High(FWizardLangs) do
+      if SameText(FWizardLangs[K].Name, AName) then
+        FWizardLangs[K].Selected := True;
+  end;
+var
+  Files: TStringList;
+  I: Integer;
+  Ext: string;
+begin
+  if not DirectoryExists(AFolder) then Exit;
+  Files := FindAllFiles(AFolder, '*', True);
+  try
+    for I := 0 to Files.Count - 1 do
+    begin
+      if I > 500 then Break;
+      Ext := LowerCase(ExtractFileExt(Files[I]));
+      if (Ext = '.pas') or (Ext = '.lpi') or (Ext = '.lpr') then MarkLang('Lazarus / Pascal')
+      else if (Ext = '.php') or (Ext = '.phtml') then MarkLang('PHP')
+      else if Ext = '.c' then MarkLang('C')
+      else if (Ext = '.cpp') or (Ext = '.hpp') or (Ext = '.cc') then MarkLang('C++')
+      else if Ext = '.cs' then MarkLang('C#')
+      else if Ext = '.java' then MarkLang('Java')
+      else if (Ext = '.kt') or (Ext = '.kts') then MarkLang('Kotlin')
+      else if Ext = '.py' then MarkLang('Python')
+      else if (Ext = '.js') or (Ext = '.ts') or (Ext = '.tsx') then MarkLang('JavaScript / TypeScript')
+      else if (Ext = '.html') or (Ext = '.htm') then MarkLang('HTML')
+      else if (Ext = '.css') or (Ext = '.scss') then MarkLang('CSS')
+      else if Ext = '.sql' then MarkLang('SQL')
+      else if Ext = '.sh' then MarkLang('Shell / Bash')
+      else if (Ext = '.bat') or (Ext = '.cmd') then MarkLang('Batch (.bat/.cmd)')
+      else if (Ext = '.json') or (Ext = '.yaml') or (Ext = '.yml') or (Ext = '.xml') then MarkLang('JSON / YAML / XML')
+      else if Ext = '.md' then MarkLang('Markdown');
+    end;
+    SyncLanguagesToUI;
+  finally
+    Files.Free;
+  end;
+end;
+
+procedure TfrmNewProject.ProjectModeClick(Sender: TObject);
+begin
+  if (FRgProjectMode <> nil) and (FRgProjectMode.ItemIndex = 1) then
+    TargetDirChange(Sender);
+end;
+
+procedure TfrmNewProject.TargetDirChange(Sender: TObject);
+var
+  DirClean: string;
+begin
+  if (FRgProjectMode = nil) or (FRgProjectMode.ItemIndex <> 1) then Exit;
+  DirClean := ExcludeTrailingPathDelimiter(Trim(deTarget.Text));
+  if DirectoryExists(DirClean) then
+  begin
+    if Trim(edproject.Text) = '' then
+      edproject.Text := ExtractFileName(DirClean);
+    DetectLanguagesInFolder(DirClean);
+  end;
+end;
+
+procedure TfrmNewProject.LanguageClick(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  Idx := FClbLanguages.ItemIndex;
+  if (Idx >= 0) and (Idx <= High(FWizardLangs)) then
+  begin
+    FLblSelectedLang.Caption := 'Foco (' + FWizardLangs[Idx].Name + '):';
+    FCbLangFocus.Text := FWizardLangs[Idx].Focus;
+  end;
+end;
+
+procedure TfrmNewProject.LanguageCheckChange(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  Idx := FClbLanguages.ItemIndex;
+  if (Idx >= 0) and (Idx <= High(FWizardLangs)) then
+    FWizardLangs[Idx].Selected := FClbLanguages.Checked[Idx];
+end;
+
+procedure TfrmNewProject.LanguageFocusChange(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  Idx := FClbLanguages.ItemIndex;
+  if (Idx >= 0) and (Idx <= High(FWizardLangs)) then
+  begin
+    FWizardLangs[Idx].Focus := Trim(FCbLangFocus.Text);
+    FClbLanguages.Items[Idx] := FWizardLangs[Idx].Name + ' [' + FWizardLangs[Idx].Focus + ']';
+    FClbLanguages.Checked[Idx] := FWizardLangs[Idx].Selected;
+  end;
+end;
+
+procedure TfrmNewProject.SavedSSHChange(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  Idx := FCbSavedSSH.ItemIndex - 1;
+  if (Idx >= 0) and (Idx <= High(FSavedSSHProfiles)) then
+  begin
+    FEdSSHHost.Text := FSavedSSHProfiles[Idx].Host;
+    FEdSSHPort.Text := IntToStr(FSavedSSHProfiles[Idx].Port);
+    FEdSSHUser.Text := FSavedSSHProfiles[Idx].Username;
+  end;
+end;
+
+procedure TfrmNewProject.AddSSHServerClick(Sender: TObject);
+var
+  N, ProfIdx: Integer;
+begin
+  if Trim(FEdSSHHost.Text) = '' then
+  begin
+    MessageHint('Informe o Host / IP do servidor SSH.');
+    Exit;
+  end;
+  N := Length(FWizardSSH);
+  SetLength(FWizardSSH, N + 1);
+  ProfIdx := FCbSavedSSH.ItemIndex - 1;
+  if (ProfIdx >= 0) and (ProfIdx <= High(FSavedSSHProfiles)) then
+  begin
+    FWizardSSH[N].ProfileName := FSavedSSHProfiles[ProfIdx].ProfileName;
+    FWizardSSH[N].AuthMethod := FSavedSSHProfiles[ProfIdx].AuthMethod;
+    FWizardSSH[N].KeyFile := FSavedSSHProfiles[ProfIdx].KeyFile;
+  end
+  else
+  begin
+    FWizardSSH[N].ProfileName := Trim(FEdSSHUser.Text) + '@' + Trim(FEdSSHHost.Text);
+    FWizardSSH[N].AuthMethod := 0;
+    FWizardSSH[N].KeyFile := '';
+  end;
+  FWizardSSH[N].Host := Trim(FEdSSHHost.Text);
+  FWizardSSH[N].Port := StrToIntDef(Trim(FEdSSHPort.Text), 22);
+  FWizardSSH[N].Username := Trim(FEdSSHUser.Text);
+  FWizardSSH[N].Focus := Trim(FEdSSHFocus.Text);
+  SetLength(FWizardSSH[N].Targets, 0);
+  SyncSSHServersToUI;
+  if FLvSSHServers.Items.Count > 0 then
+    FLvSSHServers.ItemIndex := FLvSSHServers.Items.Count - 1;
+end;
+
+procedure TfrmNewProject.RemoveSSHServerClick(Sender: TObject);
+var
+  Idx, I: Integer;
+begin
+  if FLvSSHServers.Selected = nil then Exit;
+  Idx := FLvSSHServers.Selected.Index;
+  for I := Idx to High(FWizardSSH) - 1 do
+    FWizardSSH[I] := FWizardSSH[I + 1];
+  SetLength(FWizardSSH, Length(FWizardSSH) - 1);
+  SyncSSHServersToUI;
+  SyncSSHTargetsToUI(-1);
+end;
+
+procedure TfrmNewProject.SSHServerSelect(Sender: TObject; Item: TListItem;
+  Selected: Boolean);
+begin
+  if Selected and (Item <> nil) then
+    SyncSSHTargetsToUI(Item.Index)
+  else
+    SyncSSHTargetsToUI(-1);
+end;
+
+procedure TfrmNewProject.AddSSHTargetClick(Sender: TObject);
+var
+  SrvIdx, N: Integer;
+begin
+  if FLvSSHServers.Selected = nil then
+  begin
+    MessageHint('Selecione um servidor SSH na lista acima antes de adicionar um alvo.');
+    Exit;
+  end;
+  if Trim(FEdTargetName.Text) = '' then
+  begin
+    MessageHint('Informe o nome do alvo (ex: Web Principal, Daemon API).');
+    Exit;
+  end;
+  SrvIdx := FLvSSHServers.Selected.Index;
+  N := Length(FWizardSSH[SrvIdx].Targets);
+  SetLength(FWizardSSH[SrvIdx].Targets, N + 1);
+  FWizardSSH[SrvIdx].Targets[N].Name := Trim(FEdTargetName.Text);
+  FWizardSSH[SrvIdx].Targets[N].TargetType := FCbTargetType.Text;
+  FWizardSSH[SrvIdx].Targets[N].Path := Trim(FEdTargetPath.Text);
+  FWizardSSH[SrvIdx].Targets[N].Focus := Trim(FEdTargetFocus.Text);
+  SyncSSHTargetsToUI(SrvIdx);
+end;
+
+procedure TfrmNewProject.RemoveSSHTargetClick(Sender: TObject);
+var
+  SrvIdx, TgtIdx, I: Integer;
+begin
+  if (FLvSSHServers.Selected = nil) or (FLvSSHTargets.Selected = nil) then Exit;
+  SrvIdx := FLvSSHServers.Selected.Index;
+  TgtIdx := FLvSSHTargets.Selected.Index;
+  for I := TgtIdx to High(FWizardSSH[SrvIdx].Targets) - 1 do
+    FWizardSSH[SrvIdx].Targets[I] := FWizardSSH[SrvIdx].Targets[I + 1];
+  SetLength(FWizardSSH[SrvIdx].Targets, Length(FWizardSSH[SrvIdx].Targets) - 1);
+  SyncSSHTargetsToUI(SrvIdx);
+end;
+
+procedure TfrmNewProject.AddExtraDBClick(Sender: TObject);
+var
+  N: Integer;
+begin
+  N := Length(FWizardDBs);
+  SetLength(FWizardDBs, N + 1);
+  FWizardDBs[N].DBTypeIndex := cbDataBase.ItemIndex;
+  FWizardDBs[N].DBTypeName := cbDataBase.Text;
+  FWizardDBs[N].Host := Trim(edHostNamePost.Text);
+  FWizardDBs[N].Schema := Trim(edSchemaPost.Text);
+  FWizardDBs[N].Database := Trim(edBancoPost.Text);
+  FWizardDBs[N].Username := Trim(edusuarioPost.Text);
+  FWizardDBs[N].Password := edPasswrdPost.Text;
+  SyncExtraDBsToUI;
+end;
+
+procedure TfrmNewProject.RemoveExtraDBClick(Sender: TObject);
+var
+  Idx, I: Integer;
+begin
+  if FLvExtraDBs.Selected = nil then Exit;
+  Idx := FLvExtraDBs.Selected.Index;
+  for I := Idx to High(FWizardDBs) - 1 do
+    FWizardDBs[I] := FWizardDBs[I + 1];
+  SetLength(FWizardDBs, Length(FWizardDBs) - 1);
+  SyncExtraDBsToUI;
 end;
 
 end.

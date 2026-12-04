@@ -20,7 +20,9 @@ type
     FProjectService: TMNoteProjectService;
     FOnNavigate: TMNoteTaskListNavigateEvent;
     FOnTaskCreated: TNotifyEvent;
+    FOnOpenTaskManager: TNotifyEvent;
     procedure DoubleClick(Sender: TObject);
+    procedure OpenTaskManagerClick(Sender: TObject);
     procedure ConvertToTask(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
@@ -31,6 +33,7 @@ type
     property OnNavigate: TMNoteTaskListNavigateEvent read FOnNavigate
       write FOnNavigate;
     property OnTaskCreated: TNotifyEvent read FOnTaskCreated write FOnTaskCreated;
+    property OnOpenTaskManager: TNotifyEvent read FOnOpenTaskManager write FOnOpenTaskManager;
   end;
 
 implementation
@@ -59,6 +62,10 @@ begin
     with FList.Columns.Add do begin Caption := 'Line'; Width := 55; end;
   FList.OnDblClick := @DoubleClick;
   Menu := TPopupMenu.Create(Self);
+  Item := TMenuItem.Create(Self);
+  Item.Caption := 'Abrir Gerenciador de Tarefas...';
+  Item.OnClick := @OpenTaskManagerClick;
+  Menu.Items.Add(Item);
   Item := TMenuItem.Create(Self);
   Item.Caption := 'Converter em tarefa de projeto';
   Item.OnClick := @ConvertToTask;
@@ -95,12 +102,22 @@ begin
   end;
 end;
 
+procedure TMNoteTaskListPanel.OpenTaskManagerClick(Sender: TObject);
+begin
+  if Assigned(FOnOpenTaskManager) then
+    FOnOpenTaskManager(Self);
+end;
+
 procedure TMNoteTaskListPanel.DoubleClick(Sender: TObject);
 var Entry: TMNoteTaskComment;
 begin
-  if (FList.Selected = nil) or (FList.Selected.Data = nil) then Exit;
-  Entry := TMNoteTaskComment(FList.Selected.Data);
-  if Assigned(FOnNavigate) then FOnNavigate(Entry.FileName, Entry.Line, 1, 0);
+  if (FList.Selected <> nil) and (FList.Selected.Data <> nil) then
+  begin
+    Entry := TMNoteTaskComment(FList.Selected.Data);
+    if Assigned(FOnNavigate) then FOnNavigate(Entry.FileName, Entry.Line, 1, 0);
+  end;
+  if Assigned(FOnOpenTaskManager) then
+    FOnOpenTaskManager(Self);
 end;
 
 procedure TMNoteTaskListPanel.ConvertToTask(Sender: TObject);

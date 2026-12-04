@@ -364,6 +364,7 @@ type
     function ActivateProject(const APath: string; APersist: Boolean): Boolean;
     procedure RefreshProjectIntegration;
     procedure CommandProjectNew(Sender: TObject);
+    procedure OpenProjectTaskManager(Sender: TObject);
     procedure CommandProjectOpen(Sender: TObject);
     procedure CommandProjectOpenFolder(Sender: TObject);
     procedure CommandProjectClose(Sender: TObject);
@@ -487,6 +488,7 @@ type
     procedure MudaDoc();
     procedure SalvarWorkspaceState;
     procedure RestaurarWorkspaceState;
+    procedure SyncLastFilesFromTabs;
     procedure TestarPythonConnector;
     procedure DiagnosticoPythonConnector;
     procedure RunCloseTabTest(Data: PtrInt);
@@ -942,8 +944,15 @@ procedure TfrmMNote.UpdateIDEStatus;
 var
   Item: TItem;
   FullName, ProjectName: string;
+  HasProject: Boolean;
 begin
-  if (FProjectContext <> nil) and FProjectContext.IsOpen then
+  HasProject := (FProjectContext <> nil) and FProjectContext.IsOpen;
+  if Panel1 <> nil then
+    Panel1.Visible := HasProject;
+  if FTopBarMenuItem <> nil then
+    FTopBarMenuItem.Checked := HasProject;
+
+  if HasProject then
     ProjectName := FProjectContext.DisplayName
   else ProjectName := '';
   if (pgMain.ActivePage = nil) or (pgMain.ActivePage.Tag = 0) then
@@ -1362,6 +1371,7 @@ begin
 
   page.PageControl := nil;
   page.Free;
+  SyncLastFilesFromTabs;
   UpdateIDEStatus;
 end;
 
@@ -2869,6 +2879,21 @@ begin
   MessageHint('Projeto ativo: ' + ProjectDisplayName);
 end;
 
+procedure TfrmMNote.OpenProjectTaskManager(Sender: TObject);
+begin
+  if (FProjectContext = nil) or (not FProjectContext.IsOpen) then
+  begin
+    CommandProjectNew(Sender);
+    if (FProjectContext = nil) or (not FProjectContext.IsOpen) then
+      Exit;
+  end;
+
+  if FIDEShell <> nil then
+    FIDEShell.ShowToolWindow(twkTasks);
+  if FTasksPanel <> nil then
+    FTasksPanel.ShowTasksTab;
+end;
+
 procedure TfrmMNote.CommandProjectNew(Sender: TObject);
 var
   Wizard: TfrmNewProject;
@@ -2927,13 +2952,37 @@ begin
 end;
 
 procedure TfrmMNote.CommandProjectClose(Sender: TObject);
+var
+  ProjectRoot, FullPath: string;
+  I: Integer;
+  tb: TTabSheet;
+  it: TItem;
 begin
   if (FProjectContext = nil) or not FProjectContext.IsOpen then Exit;
-  if MessageDlg('Fechar projeto', 'Fechar o projeto ativo? Os documentos '+
-    'abertos permanecerão no editor.', mtConfirmation,
+  if MessageDlg('Fechar projeto', 'Fechar o projeto ativo?', mtConfirmation,
     [mbYes, mbNo], 0) <> mrYes then Exit;
+
+  ProjectRoot := ExcludeTrailingPathDelimiter(FProjectContext.RootPath);
+
+  // Fecha as abas abertas pertencentes ao projeto que esta sendo fechado
+  if (pgMain <> nil) and (ProjectRoot <> '') then
+  begin
+    for I := pgMain.PageCount - 1 downto 0 do
+    begin
+      tb := pgMain.Pages[I];
+      it := TItem(tb.Tag);
+      if (it <> nil) and (not it.IsRemote) and (Trim(it.FileName) <> '') then
+      begin
+        FullPath := IncludeTrailingPathDelimiter(it.DirName) + it.FileName;
+        if Pos(LowerCase(IncludeTrailingPathDelimiter(ProjectRoot)), LowerCase(FullPath)) = 1 then
+          CloseTab(tb);
+      end;
+    end;
+  end;
+
   FProjectContext.Close;
   FSetMain.Project := '';
+  SyncLastFilesFromTabs;
   FSetMain.SalvaContexto(False);
   MNoteProjectSymbols.Clear;
   MNoteAI.SetProjectRoot(GetCurrentDir);
@@ -3256,9 +3305,11 @@ begin
   FTasksPanel.OnOpenCommit := @OpenTaskCommit;
   FTasksPanel.OnExecuteTaskAI := @ProjectTaskExecuteAI;
   FTasksPanel.OnOrchestratorAction := @ProjectOrchestratorAction;
+  FTasksPanel.OnNeedProject := @CommandProjectNew;
   FTaskListPanel := TMNoteTaskListPanel.Create(Self);
   FTaskListPanel.OnNavigate := @NavigateSearchResult;
   FTaskListPanel.OnTaskCreated := @ProjectTaskCreated;
+  FTaskListPanel.OnOpenTaskManager := @OpenProjectTaskManager;
   FTaskListPanel.Initialize(FIDEShell.TaskList, FTasksPanel.Service);
   FTaskListPanel.Scan(ProjectRoot);
   FChangesPanel := TMNoteChangesPanel.Create(Self);
@@ -3494,6 +3545,10 @@ begin
     // Silencia erros no fechamento para garantir encerramento limpo
   end;
 
+  SyncLastFilesFromTabs;
+  if FSetMain <> nil then
+    FSetMain.SalvaContexto(False);
+
   if not Mudou() then
   begin
     if PerguntaSalvar() then
@@ -3631,16 +3686,7 @@ begin
   if (frmFolders <> nil) then
     FreeAndNil(frmFolders);
 
-  info := '';
-  for a := 0 to pgMain.PageCount - 1 do
-  begin
-    tb   := pgMain.Pages[a];
-    item := TItem(tb.Tag);
-    syn  := item.syn;
-    info := info + IncludeTrailingPathDelimiter(item.DirName) + item.FileName + ' ';
-  end;
-
-  FSetMain.lastfiles := info;
+  SyncLastFilesFromTabs;
 
   FIDEShell.CaptureLayout(LeftWidth, RightWidth, BottomHeight,
     LeftVisible, RightVisible, BottomVisible, LeftTab, RightTab, BottomTab);
@@ -5142,6 +5188,31 @@ end;
 procedure TfrmMNote.TabSheet2ContextPopup(Sender: TObject; MousePos: TPoint;
   var Handled: Boolean);
 begin
+end;
+
+procedure TfrmMNote.SyncLastFilesFromTabs;
+var
+  I: Integer;
+  tb: TTabSheet;
+  it: TItem;
+  Info, FullPath: string;
+begin
+  if FSetMain = nil then Exit;
+  Info := '';
+  if pgMain <> nil then
+  begin
+    for I := 0 to pgMain.PageCount - 1 do
+    begin
+      tb := pgMain.Pages[I];
+      if tb = nil then Continue;
+      it := TItem(tb.Tag);
+      if (it = nil) or it.IsRemote or (Trim(it.FileName) = '') then Continue;
+      FullPath := IncludeTrailingPathDelimiter(it.DirName) + it.FileName;
+      if FileExists(FullPath) then
+        Info := Info + '"' + FullPath + '" ';
+    end;
+  end;
+  FSetMain.lastfiles := Trim(Info);
 end;
 
 procedure TfrmMNote.SalvarWorkspaceState;
