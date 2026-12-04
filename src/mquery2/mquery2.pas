@@ -17,7 +17,7 @@ uses
   codigo, setmain, ZDbcIntfs, math, hint, Variants, LConvEncoding, base,
   mnote_ai_service, mnote_db_diagram_model, mnote_db_diagram_reader,
   mnote_db_diagram_form, fpjson, jsonparser,
-  mquery_sqlassist, mquery_querytabs, uqueryder;
+  mquery_sqlassist, mquery_querytabs, uqueryder, uimportcsvwizard;
 
 const
   sqltabela   = 'Você poderia me fornecer a consulta SQL que deseja analisar? Assim que eu receber o SQL, irei extrair os nomes das tabelas envolvidas e gerar um código em JSON com esses nomes. A resposta será apresentada dentro de uma caixa de texto apropriada para cópia, Desta forma refaça a pergunta mesmo nao havendo certeza da resposta,claramente formatada como um código JSON:';
@@ -533,11 +533,34 @@ type
     FQueryBooks: array[0..4] of TMQueryQueryBook;
     FDERTabs: array[0..4] of TTabSheet;
     FDERPanels: array[0..4] of TMQueryDERPanel;
+    FGridStatusBars: array[0..4] of TStatusBar;
+    FGridEditChecks: array[0..4] of TCheckBox;
+    FGridRefreshBtns: array[0..4] of TButton;
+    FGridDERBtns: array[0..4] of TButton;
+    FGridExportCSVBtns: array[0..4] of TButton;
+    FGridLastExecMsg: array[0..4] of string;
     { Dono (schema) das tabelas Oracle carregadas na arvore; usado tambem
       pelo dicionario, comparacao, diagrama e dependencias. }
     FOracleOwner: string;
     procedure InstalarAbasDER;
+    procedure InicializarBotoesImportacaoCSV;
+    procedure btImportCSVWizardClick(Sender: TObject);
+    procedure AbrirWizardImportCSV(AEngineIndex: Integer);
+    procedure WizardSendToDER(AEngineIndex: Integer; const ASQL: string);
+    procedure WizardRefreshTables(AEngineIndex: Integer);
+    procedure OcultarAbasSQL;
+    function EhConsultaSelect(const ASQL: string): Boolean;
+    procedure EnviarSQLParaDER(AEngineIndex: Integer; const ASQL: string;
+      AExecutarAgora: Boolean = False; AFocus: Boolean = True);
+    procedure ExecutarSQLNoMotor(AEngineIndex: Integer; const ASQL: string);
+    procedure DERAnalyzeSQL(Sender: TObject; const ASQL: string);
     procedure DERSendSQL(Sender: TObject; const ASQL: string; ARunNow: Boolean);
+    procedure GridEditCheckChange(Sender: TObject);
+    procedure GridRefreshClick(Sender: TObject);
+    procedure GridGoDERClick(Sender: TObject);
+    procedure GridExportCSVClick(Sender: TObject);
+    procedure GridDataChange(Sender: TObject; Field: TField);
+    procedure AtualizarStatusGrid(AEngineIndex: Integer; const AStatusMsg: string = '');
     procedure miAdicionarDERClick(Sender: TObject);
     procedure TreeMouseDownDER(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
@@ -1452,8 +1475,9 @@ begin
   CriarCatalogos;
   InicializarAutocomplete;
   pgMain.OnChange := @pgMainChange;
-  InstalarAbasConsultas;
+  OcultarAbasSQL;
   InstalarAbasDER;
+  InicializarBotoesImportacaoCSV;
 
   if edPesqMy <> nil then
   begin
@@ -1577,10 +1601,7 @@ begin
   else
     schema := '';
 
-  edSQL.Clear;
-  edSQL.Lines.Text := '';
-  edSQL.Lines.Append('DROP TABLE IF EXISTS ' + schema + tableName + ' CASCADE;');
-  pcPostgree.ActivePage := tbSQL;
+  EnviarSQLParaDER(1, 'DROP TABLE IF EXISTS ' + schema + tableName + ' CASCADE;', False, True);
 end;
 
 procedure Tfrmmquery2.MenuItem12Click(Sender: TObject);
@@ -1734,13 +1755,10 @@ begin
   if not zliteqry.IsEmpty then
     ddl := zliteqry.Fields[0].AsString;
 
-  edSQL1.Clear;
   if Trim(ddl) <> '' then
-    edSQL1.Lines.Text := ddl + ';'
+    EnviarSQLParaDER(2, ddl + ';', False, True)
   else
-    edSQL1.Lines.Text := '-- Não encontrei o CREATE no sqlite_master para: ' + tbl;
-
-  pgSQLite.ActivePage := tbSQL1;
+    EnviarSQLParaDER(2, '-- Não encontrei o CREATE no sqlite_master para: ' + tbl, False, True);
 end;
 
 procedure Tfrmmquery2.miCTriggerClick(Sender: TObject);
@@ -1770,8 +1788,7 @@ var
   item : ttreenode;
 begin
   item := tvPost.Selected;
-  edSQLPost.Text := DescreveTabelaIAPost(item.Text);
-  pcPostgree.ActivePage := tsSQLPostgreSQL;
+  EnviarSQLParaDER(1, DescreveTabelaIAPost(item.Text), False, True);
 end;
 
 procedure Tfrmmquery2.midropClick(Sender: TObject);
@@ -1779,10 +1796,7 @@ var
   item : ttreenode;
 begin
   item := tvMysql.Selected;
-  edSQL.Clear;
-  edSQL.Lines.Text := '';
-  edSql.Lines.Append('drop table '+ item.Text );
-  pgMysql.ActivePage := tbSQL;
+  EnviarSQLParaDER(0, 'drop table ' + item.Text, False, True);
 end;
 
 procedure Tfrmmquery2.midropliteClick(Sender: TObject);
@@ -1796,10 +1810,7 @@ begin
     Exit;
   end;
 
-  edSQL1.Clear;
-  edSQL1.Lines.Text := '';
-  edSQL1.Lines.Append('DROP TABLE IF EXISTS ' + tbl + ';');
-  pgSQLite.ActivePage := tbSQL1;
+  EnviarSQLParaDER(2, 'DROP TABLE IF EXISTS ' + tbl + ';', False, True);
 end;
 
 procedure Tfrmmquery2.miEmbelezarClick(Sender: TObject);
@@ -1901,33 +1912,54 @@ begin
   if (pgMain.ActivePage = tsSqlite) or ((not zconpost.Connected) and zconsqlite.Connected) then
   begin
     fileName := IncludeTrailingPathDelimiter(baseDir) + 'dependencias_sqlite.sql';
-    edSQL1.Text := CriaListaDependenciasSQLite(fileName);
-    pgSQLite.ActivePage := tbSQL1;
+    EnviarSQLParaDER(2, CriaListaDependenciasSQLite(fileName), False, True);
     ShowMessage('Dependências SQLite salvas em:' + LineEnding + fileName);
   end
   else
   begin
     fileName := IncludeTrailingPathDelimiter(baseDir) + 'dependencias_post.sql';
-    edSQLPost.Text := CriaListaDependenciasPost(fileName);
+    EnviarSQLParaDER(1, CriaListaDependenciasPost(fileName), False, True);
     ShowMessage('Dependências salvas em:' + LineEnding + fileName);
   end;
 end;
 
 procedure Tfrmmquery2.miselectClick(Sender: TObject);
 var
-  item : ttreenode;
+  TableNode: TTreeNode;
+  C: TZConnection;
+  Schema: string;
 begin
-  item := tvMysql.Selected;
-  edSQL.Clear;
-  edSQL.Lines.Text := '';
-  edSql.Lines.Append('select * from '+ item.Text + ' limit 1000 ');
-  pgMysql.ActivePage := tbSQL;
+  TableNode := GetSelectedTableNode(tvMysql, posicaofieldsmy);
+  if (TableNode <> nil) and (FDERPanels[0] <> nil) then
+  begin
+    C := DiagramConnection(0, Schema);
+    FDERPanels[0].SetConnectionInfo(C, Schema);
+    FDERPanels[0].ClearDER;
+    FDERPanels[0].AddTable(TableNode.Text, TableNode);
+    EnviarSQLParaDER(0, FDERPanels[0].GetSQLText, False, True);
+  end
+  else if tvMysql.Selected <> nil then
+    EnviarSQLParaDER(0, 'select * from ' + tvMysql.Selected.Text + ' limit 1000', False, True);
 end;
 
 procedure Tfrmmquery2.miselectliteClick(Sender: TObject);
 var
   tbl: string;
+  TableNode: TTreeNode;
+  C: TZConnection;
+  Schema: string;
 begin
+  TableNode := GetSelectedTableNode(tvsqlite, posicaofieldslite);
+  if (TableNode <> nil) and (FDERPanels[2] <> nil) then
+  begin
+    C := DiagramConnection(2, Schema);
+    FDERPanels[2].SetConnectionInfo(C, Schema);
+    FDERPanels[2].ClearDER;
+    FDERPanels[2].AddTable(TableNode.Text, TableNode);
+    EnviarSQLParaDER(2, FDERPanels[2].GetSQLText, False, True);
+    Exit;
+  end;
+
   tbl := SQLiteSelectedTableName;
   if Trim(tbl) = '' then
   begin
@@ -1935,10 +1967,7 @@ begin
     Exit;
   end;
 
-  edSQL1.Clear;
-  edSQL1.Lines.Text := '';
-  edSQL1.Lines.Append('SELECT * FROM ' + tbl + ' LIMIT 1000;');
-  pgSQLite.ActivePage := tbSQL1;
+  EnviarSQLParaDER(2, 'SELECT * FROM ' + tbl + ' LIMIT 1000;', False, True);
 end;
 
 procedure Tfrmmquery2.mnCriaDicionarioClick(Sender: TObject);
@@ -1954,8 +1983,7 @@ begin
   ForceDirectories(baseDir);
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario.sql';
 
-  edSQLPost.Text := CriaDicionarioPost(fileName);
-  pcPostgree.ActivePage := tsSQLPostgreSQL;
+  EnviarSQLParaDER(1, CriaDicionarioPost(fileName), False, True);
 end;
 
 procedure Tfrmmquery2.mnCriaDicionarioliteClick(Sender: TObject);
@@ -1977,8 +2005,7 @@ begin
   ForceDirectories(baseDir);
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario_sqlite.sql';
 
-  edSQL1.Text := CriaDicionarioSQLite(fileName);
-  pgSQLite.ActivePage := tbSQL1;
+  EnviarSQLParaDER(2, CriaDicionarioSQLite(fileName), False, True);
 
   ShowMessage('Dicionário SQLite salvo em:' + LineEnding + fileName);
 end;
@@ -1993,8 +2020,7 @@ begin
   edsql.Lines.Append('create sequence sq_'+item.Text);
   edsql.Lines.Append(' INCREMENT 1 ');
   edSQL.Lines.Append('START 1;');
-  pgMain.ActivePage := tbSQL;
-  edSql.SetFocus;
+  EnviarSQLParaDER(0, edSQL.Lines.Text, False, True);
 end;
 
 procedure Tfrmmquery2.mnDicionarioClick(Sender: TObject);
@@ -3419,10 +3445,9 @@ begin
     ddl   := CriaDicionarioSQLite('');
     sqlIA := QuestionarSQLSQLite(meIA.Text, deps, ddl);
 
-    edSQL1.Text := sqlIA;
     edLog1.Append('Question:' + meIA.Text);
     edLog1.Append('Return:' + sqlIA);
-    pgSQLite.ActivePage := tbSQL1;
+    EnviarSQLParaDER(2, sqlIA, False, True);
   end
   else
   begin
@@ -3436,10 +3461,9 @@ begin
     ddl   := CriaDicionarioPost('');
     sqlIA := QuestionarSQLPost(meIA.Text, deps, ddl);
 
-    edSQLPost.Text := sqlIA;
     edLogPost.Append('Question:' + meIA.Text);
     edLogPost.Append('Return:' + sqlIA);
-    pcPostgree.ActivePage := tsSQLPostgreSQL;
+    EnviarSQLParaDER(1, sqlIA, False, True);
   end;
 end;
 
@@ -5806,28 +5830,62 @@ begin
 
   // 3. Grid
   U.TSGrid := NewTab('Grid');
-  gridBarPanel := NewPanel(U.TSGrid, alTop, 50, 0);
+  gridBarPanel := NewPanel(U.TSGrid, alTop, 44, 0);
   U.Nav := TDBNavigator.Create(Self);
   U.Nav.Parent := gridBarPanel;
-  U.Nav.Left := 36;
-  U.Nav.Top := 17;
-  U.Nav.Width := 241;
-  U.Nav.Height := 25;
+  U.Nav.Left := 8;
+  U.Nav.Top := 9;
+  U.Nav.Width := 210;
+  U.Nav.Height := 26;
   U.Nav.DataSource := U.DS;
-  saveBtn := NewButton(gridBarPanel, 285, 17, 75, 25, 'Salvar', @btSalvarDynamicClick);
+  saveBtn := NewButton(gridBarPanel, 224, 9, 64, 26, 'Salvar', @btSalvarDynamicClick);
   saveBtn.Hint := 'Salva as alterações feitas no grid diretamente no banco de dados';
   saveBtn.ShowHint := True;
-  NewButton(gridBarPanel, 368, 17, 75, 25, 'Chart', @DynChartClick);
+
+  FGridEditChecks[AEngine] := TCheckBox.Create(Self);
+  FGridEditChecks[AEngine].Parent := gridBarPanel;
+  FGridEditChecks[AEngine].Caption := 'Editar na grade';
+  FGridEditChecks[AEngine].SetBounds(294, 12, 118, 20);
+  FGridEditChecks[AEngine].Checked := True;
+  FGridEditChecks[AEngine].Tag := AEngine;
+  FGridEditChecks[AEngine].OnChange := @GridEditCheckChange;
+
+  FGridRefreshBtns[AEngine] := NewButton(gridBarPanel, 418, 9, 96, 26, 'Atualizar (F5)', @GridRefreshClick);
+  FGridRefreshBtns[AEngine].Tag := AEngine;
+  FGridRefreshBtns[AEngine].Hint := 'Reexecuta o SQL atual do DER';
+  FGridRefreshBtns[AEngine].ShowHint := True;
+
+  FGridDERBtns[AEngine] := NewButton(gridBarPanel, 520, 9, 110, 26, 'Editar SQL (DER)', @GridGoDERClick);
+  FGridDERBtns[AEngine].Tag := AEngine;
+  FGridDERBtns[AEngine].Hint := 'Ir para o DER (SELECT) para editar o SQL';
+  FGridDERBtns[AEngine].ShowHint := True;
+
+  NewButton(gridBarPanel, 636, 9, 58, 26, 'Chart', @DynChartClick);
+
+  FGridExportCSVBtns[AEngine] := NewButton(gridBarPanel, 700, 9, 96, 26, 'Exportar CSV...', @GridExportCSVClick);
+  FGridExportCSVBtns[AEngine].Tag := AEngine;
+  FGridExportCSVBtns[AEngine].Hint := 'Exporta o resultado atual do grid para um arquivo CSV';
+  FGridExportCSVBtns[AEngine].ShowHint := True;
+
   U.MakeCombo := TComboBox.Create(Self);
   U.MakeCombo.Parent := gridBarPanel;
-  U.MakeCombo.Left := 452;
-  U.MakeCombo.Top := 17;
-  U.MakeCombo.Width := 151;
+  U.MakeCombo.Left := 802;
+  U.MakeCombo.Top := 10;
+  U.MakeCombo.Width := 74;
   U.MakeCombo.Style := csDropDownList;
   U.MakeCombo.Items.Add('JSON');
   U.MakeCombo.Items.Add('CSV');
   U.MakeCombo.ItemIndex := 0;
-  NewButton(gridBarPanel, 612, 17, 75, 25, 'Make', @DynMakeClick);
+  NewButton(gridBarPanel, 882, 9, 56, 26, 'Make', @DynMakeClick);
+
+  FGridStatusBars[AEngine] := TStatusBar.Create(Self);
+  FGridStatusBars[AEngine].Parent := U.TSGrid;
+  FGridStatusBars[AEngine].Align := alBottom;
+  FGridStatusBars[AEngine].SimplePanel := True;
+  FGridStatusBars[AEngine].SimpleText := 'Pronto.';
+
+  U.DS.Tag := AEngine;
+  U.DS.OnDataChange := @GridDataChange;
 
   U.Grid := TDBGrid.Create(Self);
   U.Grid.Parent := U.TSGrid;
@@ -5851,6 +5909,7 @@ begin
   NewButton(U.TSTools, 15, 211, 186, 25, 'Comparar', @btcompararClick);
   NewButton(U.TSTools, 15, 262, 186, 25, 'Dicionário de Dados', DicHandler);
   NewButton(U.TSTools, 15, 311, 186, 25, 'Diagrama ER do Banco', @DiagramMenuClick);
+  NewButton(U.TSTools, 15, 360, 186, 25, 'Importar CSV (Wizard)...', @btImportCSVWizardClick).Tag := AEngine;
 
   U.PC.ActivePage := U.TSConn;
   FDyn[AEngine] := U;
@@ -6688,7 +6747,7 @@ begin
 
     ListarTabelasMSSQL();
     DynLog(3, 'Conectado com sucesso ao SQL Server!');
-    if pcMSSQL <> nil then pcMSSQL.ActivePage := tsSQLMSSQL;
+    if (pcMSSQL <> nil) and (FDERTabs[3] <> nil) then pcMSSQL.ActivePage := FDERTabs[3];
   except
     on E: Exception do
     begin
@@ -6726,7 +6785,7 @@ begin
 
     ListarTabelasOracle();
     DynLog(4, 'Conectado com sucesso ao Oracle!');
-    if pcOracle <> nil then pcOracle.ActivePage := tsSQLOracle;
+    if (pcOracle <> nil) and (FDERTabs[4] <> nil) then pcOracle.ActivePage := FDERTabs[4];
   except
     on E: Exception do
     begin
@@ -7122,9 +7181,7 @@ begin
   ForceDirectories(baseDir);
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario_mssql.sql';
 
-  edSQLMSSQL.Text := CriaDicionarioMSSQL(fileName);
-  pgMain.ActivePage := tsMSSQL;
-  if pcMSSQL <> nil then pcMSSQL.ActivePage := tsSQLMSSQL;
+  EnviarSQLParaDER(3, CriaDicionarioMSSQL(fileName), False, True);
 
   ShowMessage('Dicionário SQL Server salvo em:' + LineEnding + fileName);
 end;
@@ -7148,9 +7205,7 @@ begin
   ForceDirectories(baseDir);
   fileName := IncludeTrailingPathDelimiter(baseDir) + 'dicionario_oracle.sql';
 
-  edSQLOracle.Text := CriaDicionarioOracle(fileName);
-  pgMain.ActivePage := tsOracle;
-  if pcOracle <> nil then pcOracle.ActivePage := tsSQLOracle;
+  EnviarSQLParaDER(4, CriaDicionarioOracle(fileName), False, True);
 
   ShowMessage('Dicionário Oracle salvo em:' + LineEnding + fileName);
 end;
@@ -8264,6 +8319,8 @@ var
   TableName: string;
   Colunas, PKs: TStringList;
   SQLText: string;
+  C: TZConnection;
+  Schema: string;
 begin
   Tree := nil;
   ParentRoot := nil;
@@ -8292,49 +8349,45 @@ begin
   Colunas := TStringList.Create;
   PKs := TStringList.Create;
   try
+    if SameText(ATipoScript, 'SELECT') and (AEngineIndex >= 0) and (AEngineIndex <= 4) and
+       (FDERPanels[AEngineIndex] <> nil) then
+    begin
+      C := DiagramConnection(AEngineIndex, Schema);
+      FDERPanels[AEngineIndex].SetConnectionInfo(C, Schema);
+      FDERPanels[AEngineIndex].ClearDER;
+      FDERPanels[AEngineIndex].AddTable(TableNode.Text, TableNode);
+      EnviarSQLParaDER(AEngineIndex, FDERPanels[AEngineIndex].GetSQLText, False, True);
+      Exit;
+    end;
+
     ObterTabelaInfo(TableNode, TableName, Colunas, PKs);
     SQLText := MontarScriptSQL(TableName, ATipoScript, Colunas, PKs);
 
     case AEngineIndex of
       0:
       begin
-        edSQL.Clear;
-        edSQL.Lines.Text := SQLText;
-        pgMysql.ActivePage := tbSQL;
         pgMain.ActivePage := tsMysql;
-        edSQL.SetFocus;
+        EnviarSQLParaDER(0, SQLText, False, True);
       end;
       1:
       begin
-        edSQLPost.Clear;
-        edSQLPost.Lines.Text := SQLText;
-        pcPostgree.ActivePage := tsSQLPostgreSQL;
         pgMain.ActivePage := tsPostgree;
-        edSQLPost.SetFocus;
+        EnviarSQLParaDER(1, SQLText, False, True);
       end;
       2:
       begin
-        edSQL1.Clear;
-        edSQL1.Lines.Text := SQLText;
-        pgSQLite.ActivePage := tbSQL1;
         pgMain.ActivePage := tsSqlite;
-        edSQL1.SetFocus;
+        EnviarSQLParaDER(2, SQLText, False, True);
       end;
       3:
       begin
-        edSQLMSSQL.Clear;
-        edSQLMSSQL.Lines.Text := SQLText;
         pgMain.ActivePage := tsMSSQL;
-        if pcMSSQL <> nil then pcMSSQL.ActivePage := tsSQLMSSQL;
-        edSQLMSSQL.SetFocus;
+        EnviarSQLParaDER(3, SQLText, False, True);
       end;
       4:
       begin
-        edSQLOracle.Clear;
-        edSQLOracle.Lines.Text := SQLText;
         pgMain.ActivePage := tsOracle;
-        if pcOracle <> nil then pcOracle.ActivePage := tsSQLOracle;
-        edSQLOracle.SetFocus;
+        EnviarSQLParaDER(4, SQLText, False, True);
       end;
     end;
   finally
@@ -8422,42 +8475,111 @@ begin
 end;
 
 procedure Tfrmmquery2.InicializarGridEditing;
+  procedure ConfigGridBar(AEngine: Integer; AGridTab: TTabSheet; ABarPanel: TPanel;
+    ANav: TDBNavigator; ASaveBtn: TButton; ASaveClick: TNotifyEvent;
+    AChartBtn: TButton; AMakeCombo: TComboBox; AMakeBtn: TButton; ADS: TDataSource);
+  begin
+    if (AGridTab = nil) or (ABarPanel = nil) then Exit;
+    ABarPanel.Height := 44;
+
+    if ANav <> nil then
+      ANav.SetBounds(8, 9, 210, 26);
+
+    if ASaveBtn <> nil then
+    begin
+      ASaveBtn.Parent := ABarPanel;
+      ASaveBtn.Caption := 'Salvar';
+      ASaveBtn.Hint := 'Salva as alterações feitas no grid diretamente no banco de dados';
+      ASaveBtn.ShowHint := True;
+      ASaveBtn.SetBounds(224, 9, 64, 26);
+      ASaveBtn.OnClick := ASaveClick;
+    end;
+
+    FGridEditChecks[AEngine] := TCheckBox.Create(Self);
+    FGridEditChecks[AEngine].Parent := ABarPanel;
+    FGridEditChecks[AEngine].Caption := 'Editar na grade';
+    FGridEditChecks[AEngine].SetBounds(294, 12, 118, 20);
+    FGridEditChecks[AEngine].Checked := True;
+    FGridEditChecks[AEngine].Tag := AEngine;
+    FGridEditChecks[AEngine].OnChange := @GridEditCheckChange;
+
+    FGridRefreshBtns[AEngine] := TButton.Create(Self);
+    FGridRefreshBtns[AEngine].Parent := ABarPanel;
+    FGridRefreshBtns[AEngine].Caption := 'Atualizar (F5)';
+    FGridRefreshBtns[AEngine].Hint := 'Reexecuta o SQL atual do DER';
+    FGridRefreshBtns[AEngine].ShowHint := True;
+    FGridRefreshBtns[AEngine].SetBounds(418, 9, 96, 26);
+    FGridRefreshBtns[AEngine].Tag := AEngine;
+    FGridRefreshBtns[AEngine].OnClick := @GridRefreshClick;
+
+    FGridDERBtns[AEngine] := TButton.Create(Self);
+    FGridDERBtns[AEngine].Parent := ABarPanel;
+    FGridDERBtns[AEngine].Caption := 'Editar SQL (DER)';
+    FGridDERBtns[AEngine].Hint := 'Ir para o DER (SELECT) para editar o SQL';
+    FGridDERBtns[AEngine].ShowHint := True;
+    FGridDERBtns[AEngine].SetBounds(520, 9, 110, 26);
+    FGridDERBtns[AEngine].Tag := AEngine;
+    FGridDERBtns[AEngine].OnClick := @GridGoDERClick;
+
+    if AChartBtn <> nil then
+    begin
+      AChartBtn.Parent := ABarPanel;
+      AChartBtn.SetBounds(636, 9, 58, 26);
+    end;
+
+    FGridExportCSVBtns[AEngine] := TButton.Create(Self);
+    FGridExportCSVBtns[AEngine].Parent := ABarPanel;
+    FGridExportCSVBtns[AEngine].Caption := 'Exportar CSV...';
+    FGridExportCSVBtns[AEngine].Hint := 'Exporta o resultado atual do grid para um arquivo CSV';
+    FGridExportCSVBtns[AEngine].ShowHint := True;
+    FGridExportCSVBtns[AEngine].SetBounds(700, 9, 96, 26);
+    FGridExportCSVBtns[AEngine].Tag := AEngine;
+    FGridExportCSVBtns[AEngine].OnClick := @GridExportCSVClick;
+
+    if AMakeCombo <> nil then
+    begin
+      AMakeCombo.Parent := ABarPanel;
+      AMakeCombo.SetBounds(802, 10, 74, 24);
+      if AMakeBtn <> nil then
+      begin
+        AMakeBtn.Parent := ABarPanel;
+        AMakeBtn.Caption := 'Make';
+        AMakeBtn.SetBounds(882, 9, 56, 26);
+      end;
+    end
+    else if AMakeBtn <> nil then
+    begin
+      AMakeBtn.Parent := ABarPanel;
+      AMakeBtn.SetBounds(802, 9, 86, 26);
+    end;
+
+    FGridStatusBars[AEngine] := TStatusBar.Create(Self);
+    FGridStatusBars[AEngine].Parent := AGridTab;
+    FGridStatusBars[AEngine].Align := alBottom;
+    FGridStatusBars[AEngine].SimplePanel := True;
+    FGridStatusBars[AEngine].SimpleText := 'Pronto.';
+
+    if ADS <> nil then
+    begin
+      ADS.Tag := AEngine;
+      ADS.OnDataChange := @GridDataChange;
+    end;
+  end;
 begin
-  // PostgreSQL Panel6
-  btSalvarPost := TButton.Create(Self);
-  btSalvarPost.Parent := Panel6;
-  btSalvarPost.Caption := 'Salvar';
-  btSalvarPost.Hint := 'Salva as alterações feitas no grid diretamente no banco de dados';
-  btSalvarPost.ShowHint := True;
-  btSalvarPost.Left := dbnavpost.Left + dbnavpost.Width + 8;
-  btSalvarPost.Top := dbnavpost.Top;
-  btSalvarPost.Width := 75;
-  btSalvarPost.Height := dbnavpost.Height;
-  btSalvarPost.OnClick := @btSalvarPostClick;
-
-  // MySQL Panel3
+  // MySQL (0)
   btSalvarMy := TButton.Create(Self);
-  btSalvarMy.Parent := Panel3;
-  btSalvarMy.Caption := 'Salvar';
-  btSalvarMy.Hint := 'Salva as alterações feitas no grid diretamente no banco de dados';
-  btSalvarMy.ShowHint := True;
-  btSalvarMy.Left := dbnavmy.Left + dbnavmy.Width + 8;
-  btSalvarMy.Top := dbnavmy.Top;
-  btSalvarMy.Width := 75;
-  btSalvarMy.Height := dbnavmy.Height;
-  btSalvarMy.OnClick := @btSalvarMyClick;
+  ConfigGridBar(0, tsgrid, Panel3, dbnavmy, btSalvarMy, @btSalvarMyClick,
+    btChart, cbMake, btJSON, dsmy);
 
-  // SQLite Panel18
+  // PostgreSQL (1)
+  btSalvarPost := TButton.Create(Self);
+  ConfigGridBar(1, tsGridPostgres, Panel6, dbnavpost, btSalvarPost, @btSalvarPostClick,
+    btChartPost, nil, btJSON1, dspos);
+
+  // SQLite (2)
   btSalvarLite := TButton.Create(Self);
-  btSalvarLite.Parent := Panel18;
-  btSalvarLite.Caption := 'Salvar';
-  btSalvarLite.Hint := 'Salva as alterações feitas no grid diretamente no banco de dados';
-  btSalvarLite.ShowHint := True;
-  btSalvarLite.Left := dbnavmy1.Left + dbnavmy1.Width + 8;
-  btSalvarLite.Top := dbnavmy1.Top;
-  btSalvarLite.Width := 75;
-  btSalvarLite.Height := dbnavmy1.Height;
-  btSalvarLite.OnClick := @btSalvarLiteClick;
+  ConfigGridBar(2, tsgrid1, Panel18, dbnavmy1, btSalvarLite, @btSalvarLiteClick,
+    btChart1, cbMake1, btJSON2, dslite);
 end;
 
 procedure Tfrmmquery2.ConfigurarCompletion(AComp: TSynCompletion; AEditor: TSynEdit);
@@ -8949,6 +9071,556 @@ begin
   end;
 end;
 
+procedure Tfrmmquery2.OcultarAbasSQL;
+begin
+  if tbSQL <> nil then tbSQL.TabVisible := False;
+  if tsSQLPostgreSQL <> nil then tsSQLPostgreSQL.TabVisible := False;
+  if tbSQL1 <> nil then tbSQL1.TabVisible := False;
+  if FDyn[3].TSSQL <> nil then FDyn[3].TSSQL.TabVisible := False;
+  if FDyn[4].TSSQL <> nil then FDyn[4].TSSQL.TabVisible := False;
+end;
+
+function Tfrmmquery2.EhConsultaSelect(const ASQL: string): Boolean;
+var
+  S, FirstWord: string;
+  I, N: Integer;
+begin
+  S := Trim(ASQL);
+  I := 1;
+  N := Length(S);
+  // Ignora comentarios iniciais (-- e /* ... */) e espacos
+  while I <= N do
+  begin
+    while (I <= N) and (S[I] <= ' ') do
+      Inc(I);
+    if (I + 1 <= N) and (S[I] = '-') and (S[I + 1] = '-') then
+    begin
+      while (I <= N) and not (S[I] in [#10, #13]) do
+        Inc(I);
+      Continue;
+    end;
+    if (I + 1 <= N) and (S[I] = '/') and (S[I + 1] = '*') then
+    begin
+      Inc(I, 2);
+      while (I + 1 <= N) and not ((S[I] = '*') and (S[I + 1] = '/')) do
+        Inc(I);
+      Inc(I, 2);
+      Continue;
+    end;
+    Break;
+  end;
+
+  FirstWord := '';
+  while (I <= N) and (S[I] in ['A'..'Z', 'a'..'z', '_']) do
+  begin
+    FirstWord := FirstWord + UpperCase(S[I]);
+    Inc(I);
+  end;
+
+  Result := (FirstWord = 'SELECT') or (FirstWord = 'WITH') or
+            (FirstWord = 'SHOW') or (FirstWord = 'PRAGMA') or
+            (FirstWord = 'EXPLAIN') or (FirstWord = 'DESC') or
+            (FirstWord = 'DESCRIBE');
+end;
+
+procedure Tfrmmquery2.EnviarSQLParaDER(AEngineIndex: Integer; const ASQL: string;
+  AExecutarAgora: Boolean; AFocus: Boolean);
+begin
+  case AEngineIndex of
+    0: if edSQL <> nil then edSQL.Lines.Text := ASQL;
+    1: if edSQLPost <> nil then edSQLPost.Lines.Text := ASQL;
+    2: if edSQL1 <> nil then edSQL1.Lines.Text := ASQL;
+    3: if edSQLMSSQL <> nil then edSQLMSSQL.Lines.Text := ASQL;
+    4: if edSQLOracle <> nil then edSQLOracle.Lines.Text := ASQL;
+  end;
+
+  if (AEngineIndex >= 0) and (AEngineIndex <= 4) and (FDERPanels[AEngineIndex] <> nil) then
+    FDERPanels[AEngineIndex].SetSQLText(ASQL, (not AExecutarAgora) and AFocus);
+
+  if AExecutarAgora then
+  begin
+    ExecutarSQLNoMotor(AEngineIndex, ASQL);
+    Exit;
+  end;
+
+  case AEngineIndex of
+    0: begin
+         pgMain.ActivePage := tsMysql;
+         if (pgMysql <> nil) and (FDERTabs[0] <> nil) then pgMysql.ActivePage := FDERTabs[0];
+       end;
+    1: begin
+         pgMain.ActivePage := tsPostgree;
+         if (pcPostgree <> nil) and (FDERTabs[1] <> nil) then pcPostgree.ActivePage := FDERTabs[1];
+       end;
+    2: begin
+         pgMain.ActivePage := tsSqlite;
+         if (pgSQLite <> nil) and (FDERTabs[2] <> nil) then pgSQLite.ActivePage := FDERTabs[2];
+       end;
+    3: begin
+         pgMain.ActivePage := tsMSSQL;
+         if (pcMSSQL <> nil) and (FDERTabs[3] <> nil) then pcMSSQL.ActivePage := FDERTabs[3];
+       end;
+    4: begin
+         pgMain.ActivePage := tsOracle;
+         if (pcOracle <> nil) and (FDERTabs[4] <> nil) then pcOracle.ActivePage := FDERTabs[4];
+       end;
+  end;
+end;
+
+procedure Tfrmmquery2.ExecutarSQLNoMotor(AEngineIndex: Integer; const ASQL: string);
+var
+  Trimmed: string;
+  T0: QWord;
+  Elapsed: Double;
+  IsSel: Boolean;
+begin
+  Trimmed := Trim(ASQL);
+  if Trimmed = '' then
+  begin
+    ShowMessage('Digite um comando SQL no DER antes de executar.');
+    Exit;
+  end;
+
+  case AEngineIndex of
+    0: if edSQL <> nil then edSQL.Lines.Text := ASQL;
+    1: if edSQLPost <> nil then edSQLPost.Lines.Text := ASQL;
+    2: if edSQL1 <> nil then edSQL1.Lines.Text := ASQL;
+    3: if edSQLMSSQL <> nil then edSQLMSSQL.Lines.Text := ASQL;
+    4: if edSQLOracle <> nil then edSQLOracle.Lines.Text := ASQL;
+  end;
+
+  IsSel := EhConsultaSelect(Trimmed);
+  T0 := GetTickCount64;
+
+  if IsSel then
+  begin
+    case AEngineIndex of
+      0: begin
+           pgMain.ActivePage := tsMysql;
+           OpenSelectMy;
+           if (FGridEditChecks[0] <> nil) and (dbgridmy <> nil) then
+             dbgridmy.ReadOnly := not FGridEditChecks[0].Checked;
+           Elapsed := (GetTickCount64 - T0) / 1000.0;
+           AtualizarStatusGrid(0, Format('Consulta executada em %.2fs', [Elapsed]));
+         end;
+      1: begin
+           pgMain.ActivePage := tsPostgree;
+           OpenSelectPost;
+           if (FGridEditChecks[1] <> nil) and (dbgridpost <> nil) then
+             dbgridpost.ReadOnly := not FGridEditChecks[1].Checked;
+           Elapsed := (GetTickCount64 - T0) / 1000.0;
+           AtualizarStatusGrid(1, Format('Consulta executada em %.2fs', [Elapsed]));
+         end;
+      2: begin
+           pgMain.ActivePage := tsSqlite;
+           OpenSelectLite;
+           if (FGridEditChecks[2] <> nil) and (dbgridmy1 <> nil) then
+             dbgridmy1.ReadOnly := not FGridEditChecks[2].Checked;
+           Elapsed := (GetTickCount64 - T0) / 1000.0;
+           AtualizarStatusGrid(2, Format('Consulta executada em %.2fs', [Elapsed]));
+         end;
+      3, 4:
+         begin
+           if AEngineIndex = 3 then pgMain.ActivePage := tsMSSQL else pgMain.ActivePage := tsOracle;
+           DynOpenClick(FDyn[AEngineIndex].OpenBtn);
+           if (FGridEditChecks[AEngineIndex] <> nil) and (FDyn[AEngineIndex].Grid <> nil) then
+             FDyn[AEngineIndex].Grid.ReadOnly := not FGridEditChecks[AEngineIndex].Checked;
+           Elapsed := (GetTickCount64 - T0) / 1000.0;
+           AtualizarStatusGrid(AEngineIndex, Format('Consulta executada em %.2fs', [Elapsed]));
+         end;
+    end;
+  end
+  else
+  begin
+    case AEngineIndex of
+      0: begin
+           pgMain.ActivePage := tsMysql;
+           ExecutaComandoMy(ASQL);
+           Elapsed := (GetTickCount64 - T0) / 1000.0;
+           AtualizarStatusGrid(0, Format('Comando executado em %.2fs', [Elapsed]));
+         end;
+      1: begin
+           pgMain.ActivePage := tsPostgree;
+           ExecutaComandoPost(ASQL);
+           Elapsed := (GetTickCount64 - T0) / 1000.0;
+           AtualizarStatusGrid(1, Format('Comando executado em %.2fs', [Elapsed]));
+         end;
+      2: begin
+           pgMain.ActivePage := tsSqlite;
+           btExecute2Click(Self);
+           Elapsed := (GetTickCount64 - T0) / 1000.0;
+           AtualizarStatusGrid(2, Format('Comando executado em %.2fs', [Elapsed]));
+         end;
+      3, 4:
+         begin
+           if AEngineIndex = 3 then pgMain.ActivePage := tsMSSQL else pgMain.ActivePage := tsOracle;
+           if DynExigeConexao(AEngineIndex) then
+           begin
+             if DynExecSQL(AEngineIndex, ASQL) then
+             begin
+               Elapsed := (GetTickCount64 - T0) / 1000.0;
+               AtualizarStatusGrid(AEngineIndex, Format('Comando executado em %.2fs', [Elapsed]));
+             end;
+           end;
+         end;
+    end;
+  end;
+end;
+
+procedure Tfrmmquery2.DERAnalyzeSQL(Sender: TObject; const ASQL: string);
+  function StripJSONFences(const S: string): string;
+  var
+    R: string;
+    P1, P2: SizeInt;
+  begin
+    R := Trim(S);
+    P1 := Pos('{', R);
+    P2 := RPos('}', R);
+    if (P1 > 0) and (P2 > P1) then
+      Result := Copy(R, P1, P2 - P1 + 1)
+    else
+      Result := R;
+  end;
+var
+  EngineIdx: Integer;
+  DERCtx, DepsCtx, Ask, DevMsg, Resp, JsonStr, Explicacao, SqlCorrigido: string;
+  IsOK, NeedsFix: Boolean;
+  JData: TJSONData;
+  JObj: TJSONObject;
+  OldCursor: TCursor;
+begin
+  if Trim(ASQL) = '' then
+  begin
+    ShowMessage('Digite ou gere um SQL no DER para analisar.');
+    Exit;
+  end;
+
+  if (FSetMain.Provider <> 3) and (Trim(FSetMain.CHATGPT) = '') then
+  begin
+    ShowMessage('Configure a chave/token da IA em SetMain para usar a análise de FKs.');
+    Exit;
+  end;
+
+  EngineIdx := TMQueryDERPanel(Sender).Tag;
+  DERCtx := '';
+  if (EngineIdx >= 0) and (EngineIdx <= 4) and (FDERPanels[EngineIdx] <> nil) then
+    DERCtx := FDERPanels[EngineIdx].DescribeDERContext;
+
+  DepsCtx := '';
+  try
+    case EngineIdx of
+      1: if zconpost.Connected then DepsCtx := CriaListaDependenciasPost('');
+      2: if zconsqlite.Connected then DepsCtx := CriaListaDependenciasSQLite('');
+      3, 4: if (FDyn[EngineIdx].Conn <> nil) and FDyn[EngineIdx].Conn.Connected then
+              DepsCtx := CriaListaDependenciasDyn(EngineIdx);
+    end;
+  except
+    DepsCtx := '';
+  end;
+
+  DevMsg :=
+    'Você é um especialista em SQL e modelagem relacional (' + CmpNomeMotor(EngineIdx) + ').' + LineEnding +
+    'Sua tarefa é analisar o SELECT fornecido e verificar se todas as chaves estrangeiras (FKs), ' +
+    'JOINs e condições ON/WHERE estão corretamente amarradas entre as tabelas.' + LineEnding +
+    'Responda EXCLUSIVAMENTE em JSON válido no formato:' + LineEnding +
+    '{' + LineEnding +
+    '  "ok": true ou false,' + LineEnding +
+    '  "explicacao": "Texto claro em português explicando se os FKs estão corretos ou exatamente o que está errado/faltando e precisa ser corrigido.",' + LineEnding +
+    '  "sql_corrigido": "SQL SELECT completo corrigido (ou string vazia se ok=true)"' + LineEnding +
+    '}';
+
+  Ask :=
+    'SQL atual no DER:' + LineEnding +
+    ASQL + LineEnding + LineEnding;
+  if Trim(DERCtx) <> '' then
+    Ask := Ask + '--- CONTEXTO DO DER ---' + LineEnding + DERCtx + LineEnding + LineEnding;
+  if Trim(DepsCtx) <> '' then
+    Ask := Ask + '--- CHAVES ESTRANGEIRAS (FKs) DO BANCO ---' + LineEnding + DepsCtx + LineEnding + LineEnding;
+  Ask := Ask + 'Verifique se as FKs e junções estão corretamente amarradas e retorne o JSON.';
+
+  OldCursor := Screen.Cursor;
+  Screen.Cursor := crHourGlass;
+  try
+    if not MNoteAI.SendQuestion(Ask, DevMsg, Resp) then
+    begin
+      ShowMessage('Erro ao consultar IA: ' + MNoteAI.LastError);
+      Exit;
+    end;
+  finally
+    Screen.Cursor := OldCursor;
+  end;
+
+  IsOK := True;
+  Explicacao := '';
+  SqlCorrigido := '';
+  JsonStr := StripJSONFences(Resp);
+  JData := nil;
+  try
+    try
+      JData := GetJSON(JsonStr);
+    except
+      JData := nil;
+    end;
+
+    if (JData <> nil) and (JData is TJSONObject) then
+    begin
+      JObj := TJSONObject(JData);
+      IsOK := JObj.Get('ok', True);
+      Explicacao := Trim(JObj.Get('explicacao', ''));
+      SqlCorrigido := Trim(JObj.Get('sql_corrigido', ''));
+    end
+    else
+    begin
+      Explicacao := Trim(Resp);
+      IsOK := True;
+    end;
+  finally
+    if JData <> nil then JData.Free;
+  end;
+
+  if Explicacao = '' then
+  begin
+    if IsOK then
+      Explicacao := 'As chaves estrangeiras (FKs) e junções do SELECT estão corretamente amarradas.'
+    else
+      Explicacao := 'Foram encontradas inconsistências nas junções / FKs do SELECT.';
+  end;
+
+  NeedsFix := (not IsOK) and (SqlCorrigido <> '');
+  if (EngineIdx >= 0) and (EngineIdx <= 4) and (FDERPanels[EngineIdx] <> nil) then
+    FDERPanels[EngineIdx].ShowAIAnalysis(Explicacao, SqlCorrigido, NeedsFix);
+end;
+
+procedure Tfrmmquery2.GridEditCheckChange(Sender: TObject);
+var
+  E: Integer;
+  AllowEdit: Boolean;
+begin
+  if not (Sender is TCheckBox) then Exit;
+  E := TCheckBox(Sender).Tag;
+  AllowEdit := TCheckBox(Sender).Checked;
+  case E of
+    0: if dbgridmy <> nil then dbgridmy.ReadOnly := not AllowEdit;
+    1: if dbgridpost <> nil then dbgridpost.ReadOnly := not AllowEdit;
+    2: if dbgridmy1 <> nil then dbgridmy1.ReadOnly := not AllowEdit;
+    3, 4: if FDyn[E].Grid <> nil then FDyn[E].Grid.ReadOnly := not AllowEdit;
+  end;
+end;
+
+procedure Tfrmmquery2.GridRefreshClick(Sender: TObject);
+var
+  E: Integer;
+  SQL: string;
+begin
+  if not (Sender is TComponent) then Exit;
+  E := TComponent(Sender).Tag;
+  if (E < 0) or (E > 4) or (FDERPanels[E] = nil) then Exit;
+  SQL := FDERPanels[E].GetSQLText;
+  if Trim(SQL) = '' then
+  begin
+    ShowMessage('Nenhum SQL no DER para atualizar. Monte ou digite o SQL na aba DER (SELECT).');
+    GridGoDERClick(Sender);
+    Exit;
+  end;
+  ExecutarSQLNoMotor(E, SQL);
+end;
+
+procedure Tfrmmquery2.GridGoDERClick(Sender: TObject);
+var
+  E: Integer;
+begin
+  if not (Sender is TComponent) then Exit;
+  E := TComponent(Sender).Tag;
+  case E of
+    0: if (pgMysql <> nil) and (FDERTabs[0] <> nil) then pgMysql.ActivePage := FDERTabs[0];
+    1: if (pcPostgree <> nil) and (FDERTabs[1] <> nil) then pcPostgree.ActivePage := FDERTabs[1];
+    2: if (pgSQLite <> nil) and (FDERTabs[2] <> nil) then pgSQLite.ActivePage := FDERTabs[2];
+    3: if (pcMSSQL <> nil) and (FDERTabs[3] <> nil) then pcMSSQL.ActivePage := FDERTabs[3];
+    4: if (pcOracle <> nil) and (FDERTabs[4] <> nil) then pcOracle.ActivePage := FDERTabs[4];
+  end;
+  if (E >= 0) and (E <= 4) and (FDERPanels[E] <> nil) and
+     (FDERPanels[E].SQLEditor <> nil) and FDERPanels[E].SQLEditor.CanFocus then
+    FDERPanels[E].SQLEditor.SetFocus;
+end;
+
+procedure Tfrmmquery2.GridExportCSVClick(Sender: TObject);
+var
+  E: Integer;
+  DS: TDataSet;
+  Dlg: TSaveDialog;
+  SL: TStringList;
+  BM: TBookmark;
+begin
+  if not (Sender is TComponent) then Exit;
+  E := TComponent(Sender).Tag;
+  DS := nil;
+  case E of
+    0: if (dbgridmy <> nil) and (dbgridmy.DataSource <> nil) then DS := dbgridmy.DataSource.DataSet;
+    1: if (dbgridpost <> nil) and (dbgridpost.DataSource <> nil) then DS := dbgridpost.DataSource.DataSet;
+    2: if (dbgridmy1 <> nil) and (dbgridmy1.DataSource <> nil) then DS := dbgridmy1.DataSource.DataSet;
+    3, 4: DS := FDyn[E].GridQry;
+  end;
+
+  if (DS = nil) or (not DS.Active) then
+  begin
+    ShowMessage('Nenhum resultado ativo para exportar.');
+    Exit;
+  end;
+
+  Dlg := TSaveDialog.Create(Self);
+  try
+    Dlg.Title := 'Exportar resultado para CSV';
+    Dlg.DefaultExt := 'csv';
+    Dlg.Filter := 'Arquivos CSV (*.csv)|*.csv|Todos os arquivos (*.*)|*.*';
+    Dlg.Options := Dlg.Options + [ofOverwritePrompt];
+    if not Dlg.Execute then Exit;
+
+    SL := TStringList.Create;
+    BM := DS.GetBookmark;
+    DS.DisableControls;
+    try
+      SL.Text := DatasetTocsvString(DS);
+      SL.SaveToFile(Dlg.FileName, TEncoding.UTF8);
+    finally
+      if DS.BookmarkValid(BM) then
+        DS.GotoBookmark(BM);
+      DS.FreeBookmark(BM);
+      DS.EnableControls;
+      SL.Free;
+    end;
+
+    AtualizarStatusGrid(E, 'CSV exportado: ' + ExtractFileName(Dlg.FileName));
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure Tfrmmquery2.GridDataChange(Sender: TObject; Field: TField);
+begin
+  if Sender is TDataSource then
+    AtualizarStatusGrid(TDataSource(Sender).Tag);
+end;
+
+procedure Tfrmmquery2.AtualizarStatusGrid(AEngineIndex: Integer; const AStatusMsg: string);
+var
+  DS: TDataSource;
+  Q: TDataSet;
+  SB: TStatusBar;
+  Msg, Info: string;
+begin
+  if (AEngineIndex < 0) or (AEngineIndex > 4) then Exit;
+  SB := FGridStatusBars[AEngineIndex];
+  if SB = nil then Exit;
+
+  if AStatusMsg <> '' then
+    FGridLastExecMsg[AEngineIndex] := AStatusMsg;
+
+  DS := nil;
+  case AEngineIndex of
+    0: DS := dsmy;
+    1: DS := dspos;
+    2: DS := dslite;
+    3, 4: DS := FDyn[AEngineIndex].DS;
+  end;
+
+  Q := nil;
+  if DS <> nil then Q := DS.DataSet;
+
+  if (Q <> nil) and Q.Active then
+    Info := Format('Registros: %d  |  Linha: %d / %d', [Q.RecordCount, Q.RecNo, Q.RecordCount])
+  else
+    Info := 'Nenhum resultado ativo';
+
+  Msg := FGridLastExecMsg[AEngineIndex];
+  if Msg <> '' then
+    SB.SimpleText := Info + '  |  ' + Msg
+  else
+    SB.SimpleText := Info;
+end;
+
+procedure Tfrmmquery2.InicializarBotoesImportacaoCSV;
+  procedure AddBtn(AParent: TWinControl; ALeft, ATop, AEngine: Integer);
+  var
+    B: TButton;
+  begin
+    if AParent = nil then Exit;
+    B := TButton.Create(Self);
+    B.Parent := AParent;
+    B.SetBounds(ALeft, ATop, 186, 25);
+    B.Caption := 'Importar CSV (Wizard)...';
+    B.Tag := AEngine;
+    B.OnClick := @btImportCSVWizardClick;
+  end;
+begin
+  AddBtn(tbTools, 269, 80, 0);
+  AddBtn(TabSheet4, 269, 40, 1);
+  AddBtn(tbTools1, 269, 80, 2);
+end;
+
+procedure Tfrmmquery2.btImportCSVWizardClick(Sender: TObject);
+begin
+  if Sender is TComponent then
+    AbrirWizardImportCSV(TComponent(Sender).Tag);
+end;
+
+procedure Tfrmmquery2.AbrirWizardImportCSV(AEngineIndex: Integer);
+var
+  Conn: TZConnection;
+  EngName: string;
+  TablesList: TStringList;
+  ParentRoot, N: TTreeNode;
+  Frm: TfrmImportCSVWizard;
+begin
+  Conn := nil;
+  ParentRoot := nil;
+  case AEngineIndex of
+    0: begin Conn := zconmysql;  EngName := 'MySQL';      ParentRoot := posicaofieldsmy; end;
+    1: begin Conn := zconpost;   EngName := 'PostgreSQL'; ParentRoot := posicaofieldspost; end;
+    2: begin Conn := zconsqlite; EngName := 'SQLite';     ParentRoot := posicaofieldslite; end;
+    3: begin Conn := zconMSSQL;  EngName := 'SQL Server'; ParentRoot := posicaofieldsMSSQL; end;
+    4: begin Conn := zconOracle; EngName := 'Oracle';     ParentRoot := posicaofieldsOracle; end;
+  else
+    Exit;
+  end;
+
+  TablesList := TStringList.Create;
+  try
+    if ParentRoot <> nil then
+    begin
+      N := ParentRoot.GetFirstChild;
+      while N <> nil do
+      begin
+        if Trim(N.Text) <> '' then
+          TablesList.Add(Trim(N.Text));
+        N := N.GetNextSibling;
+      end;
+    end;
+
+    Frm := TfrmImportCSVWizard.CreateWizard(Self, Conn, AEngineIndex, EngName, TablesList);
+    try
+      Frm.OnSendToDER := @WizardSendToDER;
+      Frm.OnRefreshTables := @WizardRefreshTables;
+      Frm.ShowModal;
+    finally
+      Frm.Free;
+    end;
+  finally
+    TablesList.Free;
+  end;
+end;
+
+procedure Tfrmmquery2.WizardSendToDER(AEngineIndex: Integer; const ASQL: string);
+begin
+  EnviarSQLParaDER(AEngineIndex, ASQL, False, True);
+end;
+
+procedure Tfrmmquery2.WizardRefreshTables(AEngineIndex: Integer);
+begin
+  case AEngineIndex of
+    2: RefreshSQLite;
+  end;
+end;
+
 procedure Tfrmmquery2.InstalarAbasDER;
   procedure CriarAba(AEngine: Integer; APC: TPageControl; AConn: TZConnection; const ASchema: string);
   var
@@ -8963,6 +9635,7 @@ procedure Tfrmmquery2.InstalarAbasDER;
     P.Parent := TS;
     P.Tag := AEngine;
     P.OnSendSQL := @DERSendSQL;
+    P.OnAnalyzeSQL := @DERAnalyzeSQL;
     FDERTabs[AEngine] := TS;
     FDERPanels[AEngine] := P;
   end;
@@ -8974,6 +9647,13 @@ begin
     CriarAba(3, pcMSSQL, zconMSSQL, Trim(edSchemaMSSQL.Text));
   if pcOracle <> nil then
     CriarAba(4, pcOracle, zconOracle, OracleOwner);
+
+  // Ordena abas do PostgreSQL: Connection, DER, Grid, Tools, Log
+  if tsSetupPostres <> nil then tsSetupPostres.PageIndex := 0;
+  if FDERTabs[1] <> nil then FDERTabs[1].PageIndex := 1;
+  if tsGridPostgres <> nil then tsGridPostgres.PageIndex := 2;
+  if TabSheet4 <> nil then TabSheet4.PageIndex := 3;
+  if TabSheet3 <> nil then TabSheet3.PageIndex := 4;
 end;
 
 procedure Tfrmmquery2.TreeMouseDownDER(Sender: TObject; Button: TMouseButton;
@@ -9054,45 +9734,10 @@ end;
 procedure Tfrmmquery2.DERSendSQL(Sender: TObject; const ASQL: string; ARunNow: Boolean);
 var
   EngineIdx: Integer;
-  QTab: TMQueryQueryTab;
 begin
   if Trim(ASQL) = '' then Exit;
   EngineIdx := TMQueryDERPanel(Sender).Tag;
-
-  case EngineIdx of
-    0: begin
-         pgMain.ActivePage := tsMysql;
-         edSQL.Lines.Text := ASQL;
-         if not ARunNow then begin pgMysql.ActivePage := tbSQL; edSQL.SetFocus; Exit; end;
-       end;
-    1: begin
-         pgMain.ActivePage := tsPostgree;
-         edSQLPost.Lines.Text := ASQL;
-         if not ARunNow then begin pcPostgree.ActivePage := tsSQLPostgreSQL; edSQLPost.SetFocus; Exit; end;
-       end;
-    2: begin
-         pgMain.ActivePage := tsSqlite;
-         edSQL1.Lines.Text := ASQL;
-         if not ARunNow then begin pgSQLite.ActivePage := tbSQL1; edSQL1.SetFocus; Exit; end;
-       end;
-    3: begin
-         pgMain.ActivePage := tsMSSQL;
-         edSQLMSSQL.Lines.Text := ASQL;
-         if not ARunNow then begin if pcMSSQL <> nil then pcMSSQL.ActivePage := tsSQLMSSQL; edSQLMSSQL.SetFocus; Exit; end;
-       end;
-    4: begin
-         pgMain.ActivePage := tsOracle;
-         edSQLOracle.Lines.Text := ASQL;
-         if not ARunNow then begin if pcOracle <> nil then pcOracle.ActivePage := tsSQLOracle; edSQLOracle.SetFocus; Exit; end;
-       end;
-  end;
-
-  if ARunNow then
-  begin
-    QTab := NovaConsulta(EngineIdx, ASQL);
-    if QTab <> nil then
-      QTab.Execute;
-  end;
+  EnviarSQLParaDER(EngineIdx, ASQL, ARunNow, not ARunNow);
 end;
 
-end.
+end.

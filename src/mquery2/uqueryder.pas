@@ -7,7 +7,7 @@ interface
 uses
   Classes, SysUtils, Math, Types, Contnrs,
   Forms, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls, Menus, Dialogs,
-  LCLType, SynEdit, SynHighlighterSQL, ZConnection, ZDataset, ZDbcIntfs,
+  Buttons, LCLType, SynEdit, SynHighlighterSQL, ZConnection, ZDataset, ZDbcIntfs,
   Printers, PrintersDlgs;
 
 type
@@ -63,6 +63,7 @@ type
   end;
 
   TDERExecuteSQLCallback = procedure(Sender: TObject; const ASQL: string; ARunNow: Boolean) of object;
+  TDERAnalyzeSQLCallback = procedure(Sender: TObject; const ASQL: string) of object;
 
   { TMQueryDERPanel }
 
@@ -75,7 +76,9 @@ type
     FCbJoinType: TComboBox;
     FLblJoinHint: TLabel;
     FLblStatus: TLabel;
-    FBtnSendSQL: TButton;
+    FBtnOpenSQL: TButton;
+    FBtnSaveSQL: TButton;
+    FBtnAnalyzeSQL: TButton;
     FBtnRunSQL: TButton;
     FBtnArrange: TButton;
     FBtnPrint: TButton;
@@ -89,7 +92,17 @@ type
     FBottomBar: TPanel;
     FSQLEditor: TSynEdit;
     FSQLHighlighter: TSynSQLSyn;
+    FOpenDialog: TOpenDialog;
+    FSaveDialog: TSaveDialog;
+    FLeftAIPanel: TPanel;
+    FLeftAISplitter: TSplitter;
+    FLeftAIMemo: TMemo;
+    FLeftAIQuestionLbl: TLabel;
+    FBtnApplyAIFix: TButton;
+    FBtnCloseAI: TButton;
+    FSuggestedAISQL: string;
     FOnSendSQL: TDERExecuteSQLCallback;
+    FOnAnalyzeSQL: TDERAnalyzeSQLCallback;
 
     FTables: TObjectList;
     FEdges: TObjectList;
@@ -133,9 +146,17 @@ type
     procedure CanvasDragDrop(Sender, Source: TObject; X, Y: Integer);
 
     procedure CbJoinTypeChange(Sender: TObject);
-    procedure BtnSendSQLClick(Sender: TObject);
+    procedure BtnOpenSQLClick(Sender: TObject);
+    procedure BtnSaveSQLClick(Sender: TObject);
+    procedure BtnAnalyzeSQLClick(Sender: TObject);
+    procedure BtnApplyAIFixClick(Sender: TObject);
+    procedure BtnCloseAIClick(Sender: TObject);
     procedure BtnRunSQLClick(Sender: TObject);
+    procedure SQLEditorKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure BtnArrangeClick(Sender: TObject);
+    function RenderDERBitmap: TBitmap;
+    procedure PrintDER;
+    procedure ExportDERImage;
     procedure BtnPrintClick(Sender: TObject);
     procedure BtnClearClick(Sender: TObject);
     procedure BtnZoomOutClick(Sender: TObject);
@@ -160,7 +181,13 @@ type
     procedure RemoveTable(ANode: TDERTableNode);
     procedure ClearDER;
     procedure ArrangeTables;
+    procedure SetSQLText(const ASQL: string; AFocus: Boolean = True);
+    function GetSQLText: string;
+    function DescribeDERContext: string;
+    procedure ShowAIAnalysis(const AExplanation, ASuggestedSQL: string; ANeedsFix: Boolean);
+    procedure HideAIAnalysis;
     property OnSendSQL: TDERExecuteSQLCallback read FOnSendSQL write FOnSendSQL;
+    property OnAnalyzeSQL: TDERAnalyzeSQLCallback read FOnAnalyzeSQL write FOnAnalyzeSQL;
     property SQLEditor: TSynEdit read FSQLEditor;
   end;
 
@@ -264,7 +291,8 @@ constructor TMQueryDERPanel.CreateForEngine(AOwner: TComponent;
   AEngineIndex: Integer; AConnection: TZConnection; const ASchema: string);
 var
   MI: TMenuItem;
-  LblTitle: TLabel;
+  LblTitle, AILbl: TLabel;
+  AIHdr, AIFtr: TPanel;
 begin
   inherited Create(AOwner);
   FEngineIndex := AEngineIndex;
@@ -324,8 +352,8 @@ begin
 
   FBtnPrint := TButton.Create(FToolbar);
   FBtnPrint.Parent := FToolbar;
-  FBtnPrint.Caption := 'Imprimir DER...';
-  FBtnPrint.SetBounds(390, 6, 104, 25);
+  FBtnPrint.Caption := 'Exportar DER...';
+  FBtnPrint.SetBounds(390, 6, 108, 25);
   FBtnPrint.OnClick := @BtnPrintClick;
 
   FBtnClear := TButton.Create(FToolbar);
@@ -334,43 +362,55 @@ begin
   FBtnClear.SetBounds(500, 6, 68, 25);
   FBtnClear.OnClick := @BtnClearClick;
 
-  FBtnSendSQL := TButton.Create(FToolbar);
-  FBtnSendSQL.Parent := FToolbar;
-  FBtnSendSQL.Caption := 'Enviar p/ SQL';
-  FBtnSendSQL.SetBounds(578, 6, 98, 25);
-  FBtnSendSQL.OnClick := @BtnSendSQLClick;
-
-  FBtnRunSQL := TButton.Create(FToolbar);
-  FBtnRunSQL.Parent := FToolbar;
-  FBtnRunSQL.Caption := 'Executar SELECT';
-  FBtnRunSQL.SetBounds(682, 6, 112, 25);
-  FBtnRunSQL.OnClick := @BtnRunSQLClick;
-
-  // Bottom SQL Preview Panel
+  // Bottom SQL Panel (centralized SQL editor)
   FBottomPanel := TPanel.Create(Self);
   FBottomPanel.Parent := Self;
   FBottomPanel.Align := alBottom;
-  FBottomPanel.Height := 160;
+  FBottomPanel.Height := 190;
   FBottomPanel.BevelOuter := bvNone;
 
   FBottomBar := TPanel.Create(FBottomPanel);
   FBottomBar.Parent := FBottomPanel;
   FBottomBar.Align := alTop;
-  FBottomBar.Height := 24;
+  FBottomBar.Height := 34;
   FBottomBar.BevelOuter := bvNone;
   FBottomBar.Color := RGBToColor(238, 242, 246);
 
   LblTitle := TLabel.Create(FBottomBar);
   LblTitle.Parent := FBottomBar;
-  LblTitle.Caption := 'SQL SELECT gerado pelo DER';
+  LblTitle.Caption := 'SQL / Comando (DER)';
   LblTitle.Font.Style := [fsBold];
-  LblTitle.SetBounds(8, 4, 220, 16);
+  LblTitle.SetBounds(8, 9, 145, 16);
+
+  FBtnOpenSQL := TButton.Create(FBottomBar);
+  FBtnOpenSQL.Parent := FBottomBar;
+  FBtnOpenSQL.Caption := 'Abrir SQL...';
+  FBtnOpenSQL.SetBounds(160, 4, 86, 25);
+  FBtnOpenSQL.OnClick := @BtnOpenSQLClick;
+
+  FBtnSaveSQL := TButton.Create(FBottomBar);
+  FBtnSaveSQL.Parent := FBottomBar;
+  FBtnSaveSQL.Caption := 'Salvar SQL...';
+  FBtnSaveSQL.SetBounds(252, 4, 88, 25);
+  FBtnSaveSQL.OnClick := @BtnSaveSQLClick;
+
+  FBtnAnalyzeSQL := TButton.Create(FBottomBar);
+  FBtnAnalyzeSQL.Parent := FBottomBar;
+  FBtnAnalyzeSQL.Caption := 'Analisar';
+  FBtnAnalyzeSQL.SetBounds(346, 4, 76, 25);
+  FBtnAnalyzeSQL.OnClick := @BtnAnalyzeSQLClick;
+
+  FBtnRunSQL := TButton.Create(FBottomBar);
+  FBtnRunSQL.Parent := FBottomBar;
+  FBtnRunSQL.Caption := 'Executar (F5)';
+  FBtnRunSQL.SetBounds(428, 4, 102, 25);
+  FBtnRunSQL.OnClick := @BtnRunSQLClick;
 
   FLblStatus := TLabel.Create(FBottomBar);
   FLblStatus.Parent := FBottomBar;
-  FLblStatus.Caption := 'Arraste ou use o menu da TreeView para adicionar tabelas ao DER.';
+  FLblStatus.Caption := 'Arraste tabelas ou digite seu SQL/comando aqui (F5 ou Ctrl+Enter executa).';
   FLblStatus.Font.Color := RGBToColor(71, 85, 105);
-  FLblStatus.SetBounds(230, 4, 650, 16);
+  FLblStatus.SetBounds(540, 9, 450, 16);
 
   FSQLHighlighter := TSynSQLSyn.Create(Self);
   FSQLEditor := TSynEdit.Create(FBottomPanel);
@@ -379,11 +419,82 @@ begin
   FSQLEditor.Highlighter := FSQLHighlighter;
   FSQLEditor.Font.Name := 'Consolas';
   FSQLEditor.Font.Size := 10;
+  FSQLEditor.OnKeyDown := @SQLEditorKeyDown;
+
+  FOpenDialog := TOpenDialog.Create(Self);
+  FOpenDialog.Title := 'Abrir arquivo SQL';
+  FOpenDialog.Filter := 'Arquivos SQL (*.sql)|*.sql|Todos os arquivos (*.*)|*.*';
+
+  FSaveDialog := TSaveDialog.Create(Self);
+  FSaveDialog.Title := 'Salvar arquivo SQL';
+  FSaveDialog.DefaultExt := 'sql';
+  FSaveDialog.Filter := 'Arquivos SQL (*.sql)|*.sql|Todos os arquivos (*.*)|*.*';
 
   FSplitter := TSplitter.Create(Self);
   FSplitter.Parent := Self;
   FSplitter.Align := alBottom;
   FSplitter.Height := 5;
+
+  // Left AI Analysis Panel (hidden until Analisar is triggered)
+  FLeftAIPanel := TPanel.Create(Self);
+  FLeftAIPanel.Parent := Self;
+  FLeftAIPanel.Align := alLeft;
+  FLeftAIPanel.Width := 340;
+  FLeftAIPanel.BevelOuter := bvNone;
+  FLeftAIPanel.Color := RGBToColor(248, 250, 252);
+  FLeftAIPanel.Visible := False;
+
+  AIHdr := TPanel.Create(FLeftAIPanel);
+  AIHdr.Parent := FLeftAIPanel;
+  AIHdr.Align := alTop;
+  AIHdr.Height := 30;
+  AIHdr.BevelOuter := bvNone;
+  AIHdr.Color := RGBToColor(226, 232, 240);
+
+  AILbl := TLabel.Create(AIHdr);
+  AILbl.Parent := AIHdr;
+  AILbl.Caption := 'Análise de FKs (IA)';
+  AILbl.Font.Style := [fsBold];
+  AILbl.SetBounds(10, 7, 260, 16);
+
+  AIFtr := TPanel.Create(FLeftAIPanel);
+  AIFtr.Parent := FLeftAIPanel;
+  AIFtr.Align := alBottom;
+  AIFtr.Height := 68;
+  AIFtr.BevelOuter := bvNone;
+  AIFtr.Color := RGBToColor(241, 245, 249);
+
+  FLeftAIQuestionLbl := TLabel.Create(AIFtr);
+  FLeftAIQuestionLbl.Parent := AIFtr;
+  FLeftAIQuestionLbl.Caption := 'Deseja que a correção seja aplicada no SQL?';
+  FLeftAIQuestionLbl.Font.Style := [fsBold];
+  FLeftAIQuestionLbl.WordWrap := True;
+  FLeftAIQuestionLbl.SetBounds(10, 6, 320, 26);
+
+  FBtnApplyAIFix := TButton.Create(AIFtr);
+  FBtnApplyAIFix.Parent := AIFtr;
+  FBtnApplyAIFix.Caption := 'Sim, corrigir';
+  FBtnApplyAIFix.SetBounds(10, 36, 120, 25);
+  FBtnApplyAIFix.OnClick := @BtnApplyAIFixClick;
+
+  FBtnCloseAI := TButton.Create(AIFtr);
+  FBtnCloseAI.Parent := AIFtr;
+  FBtnCloseAI.Caption := 'Fechar';
+  FBtnCloseAI.SetBounds(138, 36, 90, 25);
+  FBtnCloseAI.OnClick := @BtnCloseAIClick;
+
+  FLeftAIMemo := TMemo.Create(FLeftAIPanel);
+  FLeftAIMemo.Parent := FLeftAIPanel;
+  FLeftAIMemo.Align := alClient;
+  FLeftAIMemo.ReadOnly := True;
+  FLeftAIMemo.ScrollBars := ssVertical;
+  FLeftAIMemo.WordWrap := True;
+
+  FLeftAISplitter := TSplitter.Create(Self);
+  FLeftAISplitter.Parent := Self;
+  FLeftAISplitter.Align := alLeft;
+  FLeftAISplitter.Width := 5;
+  FLeftAISplitter.Visible := False;
 
   // Center Diagram ScrollBox + PaintBox
   FScroll := TScrollBox.Create(Self);
@@ -1558,16 +1669,142 @@ begin
     RemoveTable(FSelectedTable);
 end;
 
-procedure TMQueryDERPanel.BtnSendSQLClick(Sender: TObject);
+procedure TMQueryDERPanel.SetSQLText(const ASQL: string; AFocus: Boolean);
 begin
-  if Assigned(FOnSendSQL) then
-    FOnSendSQL(Self, FSQLEditor.Lines.Text, False);
+  if FSQLEditor = nil then Exit;
+  FSQLEditor.Lines.Text := ASQL;
+  if AFocus and FSQLEditor.CanFocus then
+    FSQLEditor.SetFocus;
+end;
+
+function TMQueryDERPanel.GetSQLText: string;
+begin
+  if FSQLEditor = nil then
+    Result := ''
+  else if Trim(FSQLEditor.SelText) <> '' then
+    Result := FSQLEditor.SelText
+  else
+    Result := FSQLEditor.Lines.Text;
+end;
+
+procedure TMQueryDERPanel.BtnOpenSQLClick(Sender: TObject);
+begin
+  if (FOpenDialog <> nil) and FOpenDialog.Execute then
+    FSQLEditor.Lines.LoadFromFile(FOpenDialog.FileName);
+end;
+
+procedure TMQueryDERPanel.BtnSaveSQLClick(Sender: TObject);
+begin
+  if (FSaveDialog <> nil) and FSaveDialog.Execute then
+    FSQLEditor.Lines.SaveToFile(FSaveDialog.FileName);
+end;
+
+procedure TMQueryDERPanel.BtnAnalyzeSQLClick(Sender: TObject);
+begin
+  if Assigned(FOnAnalyzeSQL) then
+    FOnAnalyzeSQL(Self, GetSQLText);
+end;
+
+procedure TMQueryDERPanel.BtnApplyAIFixClick(Sender: TObject);
+begin
+  if Trim(FSuggestedAISQL) <> '' then
+  begin
+    FSQLEditor.Lines.Text := FSuggestedAISQL;
+    if FSQLEditor.CanFocus then
+      FSQLEditor.SetFocus;
+  end;
+  HideAIAnalysis;
+end;
+
+procedure TMQueryDERPanel.BtnCloseAIClick(Sender: TObject);
+begin
+  HideAIAnalysis;
+end;
+
+function TMQueryDERPanel.DescribeDERContext: string;
+var
+  SL: TStringList;
+  I, J: Integer;
+  T: TDERTableNode;
+  Col: TDERColumnItem;
+  FK: TDERForeignKeyInfo;
+  E: TDERJoinEdge;
+  ColsStr: string;
+begin
+  SL := TStringList.Create;
+  try
+    if FTables.Count > 0 then
+    begin
+      SL.Add('Tabelas no DER:');
+      for I := 0 to FTables.Count - 1 do
+      begin
+        T := TDERTableNode(FTables[I]);
+        ColsStr := '';
+        for J := 0 to T.Columns.Count - 1 do
+        begin
+          Col := TDERColumnItem(T.Columns[J]);
+          if ColsStr <> '' then ColsStr := ColsStr + ', ';
+          ColsStr := ColsStr + Col.Name;
+          if Col.IsPK then ColsStr := ColsStr + ' [PK]';
+          if Col.IsFK then ColsStr := ColsStr + ' [FK]';
+        end;
+        SL.Add(Format('- %s (alias %s): %s', [T.FullName, T.Alias, ColsStr]));
+        for J := 0 to T.ForeignKeys.Count - 1 do
+        begin
+          FK := TDERForeignKeyInfo(T.ForeignKeys[J]);
+          SL.Add(Format('  FK %s: %s.%s -> %s.%s',
+            [FK.ConstraintName, T.TableName, FK.ColumnName, FK.RefTable, FK.RefColumn]));
+        end;
+      end;
+    end;
+    if FEdges.Count > 0 then
+    begin
+      SL.Add('Vínculos desenhados no DER:');
+      for I := 0 to FEdges.Count - 1 do
+      begin
+        E := TDERJoinEdge(FEdges[I]);
+        SL.Add(Format('- %s (%s.%s = %s.%s)',
+          [JoinTypeKeyword(E.JoinType), E.SourceTable.Alias, E.SourceColumn,
+           E.TargetTable.Alias, E.TargetColumn]));
+      end;
+    end;
+    Result := SL.Text;
+  finally
+    SL.Free;
+  end;
+end;
+
+procedure TMQueryDERPanel.ShowAIAnalysis(const AExplanation, ASuggestedSQL: string;
+  ANeedsFix: Boolean);
+begin
+  FSuggestedAISQL := Trim(ASuggestedSQL);
+  FLeftAIMemo.Lines.Text := AExplanation;
+  FLeftAIQuestionLbl.Visible := ANeedsFix and (FSuggestedAISQL <> '');
+  FBtnApplyAIFix.Visible := ANeedsFix and (FSuggestedAISQL <> '');
+  FLeftAIPanel.Visible := True;
+  FLeftAISplitter.Visible := True;
+end;
+
+procedure TMQueryDERPanel.HideAIAnalysis;
+begin
+  FLeftAIPanel.Visible := False;
+  FLeftAISplitter.Visible := False;
 end;
 
 procedure TMQueryDERPanel.BtnRunSQLClick(Sender: TObject);
 begin
   if Assigned(FOnSendSQL) then
-    FOnSendSQL(Self, FSQLEditor.Lines.Text, True);
+    FOnSendSQL(Self, GetSQLText, True);
+end;
+
+procedure TMQueryDERPanel.SQLEditorKeyDown(Sender: TObject; var Key: Word;
+  Shift: TShiftState);
+begin
+  if (Key = VK_F5) or ((Key = VK_RETURN) and (ssCtrl in Shift)) then
+  begin
+    Key := 0;
+    BtnRunSQLClick(Self);
+  end;
 end;
 
 procedure TMQueryDERPanel.BtnArrangeClick(Sender: TObject);
@@ -1575,39 +1812,39 @@ begin
   ArrangeTables;
 end;
 
-procedure TMQueryDERPanel.BtnPrintClick(Sender: TObject);
+function TMQueryDERPanel.RenderDERBitmap: TBitmap;
+var
+  I, MaxX, MaxY: Integer;
+  T: TDERTableNode;
+begin
+  MaxX := 600;
+  MaxY := 400;
+  for I := 0 to FTables.Count - 1 do
+  begin
+    T := TDERTableNode(FTables[I]);
+    MaxX := Max(MaxX, T.X + T.Width + 40);
+    MaxY := Max(MaxY, T.Y + T.TotalHeight + 40);
+  end;
+
+  Result := TBitmap.Create;
+  Result.SetSize(MaxX, MaxY + 40);
+  DrawDER(Result.Canvas, 'DER — Relacionamentos e Consulta SELECT');
+end;
+
+procedure TMQueryDERPanel.PrintDER;
 var
   Dlg: TPrintDialog;
   Bmp: TBitmap;
-  I, MaxX, MaxY, PrintW, PrintH: Integer;
-  T: TDERTableNode;
+  PrintW, PrintH: Integer;
   Scale: Double;
   DstR: TRect;
 begin
-  if FTables.Count = 0 then
-  begin
-    ShowMessage('Adicione pelo menos uma tabela ao DER antes de imprimir.');
-    Exit;
-  end;
-
   Dlg := TPrintDialog.Create(Self);
   try
     if not Dlg.Execute then Exit;
 
-    MaxX := 600;
-    MaxY := 400;
-    for I := 0 to FTables.Count - 1 do
-    begin
-      T := TDERTableNode(FTables[I]);
-      MaxX := Max(MaxX, T.X + T.Width + 40);
-      MaxY := Max(MaxY, T.Y + T.TotalHeight + 40);
-    end;
-
-    Bmp := TBitmap.Create;
+    Bmp := RenderDERBitmap;
     try
-      Bmp.SetSize(MaxX, MaxY + 40);
-      DrawDER(Bmp.Canvas, 'DER — Relacionamentos e Consulta SELECT');
-
       Printer.Title := 'DER - MQuery2';
       Printer.BeginDoc;
       try
@@ -1628,6 +1865,176 @@ begin
     end;
   finally
     Dlg.Free;
+  end;
+end;
+
+procedure TMQueryDERPanel.ExportDERImage;
+var
+  Dlg: TSaveDialog;
+  Bmp: TBitmap;
+  PNG: TPortableNetworkGraphic;
+  JPG: TJPEGImage;
+  Ext: string;
+begin
+  Dlg := TSaveDialog.Create(Self);
+  try
+    Dlg.Title := 'Salvar imagem do DER';
+    Dlg.DefaultExt := 'png';
+    Dlg.Filter := 'Imagem PNG (*.png)|*.png|Imagem JPEG (*.jpg;*.jpeg)|*.jpg;*.jpeg|Bitmap (*.bmp)|*.bmp';
+    Dlg.Options := Dlg.Options + [ofOverwritePrompt];
+    if not Dlg.Execute then Exit;
+
+    Bmp := RenderDERBitmap;
+    try
+      Ext := LowerCase(ExtractFileExt(Dlg.FileName));
+      if (Ext = '.jpg') or (Ext = '.jpeg') then
+      begin
+        JPG := TJPEGImage.Create;
+        try
+          JPG.Assign(Bmp);
+          JPG.CompressionQuality := 95;
+          JPG.SaveToFile(Dlg.FileName);
+        finally
+          JPG.Free;
+        end;
+      end
+      else if Ext = '.bmp' then
+        Bmp.SaveToFile(Dlg.FileName)
+      else
+      begin
+        PNG := TPortableNetworkGraphic.Create;
+        try
+          PNG.Assign(Bmp);
+          PNG.SaveToFile(Dlg.FileName);
+        finally
+          PNG.Free;
+        end;
+      end;
+    finally
+      Bmp.Free;
+    end;
+
+    ShowMessage('Imagem do DER salva em:' + LineEnding + Dlg.FileName);
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TMQueryDERPanel.BtnPrintClick(Sender: TObject);
+  function MakePrinterIcon: TBitmap;
+  begin
+    Result := TBitmap.Create;
+    Result.SetSize(32, 32);
+    with Result.Canvas do
+    begin
+      Brush.Color := clBtnFace;
+      FillRect(0, 0, 32, 32);
+      // Papel superior
+      Pen.Color := RGBToColor(51, 65, 85);
+      Brush.Color := clWhite;
+      Rectangle(8, 3, 24, 12);
+      // Corpo da impressora
+      Brush.Color := RGBToColor(71, 85, 105);
+      RoundRect(3, 10, 29, 23, 4, 4);
+      // Folha saindo
+      Brush.Color := clWhite;
+      Rectangle(8, 18, 24, 29);
+      Pen.Color := RGBToColor(148, 163, 184);
+      MoveTo(11, 22); LineTo(21, 22);
+      MoveTo(11, 25); LineTo(19, 25);
+    end;
+    Result.Transparent := True;
+    Result.TransparentColor := clBtnFace;
+  end;
+
+  function MakeImageIcon: TBitmap;
+  begin
+    Result := TBitmap.Create;
+    Result.SetSize(32, 32);
+    with Result.Canvas do
+    begin
+      Brush.Color := clBtnFace;
+      FillRect(0, 0, 32, 32);
+      // Moldura
+      Pen.Color := RGBToColor(30, 64, 175);
+      Brush.Color := RGBToColor(219, 234, 254);
+      RoundRect(3, 4, 29, 28, 4, 4);
+      // Sol
+      Pen.Color := RGBToColor(234, 179, 8);
+      Brush.Color := RGBToColor(250, 204, 21);
+      Ellipse(8, 8, 14, 14);
+      // Montanhas
+      Pen.Color := RGBToColor(22, 163, 74);
+      Brush.Color := RGBToColor(34, 197, 94);
+      Polygon([Point(5, 25), Point(13, 15), Point(19, 22), Point(23, 17), Point(27, 25)]);
+    end;
+    Result.Transparent := True;
+    Result.TransparentColor := clBtnFace;
+  end;
+
+var
+  Frm: TForm;
+  LblTitle: TLabel;
+  BtnImprimir, BtnImagem: TBitBtn;
+  BtnCancel: TButton;
+  IcoPrint, IcoImg: TBitmap;
+begin
+  if FTables.Count = 0 then
+  begin
+    ShowMessage('Adicione pelo menos uma tabela ao DER antes de exportar.');
+    Exit;
+  end;
+
+  Frm := TForm.CreateNew(Self);
+  IcoPrint := MakePrinterIcon;
+  IcoImg := MakeImageIcon;
+  try
+    Frm.Caption := 'Exportar DER';
+    Frm.Width := 380;
+    Frm.Height := 210;
+    Frm.Position := poScreenCenter;
+    Frm.BorderStyle := bsDialog;
+
+    LblTitle := TLabel.Create(Frm);
+    LblTitle.Parent := Frm;
+    LblTitle.Caption := 'Escolha como deseja exportar o diagrama DER:';
+    LblTitle.Font.Style := [fsBold];
+    LblTitle.SetBounds(18, 16, 340, 20);
+
+    BtnImprimir := TBitBtn.Create(Frm);
+    BtnImprimir.Parent := Frm;
+    BtnImprimir.Caption := 'Imprimir';
+    BtnImprimir.Glyph.Assign(IcoPrint);
+    BtnImprimir.Layout := blGlyphTop;
+    BtnImprimir.Margin := 8;
+    BtnImprimir.Spacing := 6;
+    BtnImprimir.SetBounds(28, 50, 148, 88);
+    BtnImprimir.ModalResult := mrYes;
+
+    BtnImagem := TBitBtn.Create(Frm);
+    BtnImagem.Parent := Frm;
+    BtnImagem.Caption := 'Gerar Imagem';
+    BtnImagem.Glyph.Assign(IcoImg);
+    BtnImagem.Layout := blGlyphTop;
+    BtnImagem.Margin := 8;
+    BtnImagem.Spacing := 6;
+    BtnImagem.SetBounds(198, 50, 148, 88);
+    BtnImagem.ModalResult := mrNo;
+
+    BtnCancel := TButton.Create(Frm);
+    BtnCancel.Parent := Frm;
+    BtnCancel.Caption := 'Cancelar';
+    BtnCancel.ModalResult := mrCancel;
+    BtnCancel.SetBounds(266, 158, 88, 28);
+
+    case Frm.ShowModal of
+      mrYes: PrintDER;
+      mrNo:  ExportDERImage;
+    end;
+  finally
+    IcoPrint.Free;
+    IcoImg.Free;
+    Frm.Free;
   end;
 end;
 
