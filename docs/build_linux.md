@@ -18,8 +18,8 @@ Baixe o pacote da [página de releases](https://github.com/marcelomaurin/MNote2/
 e instale com o `apt`, que resolve as dependências (GTK2 e SQLite):
 
 ```bash
-sudo apt install ./mnote2-2.79_amd64.deb     # PC x86_64
-sudo apt install ./mnote2-2.79_arm64.deb     # ARM 64 bits
+sudo apt install ./mnote2-2.80_amd64.deb     # PC x86_64
+sudo apt install ./mnote2-2.80_arm64.deb     # ARM 64 bits
 ```
 
 O pacote instala:
