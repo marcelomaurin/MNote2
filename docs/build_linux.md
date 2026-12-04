@@ -7,6 +7,11 @@ O MNote2 é distribuído no Linux como pacote `.deb` para duas arquiteturas:
 | `amd64` | `mnote2-<versão>_amd64.deb` | PCs e notebooks x86_64 com Debian, Ubuntu, Mint |
 | `arm64` | `mnote2-<versão>_arm64.deb` | Raspberry Pi 4/5 (Raspberry Pi OS 64 bits), Orange Pi, servidores ARM |
 
+Requisito: glibc 2.35 ou superior — Ubuntu 22.04+, Debian 12+, Linux Mint 21+
+ou Raspberry Pi OS "bookworm" 64 bits. Os binários são compilados no Ubuntu
+22.04 e não rodam em sistemas mais antigos (Debian 11, Raspberry Pi OS
+"bullseye"); nesses casos, compile localmente (veja abaixo).
+
 ## Instalação
 
 Baixe o pacote da [página de releases](https://github.com/marcelomaurin/MNote2/releases/latest)

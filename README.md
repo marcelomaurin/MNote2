@@ -35,6 +35,8 @@ Linux nativas e publicados na [página de releases](https://github.com/marceloma
 | `mnote2-2.79_amd64.deb` | PCs Linux x86_64 (Debian, Ubuntu, Mint…) |
 | `mnote2-2.79_arm64.deb` | ARM 64 bits (Raspberry Pi 4/5 com SO 64 bits, Orange Pi…) |
 
+Requer Ubuntu 22.04+, Debian 12+ ou Raspberry Pi OS "bookworm" (64 bits).
+
 ```bash
 sudo apt install ./mnote2-2.79_amd64.deb   # ou ./mnote2-2.79_arm64.deb
 mnote2
