@@ -113,6 +113,8 @@ type
       out AError: string): Boolean;
     function ExecuteReplaceInFile(AParameters: TJSONObject;
       out AData: TJSONData; out AError: string): Boolean;
+    function ExecuteUpdateMemory(AParameters: TJSONObject;
+      out AData: TJSONData; out AError: string): Boolean;
     function ExecuteCreateDirectory(AParameters: TJSONObject;
       out AData: TJSONData; out AError: string): Boolean;
     function ExecuteIDECommand(const ACommand: string;
@@ -166,7 +168,8 @@ uses
   mnote_completion_types, mnote_pascal_symbol_parser, mnote_project_symbol_index,
   mnote_dependency_graph_service, aidependencygraph,
   mnote_git_read_service, mnote_build_service, mnote_diagnostics,
-  mnote_ai_system_actions, mnote_ai_trace, mnote_ai_backup;
+  mnote_ai_system_actions, mnote_ai_trace, mnote_ai_backup,
+  mnote_ai_extra_actions;
 
 function MNoteAISelectToolGroups(const AText: string): string;
 var
@@ -195,6 +198,9 @@ begin
     Result := Result + ',system';
   if Has(['servidor', 'remot', 'ssh', 'scp', 'sftp', 'host']) then
     Result := Result + ',remote';
+  if Has(['http', 'www.', 'site', 'web', 'internet', 'documenta', 'docs',
+    'pesquis', 'url']) then
+    Result := Result + ',web';
 end;
 
 function MNoteAIIsPlaceholderPath(const AValue: string): Boolean;
@@ -860,6 +866,78 @@ begin
   Action.AddParameter('path');
   FActions.Add(Action);
 
+  { ---- Executar, testar, Git, memória, plano, web, busca semântica ---- }
+  Action := TMNoteAIActionDescriptor.Create('RunProject', aaeBuildArtifact, 20000, True);
+  Action.Description := 'Executa o programa do projeto e devolve a saída. file = arquivo principal (padrão: detecta main.py / .lpi compilado); args; input = texto enviado ao teclado (use \n entre linhas, ex. "2\n3\n+"); timeout_seconds (padrão 60). Use depois de criar/alterar o código para conferir se funciona.';
+  Action.AddParameter('file');
+  Action.AddParameter('args');
+  Action.AddParameter('input');
+  Action.AddParameter('command');
+  Action.AddParameter('timeout_seconds');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('RunTests', aaeBuildArtifact, 20000, True);
+  Action.Description := 'Executa os testes do projeto (detecta pytest/unittest, npm, cargo, go, make ou .lpi de testes) e devolve o resultado. framework/command opcionais.';
+  Action.AddParameter('framework');
+  Action.AddParameter('command');
+  Action.AddParameter('timeout_seconds');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('GitStatus', aaeReadOnly, 20000, False);
+  Action.Description := 'Mostra o estado do Git do projeto (branch, arquivos alterados, resumo do diff). diff=true inclui o diff completo.';
+  Action.AddParameter('diff');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('GitCommit', aaeSourceWrite, 8000, True);
+  Action.Description := 'Faz commit no repositório Git do projeto. message obrigatório; files = lista de arquivos (padrão: todos os alterados).';
+  Action.AddParameter('message');
+  Action.AddParameter('files');
+  Action.AddParameter('add_all');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('GitBranch', aaeSourceWrite, 8000, True);
+  Action.Description := 'Lista branches (name vazio), cria uma branch (create=true, checkout=true) ou troca de branch (create=false).';
+  Action.AddParameter('name');
+  Action.AddParameter('create');
+  Action.AddParameter('checkout');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ReadProjectMemory', aaeReadOnly, 20000, False);
+  Action.Description := 'Lê a memória do projeto (MNOTE.md na raiz): convenções, comandos de build, decisões.';
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('UpdateProjectMemory', aaeSourceWrite, 4000, False);
+  Action.Description := 'Grava na memória do projeto (MNOTE.md). mode: append (padrão, acrescenta content) ou replace (substitui tudo). Registre convenções, comandos e decisões úteis para as próximas conversas.';
+  Action.AddParameter('content');
+  Action.AddParameter('mode');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ProposePlan', aaeIDEState, 4000, False);
+  Action.Description := 'Mostra ao usuário o plano (steps = lista de passos) antes de uma tarefa longa (vários arquivos ou etapas) e devolve approved=true ou o ajuste pedido (feedback).';
+  Action.AddParameter('summary');
+  Action.AddParameter('steps');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('PlanTasks', aaeIDEState, 4000, False);
+  Action.Description := 'Fatia um pedido grande (vários arquivos/etapas, ex. criar um projeto) em tarefas que o MNote2 executa e VALIDA em ordem. tasks = [{"title","description" (o que fazer, claro e específico),"acceptance_criteria","validation" (como comprovar),"validation_command" (opcional),"files_affected":[...],"subtasks":[...]}]. Inclua uma tarefa de testes automatizados. Precisa de projeto aberto (CreateProject antes). Pedido simples: faça direto, sem PlanTasks.';
+  Action.AddParameter('objective');
+  Action.AddParameter('tasks');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('SemanticSearch', aaeReadOnly, 16000, False);
+  Action.Description := 'Procura no projeto os trechos de código mais relacionados a uma pergunta em linguagem natural (ex. "onde é calculado o desconto?"). Devolve arquivo, linhas e trecho.';
+  Action.AddParameter('query');
+  Action.AddParameter('max_results');
+  Action.AddParameter('rebuild');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('WebFetch', aaeReadOnly, 16000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := 'Busca uma página de documentação na web (somente domínios liberados) e devolve o texto. url obrigatório; max_chars opcional.';
+  Action.AddParameter('url');
+  Action.AddParameter('max_chars');
+  FActions.Add(Action);
+
   { Catálogo de capacidades do módulo de segurança (fail-closed): toda ação
     precisa estar registrada, senão é recusada. }
   for I := 0 to FActions.Count - 1 do
@@ -869,6 +947,7 @@ begin
     else if Pos('Remote', Action.Name) = 1 then Action.Group := 'remote'
     else if SameText(Action.Name, 'RunCommand') or
       (Pos('Program', Action.Name) > 0) then Action.Group := 'system'
+    else if SameText(Action.Name, 'WebFetch') then Action.Group := 'web'
     else Action.Group := 'core';
   end;
   RegisterActionCapability('ChooseFolder', [acStateMutation]);
@@ -925,6 +1004,18 @@ begin
   RegisterActionCapability('RemoteWriteFile', [acProcessExec, acStateMutation]);
   RegisterActionCapability('RemoteReplaceInFile', [acProcessExec, acStateMutation]);
   RegisterActionCapability('RemoteCreateDirectory', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('RunProject', [acProcessExec]);
+  RegisterActionCapability('RunTests', [acProcessExec]);
+  RegisterActionCapability('GitStatus', [acProcessExec, acFileRead]);
+  RegisterActionCapability('GitCommit', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('GitBranch', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('ReadProjectMemory', [acFileRead]);
+  RegisterActionCapability('UpdateProjectMemory', [acFileWrite]);
+  RegisterActionCapability('ProposePlan', [acStateMutation]);
+  RegisterActionCapability('PlanTasks', [acStateMutation]);
+  RegisterActionCapability('SemanticSearch', [acFileRead]);
+  { WebFetch: protegido pela lista de domínios liberados e confirmação. }
+  RegisterActionCapability('WebFetch', [acFileRead]);
 
   FSafety.AllowedActions.Clear;
   for I := 0 to FActions.Count - 1 do
@@ -2666,6 +2757,7 @@ begin
   if Pos('database', Groups) = 0 then Missing := Missing + ' database (bancos de dados, SQL, gráficos, exportação);';
   if Pos('system', Groups) = 0 then Missing := Missing + ' system (comandos do sistema, instalar/remover programas);';
   if Pos('remote', Groups) = 0 then Missing := Missing + ' remote (servidores SSH);';
+  if Pos('web', Groups) = 0 then Missing := Missing + ' web (consultar documentação em sites liberados);';
   if (Missing <> '') and not AReadOnlyOnly then
     Result := Result + #10'Outros grupos, sob pedido com {"action":"ListTools","parameters":{"group":"nome"}}:' + Missing;
 end;
@@ -2766,6 +2858,32 @@ begin
     Exit;
   end;
   try
+    { O MNote2 conhece as pastas do projeto: se a IA informar só o nome do
+      arquivo (ou a pasta errada), procura o arquivo existente. }
+    if (Parameters <> nil) and (SameText(Descriptor.Name, 'ReadFile') or
+      SameText(Descriptor.Name, 'ReplaceInFile') or
+      SameText(Descriptor.Name, 'FileOutline') or
+      SameText(Descriptor.Name, 'OpenInEditor') or
+      (SameText(Descriptor.Name, 'WriteFile') and
+       JSONBoolean(Parameters, 'overwrite', False))) and
+      (Trim(JSONString(Parameters, 'path', '')) <> '') then
+    begin
+      PVal := MNoteAIResolveExistingRelative(FRootPath,
+        JSONString(Parameters, 'path', ''));
+      if PVal <> '' then
+      begin
+        LogResult(Descriptor.Name + ' (caminho ' + JSONString(Parameters,
+          'path', '') + ' → ' + PVal + ')', ARole, True, False, '');
+        Parameters.Strings['path'] := PVal;
+      end;
+    end;
+    if (Parameters <> nil) and SameText(Descriptor.Name, 'RunProject') and
+      (Trim(JSONString(Parameters, 'file', '')) <> '') then
+    begin
+      PVal := MNoteAIResolveExistingRelative(FRootPath,
+        JSONString(Parameters, 'file', ''));
+      if PVal <> '' then Parameters.Strings['file'] := PVal;
+    end;
     SafetyParams := TStringList.Create;
     try
       if Parameters <> nil then
@@ -2782,7 +2900,13 @@ begin
             SameText(PName, 'notes') or SameText(PName, 'acceptance_criteria') or
             SameText(PName, 'files_affected') or SameText(PName, 'command') or
             SameText(PName, 'sql') or SameText(PName, 'password') or
-            SameText(PName, 'host') or SameText(PName, 'title') then
+            SameText(PName, 'host') or SameText(PName, 'title') or
+            SameText(PName, 'url') or SameText(PName, 'files') or
+            SameText(PName, 'input') or SameText(PName, 'args') or
+            SameText(PName, 'message') or SameText(PName, 'query') or
+            SameText(PName, 'steps') or SameText(PName, 'summary') or
+            SameText(PName, 'question') or SameText(PName, 'tasks') or
+            SameText(PName, 'objective') then
             Continue;
           { Caminhos remotos não são caminhos locais. }
           if (Pos('Remote', Descriptor.Name) = 1) and SameText(PName, 'path') then
@@ -2869,6 +2993,51 @@ begin
         Result := ExecuteReplaceInFile(Parameters, ResultData, AError)
       else if SameText(Descriptor.Name, 'CreateDirectory') then
         Result := ExecuteCreateDirectory(Parameters, ResultData, AError)
+      else if SameText(Descriptor.Name, 'AskUser') and
+        MNoteAIAutoAnswerFromProject(FRootPath,
+          JSONString(Parameters, 'question', ''), PVal) then
+      begin
+        ResultData := TJSONObject.Create(['answer', PVal, 'answered_by',
+          'MNote2', 'note', 'O usuário não foi incomodado: a informação vem do projeto.']);
+        Result := True;
+      end
+      else if SameText(Descriptor.Name, 'ReadProjectMemory') then
+      begin
+        PVal := MNoteAIReadProjectMemory(FRootPath, 20000);
+        if PVal = '' then
+          ResultData := TJSONObject.Create(['exists', False, 'path',
+            MNoteAIProjectMemoryFile(FRootPath), 'note',
+            'MNOTE.md ainda não existe; crie com UpdateProjectMemory.'])
+        else
+          ResultData := TJSONObject.Create(['exists', True, 'content', PVal]);
+        Result := True;
+      end
+      else if SameText(Descriptor.Name, 'UpdateProjectMemory') then
+        Result := ExecuteUpdateMemory(Parameters, ResultData, AError)
+      else if SameText(Descriptor.Name, 'ProposePlan') then
+        Result := ExecuteIDECommand('ProposePlan', Parameters, ResultData, AError)
+      else if SameText(Descriptor.Name, 'PlanTasks') then
+        Result := ExecuteIDECommand('PlanTasks', Parameters, ResultData, AError)
+      else if SameText(Descriptor.Name, 'RunProject') then
+        Result := MNoteAIRunProject(FProcess, Parameters, FRootPath, ResultData,
+          Truncated, AError)
+      else if SameText(Descriptor.Name, 'RunTests') then
+        Result := MNoteAIRunTests(FProcess, Parameters, FRootPath, ResultData,
+          Truncated, AError)
+      else if SameText(Descriptor.Name, 'GitStatus') then
+        Result := MNoteAIGitStatus(FProcess, Parameters, FRootPath, ResultData,
+          Truncated, AError)
+      else if SameText(Descriptor.Name, 'GitCommit') then
+        Result := MNoteAIGitCommit(FProcess, Parameters, FRootPath, ResultData,
+          Truncated, AError)
+      else if SameText(Descriptor.Name, 'GitBranch') then
+        Result := MNoteAIGitBranch(FProcess, Parameters, FRootPath, ResultData,
+          Truncated, AError)
+      else if SameText(Descriptor.Name, 'SemanticSearch') then
+        Result := MNoteAISemanticSearch(Parameters, FRootPath, ResultData,
+          Truncated, AError)
+      else if SameText(Descriptor.Name, 'WebFetch') then
+        Result := MNoteAIWebFetch(Parameters, ResultData, Truncated, AError)
       else if SameText(Descriptor.Name, 'CreateSubtask') then
       begin
         if JSONString(Parameters, 'parent_id', '') = '' then
@@ -2908,6 +3077,46 @@ begin
     ResultData.Free;
     RequestData.Free;
   end;
+end;
+
+function TMNoteAIActionExecutor.ExecuteUpdateMemory(AParameters: TJSONObject;
+  out AData: TJSONData; out AError: string): Boolean;
+var
+  FileName, Current, Content, Mode, Ignored: string;
+  Request: TJSONObject;
+begin
+  Result := False;
+  AData := nil;
+  AError := '';
+  Content := JSONString(AParameters, 'content', '');
+  if Trim(Content) = '' then
+  begin
+    AError := 'content é obrigatório.';
+    Exit;
+  end;
+  if not ResolveWritablePath('MNOTE.md', FileName, AError) then Exit;
+  Mode := LowerCase(Trim(JSONString(AParameters, 'mode', 'append')));
+  Current := '';
+  if FileExists(FileName) then
+    FileToText(FileName, Current, Ignored);
+  MNoteAIBackupFile(FileName);
+  if (Mode = 'replace') or (Trim(Current) = '') then
+  begin
+    if (Mode <> 'replace') and (Pos('# ', Content) <> 1) then
+      Content := '# Memória do projeto (MNote2)' + LineEnding + LineEnding + Content;
+  end
+  else
+    Content := TrimRight(Current) + LineEnding + LineEnding + Content;
+  if not TextToFile(FileName, Content + LineEnding, AError) then Exit;
+  Request := TJSONObject.Create(['path', FileName]);
+  try
+    NotifyIDE('FileChanged', Request);
+  finally
+    Request.Free;
+  end;
+  AData := TJSONObject.Create(['path', FileName, 'mode', Mode,
+    'chars', Length(Content)]);
+  Result := True;
 end;
 
 procedure TMNoteAIActionExecutor.Cancel;

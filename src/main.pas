@@ -344,6 +344,9 @@ type
     FPendingAIQuestion: string;
     FPendingAIInputWasVoice: Boolean;
     FAIAutoApprove: Boolean;
+    FPendingImageFile: string;
+    FStartTasksAfterAI: Boolean;
+    FAIImageButton: TButton;
     { Ação de código em andamento e última sugestão da IA (para "Implementar"). }
     FPendingCodeAction: TMNoteAICodeAction;
     FPendingCodeActionActive: Boolean;
@@ -448,6 +451,13 @@ type
     procedure CommandAICompletion(Sender: TObject);
     procedure CommandAIProposeChange(Sender: TObject);
     procedure CommandAIStop(Sender: TObject);
+    procedure CommandAIEvaluate(Sender: TObject);
+    procedure CommandAIAttachImage(Sender: TObject);
+    function ShowAIDiffPreview(ADescriptor: TMNoteAIActionDescriptor;
+      AParameters: TJSONObject): Integer;
+    function AIProposePlan(AParams, AOutput: TJSONObject; out AError: string): Boolean;
+    function AIPlanTasks(AParams, AOutput: TJSONObject; out AError: string): Boolean;
+    procedure StartTasksAutoRunAsync(Data: PtrInt);
     procedure CommandAIProfiles(Sender: TObject);
     procedure CommandAIComponentsLab(Sender: TObject);
     procedure OpenInventoryFile(Sender: TObject; const AFileName: string);
@@ -558,7 +568,8 @@ implementation
 
 uses
   Sobre, base, ZDataset, DateUtils, aidb_types, ZConnection, uquerychart,
-  mnote_ai_system_actions, mnote_ai_backup;
+  mnote_ai_system_actions, mnote_ai_backup, mnote_ai_extra_actions,
+  SynHighlighterDiff;
 
 { -------------------------------------------------------------------- }
 {  Helper para extrair texto de DOC/DOCX/PDF                           }
@@ -1635,6 +1646,10 @@ begin
     @CommandAIImplementLastSuggestion);
   FCommandRegistry.RegisterCommand('ai.stop', 'Parar IA', 'IA', 0,
     @CommandAIStop);
+  FCommandRegistry.RegisterCommand('ai.evaluate',
+    'Avaliar a IA principal (bateria de testes)', 'IA', 0, @CommandAIEvaluate);
+  FCommandRegistry.RegisterCommand('ai.attach_image',
+    'Anexar imagem à pergunta da IA', 'IA', 0, @CommandAIAttachImage);
   FCommandRegistry.RegisterCommand('ai.profiles', 'Configurar IAs',
     'IA', 0, @CommandAIProfiles);
   FCommandRegistry.RegisterCommand('ai.components_lab', 'AI Components Lab',
@@ -1702,6 +1717,14 @@ begin
   FAIStopItem.Enabled := False;
   FAIStopItem.OnClick := @CommandAIStop;
   AIMenu.Add(FAIStopItem);
+  AIRedoItem := TMenuItem.Create(Self);
+  AIRedoItem.Caption := 'Anexar imagem à pergunta...';
+  AIRedoItem.OnClick := @CommandAIAttachImage;
+  AIMenu.Add(AIRedoItem);
+  AIRedoItem := TMenuItem.Create(Self);
+  AIRedoItem.Caption := 'Avaliar a IA principal';
+  AIRedoItem.OnClick := @CommandAIEvaluate;
+  AIMenu.Add(AIRedoItem);
   AILabItem := TMenuItem.Create(Self);
   AILabItem.Caption := 'AI Components Lab';
   AILabItem.ImageIndex := MNOTE_ICON_LAB;
@@ -2617,6 +2640,335 @@ begin
   end;
 end;
 
+function AIJSONString(AObject: TJSONObject; const AName,
+  ADefault: string): string; forward;
+
+procedure TfrmMNote.CommandAIEvaluate(Sender: TObject);
+begin
+  if MNoteAI.IsBusy then
+  begin
+    MessageHint('A IA está ocupada. Aguarde ou use Parar.');
+    Exit;
+  end;
+  if MessageDlg('Avaliar a IA principal',
+    'Serão enviados 12 pedidos de teste à IA principal para medir se ela ' +
+    'escolhe a ferramenta certa (nada é executado). Pode levar alguns minutos. Continuar?',
+    mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+  FPendingAIQuestion := 'Avaliação da IA principal';
+  FPendingPlanGeneration := False;
+  FPendingSQLGeneration := False;
+  FPendingAIProposal := False;
+  if FDialogHtml <> nil then
+    FDialogHtml.SetHtmlFromStr(RenderAIStatusHTML('Avaliando a IA principal...',
+      'Bateria de 12 pedidos; acompanhe na aba Log.',
+      (FSetMain <> nil) and SameText(Trim(FSetMain.EditorTheme), 'Dark')));
+  if not MNoteAI.SendEvaluationAsync then
+    ShowMessage('Não foi possível iniciar a avaliação: ' + MNoteAI.LastError);
+end;
+
+procedure TfrmMNote.CommandAIAttachImage(Sender: TObject);
+var
+  Dlg: TOpenDialog;
+  Pic: TPicture;
+  FileName: string;
+begin
+  FileName := '';
+  if Clipboard.HasPictureFormat and
+    (MessageDlg('Anexar imagem', 'Há uma imagem na área de transferência. ' +
+      'Usar essa imagem? (Não = escolher um arquivo)', mtConfirmation,
+      [mbYes, mbNo], 0) = mrYes) then
+  begin
+    Pic := TPicture.Create;
+    try
+      Pic.Assign(Clipboard);
+      FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+        'mnote_ai_clip_' + FormatDateTime('yyyymmdd_hhnnss', Now) + '.png';
+      Pic.SaveToFile(FileName, 'png');
+    finally
+      Pic.Free;
+    end;
+  end
+  else
+  begin
+    Dlg := TOpenDialog.Create(Self);
+    try
+      Dlg.Title := 'Imagem para a IA';
+      Dlg.Filter := 'Imagens|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp|Todos|*.*';
+      if Dlg.Execute then FileName := Dlg.FileName;
+    finally
+      Dlg.Free;
+    end;
+  end;
+  if FileName = '' then Exit;
+  if SameText(ExtractFileExt(FileName), '.bmp') then
+  begin
+    Pic := TPicture.Create;
+    try
+      Pic.LoadFromFile(FileName);
+      FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+        ChangeFileExt(ExtractFileName(FileName), '.png');
+      Pic.SaveToFile(FileName, 'png');
+    finally
+      Pic.Free;
+    end;
+  end;
+  FPendingImageFile := FileName;
+  if FAIImageButton <> nil then FAIImageButton.Caption := 'Imagem ✓';
+  MessageHint('Imagem anexada: ' + ExtractFileName(FileName) +
+    '. Escreva a pergunta e envie.');
+end;
+
+function TfrmMNote.ShowAIDiffPreview(ADescriptor: TMNoteAIActionDescriptor;
+  AParameters: TJSONObject): Integer;
+var
+  Form: TForm;
+  Editor: TSynEdit;
+  Highlighter: TSynDiffSyn;
+  Bottom: TPanel;
+  Info: TLabel;
+  BtnApply, BtnAll, BtnReject: TButton;
+  PathValue, FileName, OldText, NewText, OldPart, Note: string;
+  Lines: TStringList;
+begin
+  Result := mrNo;
+  PathValue := AIJSONString(AParameters, 'path', '');
+  if ExtractFileDrive(PathValue) <> '' then FileName := PathValue
+  else FileName := IncludeTrailingPathDelimiter(MNoteAI.ProjectRoot) +
+    StringReplace(PathValue, '/', PathDelim, [rfReplaceAll]);
+  OldText := '';
+  if FileExists(FileName) then
+  begin
+    Lines := TStringList.Create;
+    try
+      Lines.LoadFromFile(FileName);
+      OldText := Lines.Text;
+    finally
+      Lines.Free;
+    end;
+  end;
+  Note := '';
+  if SameText(ADescriptor.Name, 'WriteFile') then
+  begin
+    NewText := AIJSONString(AParameters, 'content', '');
+    if OldText = '' then Note := 'Arquivo novo.';
+  end
+  else
+  begin
+    OldPart := AIJSONString(AParameters, 'old_text', '');
+    NewText := StringReplace(OldText, StringReplace(OldPart, #13#10, LineEnding, [rfReplaceAll]),
+      AIJSONString(AParameters, 'new_text', ''), [rfReplaceAll]);
+    if (OldPart = '') or (Pos(StringReplace(OldPart, #13#10, LineEnding, [rfReplaceAll]), OldText) = 0) then
+      Note := 'Atenção: o trecho old_text não foi encontrado no arquivo; a ação vai falhar.';
+  end;
+  Form := TForm.CreateNew(nil);
+  try
+    Form.Caption := 'Prévia da alteração da IA — ' + ExtractFileName(FileName);
+    Form.Position := poMainFormCenter;
+    Form.Width := 1000;
+    Form.Height := 680;
+    Bottom := TPanel.Create(Form);
+    Bottom.Parent := Form;
+    Bottom.Align := alBottom;
+    Bottom.Height := 44;
+    Bottom.BevelOuter := bvNone;
+    Info := TLabel.Create(Form);
+    Info.Parent := Bottom;
+    Info.Left := 10;
+    Info.Top := 14;
+    Info.Caption := ADescriptor.Name + ': ' + PathValue;
+    if Note <> '' then Info.Caption := Info.Caption + '   ' + Note;
+    BtnReject := TButton.Create(Form);
+    BtnReject.Parent := Bottom;
+    BtnReject.Align := alRight;
+    BtnReject.Width := 110;
+    BtnReject.Caption := 'Rejeitar';
+    BtnReject.ModalResult := mrNo;
+    BtnReject.Cancel := True;
+    BtnAll := TButton.Create(Form);
+    BtnAll.Parent := Bottom;
+    BtnAll.Align := alRight;
+    BtnAll.Width := 150;
+    BtnAll.Caption := 'Aplicar todas';
+    BtnAll.Hint := 'Aplica esta e as próximas alterações deste pedido sem prévia';
+    BtnAll.ShowHint := True;
+    BtnAll.ModalResult := mrYesToAll;
+    BtnApply := TButton.Create(Form);
+    BtnApply.Parent := Bottom;
+    BtnApply.Align := alRight;
+    BtnApply.Width := 110;
+    BtnApply.Caption := 'Aplicar';
+    BtnApply.ModalResult := mrYes;
+    BtnApply.Default := True;
+    Highlighter := TSynDiffSyn.Create(Form);
+    Editor := TSynEdit.Create(Form);
+    Editor.Parent := Form;
+    Editor.Align := alClient;
+    Editor.ReadOnly := True;
+    Editor.Highlighter := Highlighter;
+    Editor.Font.Name := 'Consolas';
+    Editor.Font.Size := 10;
+    Editor.Lines.Text := MNoteAIUnifiedDiff(OldText, NewText, PathValue, 3000);
+    Result := Form.ShowModal;
+    if not (Result in [mrYes, mrYesToAll]) then Result := mrNo;
+  finally
+    Form.Free;
+  end;
+end;
+
+function TfrmMNote.AIProposePlan(AParams, AOutput: TJSONObject;
+  out AError: string): Boolean;
+var
+  StepsData: TJSONData;
+  PlanText, Feedback: string;
+  I: Integer;
+begin
+  Result := False;
+  AError := '';
+  PlanText := AIJSONString(AParams, 'summary', '');
+  if PlanText <> '' then PlanText := PlanText + LineEnding + LineEnding;
+  StepsData := AParams.Find('steps');
+  if (StepsData <> nil) and (StepsData.JSONType = jtArray) then
+    for I := 0 to TJSONArray(StepsData).Count - 1 do
+    begin
+      if TJSONArray(StepsData)[I].JSONType in [jtObject, jtArray] then
+        PlanText := PlanText + IntToStr(I + 1) + '. ' + TJSONArray(StepsData)[I].AsJSON + LineEnding
+      else
+        PlanText := PlanText + IntToStr(I + 1) + '. ' + TJSONArray(StepsData)[I].AsString + LineEnding;
+    end
+  else
+    PlanText := PlanText + AIJSONString(AParams, 'steps', '');
+  if Length(PlanText) > 3000 then PlanText := Copy(PlanText, 1, 3000) + LineEnding + '...';
+  AITraceLog(atlDecision, 'main.AIProposePlan', 'Plano proposto pela IA',
+    AITraceShort(PlanText, 120), AITraceBlock('PLANO', PlanText));
+  if MessageDlg('Plano proposto pela IA', PlanText + LineEnding + LineEnding +
+    'Aprovar este plano? (Não = pedir ajustes)', mtConfirmation,
+    [mbYes, mbNo], 0) = mrYes then
+  begin
+    AOutput.Add('approved', True);
+    Result := True;
+    Exit;
+  end;
+  Feedback := '';
+  if InputQuery('Ajustar o plano', 'O que deve mudar no plano?', Feedback) and
+    (Trim(Feedback) <> '') then
+  begin
+    AOutput.Add('approved', False);
+    AOutput.Add('feedback', Feedback);
+    Result := True;
+  end
+  else
+    AError := 'O usuário recusou o plano e não pediu ajustes: pare e resuma.';
+end;
+
+procedure TfrmMNote.StartTasksAutoRunAsync(Data: PtrInt);
+begin
+  if FTasksPanel = nil then Exit;
+  FTasksPanel.ShowTasksTab;
+  FTasksPanel.StartAutoRunQuiet;
+end;
+
+function TfrmMNote.AIPlanTasks(AParams, AOutput: TJSONObject;
+  out AError: string): Boolean;
+var
+  Tasks: TJSONArray;
+  Data: TJSONData;
+  PlanText, Feedback: string;
+  Count: Integer;
+
+  procedure Describe(ANodes: TJSONArray; const APrefix: string; ADepth: Integer);
+  var
+    I: Integer;
+    N: TJSONObject;
+    Num: string;
+  begin
+    if (ANodes = nil) or (ADepth > 3) then Exit;
+    for I := 0 to ANodes.Count - 1 do
+      if ANodes.Items[I] is TJSONObject then
+      begin
+        N := ANodes.Objects[I];
+        Num := APrefix + IntToStr(I + 1);
+        PlanText := PlanText + StringOfChar(' ', (ADepth - 1) * 4) + Num + '. ' +
+          N.Get('title', '') + LineEnding;
+        if N.Get('description', '') <> '' then
+          PlanText := PlanText + StringOfChar(' ', (ADepth - 1) * 4 + 4) +
+            Copy(N.Get('description', ''), 1, 160) + LineEnding;
+        if N.Get('validation', '') <> '' then
+          PlanText := PlanText + StringOfChar(' ', (ADepth - 1) * 4 + 4) +
+            'Validação: ' + Copy(N.Get('validation', ''), 1, 120) + LineEnding;
+        if N.Find('subtasks') is TJSONArray then
+          Describe(TJSONArray(N.Find('subtasks')), Num + '.', ADepth + 1);
+      end;
+  end;
+
+begin
+  Result := False;
+  AError := '';
+  if FTasksPanel = nil then
+  begin
+    AError := 'O painel de tarefas não está disponível.';
+    Exit;
+  end;
+  if not FTasksPanel.AIHasProject then
+  begin
+    AError := 'Nenhum projeto MNote2 aberto. Use CreateProject (ou OpenProject) e depois chame PlanTasks de novo.';
+    Exit;
+  end;
+  if FTasksPanel.AutoRunning or FTasksPanel.Validating then
+  begin
+    AError := 'O orquestrador já está executando tarefas; aguarde terminar.';
+    Exit;
+  end;
+  Data := AParams.Find('tasks');
+  if (Data <> nil) and (Data.JSONType = jtString) then
+  try
+    Data := GetJSON(Data.AsString);
+    AParams.Delete('tasks');
+    AParams.Add('tasks', Data);
+  except
+    Data := nil;
+  end;
+  if not (Data is TJSONArray) or (TJSONArray(Data).Count = 0) then
+  begin
+    AError := 'tasks deve ser uma lista de tarefas [{"title","description","acceptance_criteria","validation","files_affected","subtasks":[...]}].';
+    Exit;
+  end;
+  Tasks := TJSONArray(Data);
+  PlanText := '';
+  if AIJSONString(AParams, 'objective', '') <> '' then
+    PlanText := 'Objetivo: ' + AIJSONString(AParams, 'objective', '') + LineEnding + LineEnding;
+  Describe(Tasks, '', 1);
+  if Length(PlanText) > 3500 then PlanText := Copy(PlanText, 1, 3500) + LineEnding + '...';
+  AITraceLog(atlDecision, 'main.AIPlanTasks', 'A IA decidiu fatiar o pedido em tarefas',
+    AITraceShort(PlanText, 120), AITraceBlock('PLANO', PlanText));
+  if MessageDlg('A IA dividiu o pedido em tarefas', PlanText + LineEnding +
+    'Cada tarefa será executada NA ORDEM acima e validada (compilação/sintaxe, ' +
+    'comando de validação e, no fim, os testes automatizados). Falhas geram ' +
+    'tarefas de correção e revalidação.' + LineEnding + LineEnding +
+    'Executar este plano? (Não = pedir ajustes)', mtConfirmation,
+    [mbYes, mbNo], 0) <> mrYes then
+  begin
+    Feedback := '';
+    if InputQuery('Ajustar o plano', 'O que deve mudar no plano?', Feedback) and
+      (Trim(Feedback) <> '') then
+    begin
+      AOutput.Add('approved', False);
+      AOutput.Add('feedback', Feedback);
+      Result := True;
+    end
+    else
+      AError := 'O usuário recusou o plano. Pare e resuma.';
+    Exit;
+  end;
+  if not FTasksPanel.ImportTaskTree(Tasks, Count, AError) then Exit;
+  FStartTasksAfterAI := True;
+  AOutput.Add('approved', True);
+  AOutput.Add('tasks_created', Count);
+  AOutput.Add('note', 'O MNote2 vai executar e validar as tarefas em ordem assim que ' +
+    'você terminar esta resposta. NÃO execute as tarefas agora: responda apenas com ' +
+    'um resumo curto do plano.');
+  Result := True;
+end;
+
 procedure TfrmMNote.CommandAIStop(Sender: TObject);
 begin
   if not MNoteAI.IsBusy then Exit;
@@ -3204,6 +3556,10 @@ begin
           end
           else AError := 'O usuário não respondeu (cancelou).';
         end
+        else if SameText(ACommand, 'ProposePlan') then
+          Result := AIProposePlan(Params, Output, AError)
+        else if SameText(ACommand, 'PlanTasks') then
+          Result := AIPlanTasks(Params, Output, AError)
         else if SameText(ACommand, 'ReadHistory') then
           Result := AIReadHistory(Params, Output, AError)
         else if SameText(ACommand, 'ReadOutput') then
@@ -3454,6 +3810,25 @@ begin
     end;
   end
   else Details := '{}';
+  if (SameText(ADescriptor.Name, 'WriteFile') or
+    SameText(ADescriptor.Name, 'ReplaceInFile')) and
+    MNoteAI.Profiles.PreviewChanges and (not FAIAutoApprove) then
+  begin
+    case ShowAIDiffPreview(ADescriptor, AParameters) of
+      mrYes: Result := True;
+      mrYesToAll:
+        begin
+          FAIAutoApprove := True;
+          Result := True;
+        end;
+    else
+      Result := False;
+    end;
+    if not Result then AReason := 'A alteração foi rejeitada pelo usuário na prévia (diff).';
+    AITraceLog(atlDecision, 'main.ConfirmAIAction', 'Prévia da alteração',
+      ADescriptor.Name + ' → aplicada: ' + AITraceBool(Result));
+    Exit;
+  end;
   if FAIAutoApprove and not ADescriptor.AlwaysConfirm then
   begin
     AITraceLog(atlDecision, 'main.ConfirmAIAction', 'Aprovação automática',
@@ -3530,6 +3905,12 @@ var
   TraceLevel: TMNoteAITraceLevel;
 begin
   FAIAutoApprove := False;
+  if FStartTasksAfterAI then
+  begin
+    { A IA aprovou um plano com PlanTasks: executa e valida as tarefas. }
+    FStartTasksAfterAI := False;
+    Application.QueueAsyncCall(@StartTasksAutoRunAsync, 0);
+  end;
   if FPendingPlanGeneration then Destination := 'planejamento (Tasks)'
   else if FPendingTaskExecution then Destination := 'execução de tarefa ' + FPendingTaskID
   else if FPendingOrchestratorAction then Destination := 'orquestrador (' + FPendingOrchestratorKind + ')'
@@ -4501,6 +4882,14 @@ begin
   FAIStopButton.ShowHint := True;
   FAIStopButton.Enabled := False;
   FAIStopButton.OnClick := @CommandAIStop;
+  FAIImageButton := TButton.Create(Self);
+  FAIImageButton.Parent := Panel3;
+  FAIImageButton.Align := alRight;
+  FAIImageButton.Width := 70;
+  FAIImageButton.Caption := 'Imagem';
+  FAIImageButton.Hint := 'Anexa uma imagem (arquivo ou área de transferência) à próxima pergunta';
+  FAIImageButton.ShowHint := True;
+  FAIImageButton.OnClick := @CommandAIAttachImage;
   if FSetMain <> nil then
   begin
     MNoteAIDBSetDefaultLibrary('postgresql', FSetMain.DLLPostPath);
@@ -5833,6 +6222,26 @@ begin
       end;
     end;
 
+  if FPendingImageFile <> '' then
+  begin
+    { Pergunta sobre imagem: vai para o perfil Imagem (modelo com visão). }
+    AddQuestionToHistory(edChat.Text + ' [imagem: ' +
+      ExtractFileName(FPendingImageFile) + ']');
+    FPendingAIQuestion := edChat.Text;
+    FPendingPlanGeneration := False;
+    FPendingSQLGeneration := False;
+    FPendingAIProposal := False;
+    if FDialogHtml <> nil then
+      FDialogHtml.SetHtmlFromStr(RenderAIStatusHTML('Analisando a imagem...',
+        ExtractFileName(FPendingImageFile),
+        (FSetMain <> nil) and SameText(Trim(FSetMain.EditorTheme), 'Dark')));
+    if not MNoteAI.SendImageQuestionAsync(edChat.Text, FPendingImageFile) then
+      ShowMessage('Não foi possível enviar a imagem: ' + MNoteAI.LastError);
+    FPendingImageFile := '';
+    if FAIImageButton <> nil then FAIImageButton.Caption := 'Imagem';
+    Exit;
+  end;
+
   AddQuestionToHistory(edChat.Text);
 
   if Assigned(frmIA) then
@@ -5870,59 +6279,23 @@ begin
   if mapa <> '' then
     pergunta := pergunta + 'MEMÓRIA RECENTE:'#10 + mapa + #10#10;
 
+  { O histórico completo vai para o serviço, que resume as partes antigas
+    com a IA principal em vez de simplesmente cortá-las. }
   HistText := '';
   if meChatHist <> nil then
   begin
     HistText := Trim(meChatHist.Lines.Text);
-    if Length(HistText) > 6000 then
-      HistText := Copy(HistText, Length(HistText) - 5999, 6000);
+    if Length(HistText) > 60000 then
+      HistText := Copy(HistText, Length(HistText) - 59999, 60000);
   end;
-  if HistText <> '' then
-    pergunta := pergunta + 'HISTÓRICO DA CONVERSA ANTERIOR:'#10 + HistText + #10#10;
+  MNoteAI.ChatHistory := HistText;
   if (FQuestionsTreePanel <> nil) and
      (FQuestionsTreePanel.GetSelectedDependencyContext <> '') then
     pergunta := pergunta + 'CADEIA DE TÓPICO E INTERDEPENDÊNCIA DE QUESTÕES:'#10 +
       FQuestionsTreePanel.GetSelectedDependencyContext + #10#10;
 
-  if (FTasksPanel <> nil) and
-     ((Pos('criar projeto', LowerCase(edChat.Text)) > 0) or
-      (Pos('gerar um projeto', LowerCase(edChat.Text)) > 0) or
-      (Pos('gerar projeto', LowerCase(edChat.Text)) > 0) or
-      (Pos('criar unit', LowerCase(edChat.Text)) > 0) or
-      (Pos('criar uma unit', LowerCase(edChat.Text)) > 0) or
-      (Pos('ajustar o programa', LowerCase(edChat.Text)) > 0) or
-      (Pos('ajustar programa', LowerCase(edChat.Text)) > 0) or
-      (Pos('criar tarefas', LowerCase(edChat.Text)) > 0)) and
-     (MessageDlg('Planejamento de Tarefas',
-       'Esta solicitação envolve criar ou ajustar projeto/units.' + LineEnding +
-       'Deseja criar tarefas e executá-las passo a passo no painel Tasks?',
-       mtConfirmation, [mbYes, mbNo], 0) = mrYes) then
-  begin
-    if (FProjectContext = nil) or (not FProjectContext.IsOpen) then
-    begin
-      MessageHint('Crie ou abra um projeto primeiro para vincular e executar as tarefas.');
-      CommandProjectNew(Self);
-      if (FProjectContext = nil) or (not FProjectContext.IsOpen) then
-        Exit;
-    end;
-    if GetProjectSearchFolder(ProjectDir) then
-      MNoteAI.SetProjectRoot(ProjectDir);
-    FPendingPlanGeneration := True;
-    FPendingPlanRevision := False;
-    FPendingPlanInput := edChat.Text;
-    FPendingAIQuestion := edChat.Text;
-    FPendingSQLGeneration := False;
-    FPendingAIProposal := False;
-    FTasksPanel.ShowTasksTab;
-    AITraceLog(atlDecision, 'main.QuestionChat', 'Desvio para planejamento',
-      'Pedido contém palavra-chave de projeto/unit e o usuário aceitou planejar tarefas.',
-      AITraceKV(['pergunta', edChat.Text, 'pasta_projeto', ProjectDir]));
-    if MNoteAI.SendRoutedAsync(aikPlanning, edChat.Text,
-      'Planeje as tarefas passo a passo (criar projeto/estrutura, criar units/arquivos, implementar e validar). Não persista nada; o usuário revisará e executará cada tarefa.') then
-      Exit
-    else
-      FPendingPlanGeneration := False;
-  end;
+  { Fatiar ou não em tarefas é decisão da IA (ferramenta PlanTasks),
+    não de palavras-chave. }
 
   DevMsg :=
     'Você é um assistente sênior de desenvolvimento de software integrado à IDE MNote2.' + LineEnding +
@@ -5932,8 +6305,10 @@ begin
     'Responda em texto legível (Markdown permitido), nunca envolva uma resposta conversacional em JSON.' + LineEnding +
     'Se precisar examinar outros arquivos abertos ou do projeto para responder, utilize a ferramenta ReadFile com o caminho do arquivo.' + LineEnding +
     'Você pode AGIR diretamente no MNote2 pelas ferramentas: ProjectInfo, CreateProject, OpenProject, SaveAll, SaveProject, CreateDirectory, WriteFile (criar/preencher fontes com conteúdo completo), ReplaceInFile (alterar trechos), OpenInEditor, Compile, ListTasks, CreateTask, CreateSubtask e UpdateTask.' + LineEnding +
+    'Executar e verificar: RunProject (roda o programa com input simulado), RunTests, GitStatus, GitCommit, GitBranch. Busca: SearchProject, SemanticSearch, FindDefinition, ReadFile com start_line/end_line. Memória: ReadProjectMemory/UpdateProjectMemory (MNOTE.md). Tarefas: avalie se o pedido precisa ser fatiado; se exigir vários arquivos ou etapas (ex.: criar um projeto), chame PlanTasks com tarefas claras e em ordem (title, description, acceptance_criteria, validation, files_affected, subtasks), incluindo testes automatizados; o MNote2 executa e valida cada uma. Web: WebFetch (só domínios liberados).' + LineEnding +
+    'A estrutura de pastas do projeto é fornecida pelo MNote2: use os caminhos dela e NUNCA pergunte ao usuário onde fica um arquivo.' + LineEnding +
     'Também: sistema operacional (RunCommand, InstallProgram, UninstallProgram, UpgradeProgram, SearchProgram, ListInstalledPrograms); banco de dados (DBConnections, DBSaveConnection, DBTestConnection, DBCreateDatabase, DBListTables, DBQuery, DBExecute, DBDictionary, DBExport, DBChart); servidores remotos via SSH (RemoteServers, RemoteExec, RemoteListDir, RemoteReadFile, RemoteWriteFile, RemoteReplaceInFile, RemoteCreateDirectory); leitura de histórico, saídas de compilação e log (ReadHistory, ReadOutput, BuildDiagnostics, ReadAILog).' + LineEnding +
-    'Quando o usuário pedir para criar, preencher, alterar, corrigir, melhorar, compilar, instalar, consultar ou organizar, EXECUTE as ações (uma ação JSON por resposta) em vez de apenas mostrar código; ao propor uma melhoria ou correção num fonte, aplique-a com ReplaceInFile; depois de compilar, corrija os erros apontados e compile de novo.' + LineEnding +
+    'Quando o usuário pedir para criar, preencher, alterar, corrigir, melhorar, compilar, instalar, consultar ou organizar, EXECUTE as ações (uma ação JSON por resposta) em vez de apenas mostrar código; ao propor uma melhoria ou correção num fonte, aplique-a com ReplaceInFile; depois de compilar, corrija os erros apontados e compile de novo; depois de criar ou alterar um programa, rode-o com RunProject (ou RunTests) e corrija o que falhar.' + LineEnding +
     'Ao terminar, responda com um resumo do que foi feito (arquivos, tarefas, resultado da compilação).';
 
   if Length(DevMsg) > 6000 then

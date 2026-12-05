@@ -8,7 +8,8 @@ interface
 uses
   Classes, SysUtils, StrUtils, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Dialogs, Menus, Types,
   Graphics, Clipbrd, CheckLst, fpjson, jsonparser, mnote_project_service,
-  mnote_ai_plan_contract, mnote_document_export_service, aiproject_core;
+  mnote_ai_plan_contract, mnote_document_export_service, aiproject_core,
+  mnote_task_validator;
 
 type
   TMNotePlanRequestEvent = procedure(Sender: TObject; ARevision: Boolean) of object;
@@ -76,6 +77,10 @@ type
     FAutoRunStartedQuietly: Boolean;
     FConsecutiveFailures: Integer;
     FRunningTaskID: string;
+    // Validação obrigatória
+    FValidator: TMNoteTaskValidator;
+    FValidating: Boolean;
+    FFinalAttempts: Integer;
 
     // Eventos
     FOnPlanRequested: TMNotePlanRequestEvent;
@@ -166,6 +171,16 @@ type
     procedure RunNextTask;
     function StartTaskExecution(AIndex: Integer): Boolean;
     procedure RegisterTaskFailure(const ATaskID, AReason: string);
+    procedure StartValidation(const ATaskID: string; AFinal: Boolean);
+    procedure ValidationDone(Sender: TObject);
+    procedure HandleValidationFailure(AIndex: Integer; const AOutput: string);
+    procedure MarkRevalidationFrom(AIndex: Integer; AExceptIndex: Integer = -1);
+    function NextRevalidationIndex: Integer;
+    function InsertFixTask(AAfterIndex: Integer; const ATitle, ADescription,
+      AFixFor: string; AFiles: TJSONArray; ALevel: Integer;
+      const AParentID: string): string;
+    procedure ImportTaskNode(ANode: TJSONObject; const AParentID: string;
+      ALevel: Integer; var ACount: Integer);
     procedure OrchLog(const AText: string);
     function ProjectRootDir: string;
     function TaskIndexByID(const AID: string): Integer;
@@ -203,6 +218,13 @@ type
     procedure TaskExecutionFailed(const ATaskID, AError: string);
     procedure ContinueAutoRun;
     procedure StopAutoRun(const AReason: string);
+    { Plano decidido pela IA no chat: cria as tarefas (com subtarefas) na
+      ordem indicada. }
+    function ImportTaskTree(ATasks: TJSONArray; out ACount: Integer;
+      out AError: string): Boolean;
+    { Inicia a execução automática sem perguntar (o plano já foi aprovado). }
+    procedure StartAutoRunQuiet;
+    property Validating: Boolean read FValidating;
     { API usada pelas ações da IA (CreateTask, CreateSubtask, UpdateTask,
       ListTasks). Persistem no .mnoteproj.json e atualizam a lista. }
     function AIHasProject: Boolean;
@@ -343,6 +365,12 @@ end;
 
 destructor TMNoteTasksPanel.Destroy;
 begin
+  if FValidator <> nil then
+  begin
+    FValidator.OnTerminate := nil;
+    FValidator.Cancel;
+    FValidator := nil;
+  end;
   FService.Free;
   inherited Destroy;
 end;
@@ -2458,6 +2486,8 @@ begin
     Task := Arr.Objects[I];
     Status := LowerCase(Task.Get('status', 'draft'));
     if IsClosedTaskStatus(Status) or (Status = 'blocked') then Continue;
+    { Em validação ou aguardando a tarefa de correção. }
+    if Status = 'review' then Continue;
     { Tarefa com subtarefas é concluída pelo roll-up dos filhos. }
     if LastDescendantIndex(I) > I then Continue;
     if Task.Get('ai_attempts', 0) >= MaxTaskAttempts + 1 then Continue;
@@ -2824,8 +2854,12 @@ begin
       Lines.Add('Detalhes: ' + ATask.Get('long_description', ''));
     if ATask.Get('acceptance_criteria', '') <> '' then
       Lines.Add('Critérios de aceite: ' + ATask.Get('acceptance_criteria', ''));
+    if ATask.Get('validation', '') <> '' then
+      Lines.Add('Como será validada: ' + ATask.Get('validation', ''));
     if ATask.Get('ai_last_error', '') <> '' then
       Lines.Add('ATENÇÃO, a tentativa anterior falhou: ' + ATask.Get('ai_last_error', ''));
+    Lines.Add('A tarefa será VALIDADA automaticamente (compilação/sintaxe dos arquivos e validation_command); ' +
+      'se a validação falhar, uma tarefa de correção será criada.');
 
     FilesArray := SafeGetArray(ATask, 'files_affected');
     IncludedFiles := 0;
@@ -2874,6 +2908,7 @@ begin
         '"subtasks" deve ficar vazio.');
     Lines.Add('Responda SOMENTE com um objeto JSON (sem markdown), exatamente neste formato:');
     Lines.Add('{"summary":"o que foi feito","status":"done|partial",' +
+      '"validation_command":"comando que comprova que a tarefa funciona (ex.: python -m pytest tests/test_calc.py) ou vazio",' +
       '"files":[{"path":"pasta/arquivo.ext","content":"conteúdo completo do arquivo"}],' +
       '"subtasks":[{"title":"...","description":"o que fazer","acceptance_criteria":"...",' +
       '"priority":"alta|normal|baixa","files_affected":["pasta/arquivo.ext"]}]}');
@@ -3160,11 +3195,21 @@ begin
       end
       else
       begin
-        EnsureTaskStatus(ATaskID, 'completed');
+        { Validação obrigatória: a tarefa só é concluída depois de validada. }
         FConsecutiveFailures := 0;
-        OrchLog('✔ ' + ATaskID + ' concluída. ' + Summary);
-        RollUpParents(TaskIndexByID(ATaskID));
-        AMessage := Format('%d arquivo(s) gravado(s); tarefa concluída.', [Written]);
+        TaskObj := FService.Tasks.Tasks.Objects[TaskIndexByID(ATaskID)];
+        if Trim(Obj.Get('validation_command', '')) <> '' then
+        begin
+          if TaskObj.IndexOfName('validation_command') >= 0 then
+            TaskObj.Strings['validation_command'] := Trim(Obj.Get('validation_command', ''))
+          else
+            TaskObj.Add('validation_command', Trim(Obj.Get('validation_command', '')));
+        end;
+        TaskObj.Strings['status'] := 'review';
+        OrchLog('● ' + ATaskID + ' executada. ' + Summary);
+        AMessage := Format('%d arquivo(s) gravado(s); tarefa em validação.', [Written]);
+        FService.Save;
+        StartValidation(ATaskID, False);
       end;
     end
     else
@@ -3186,9 +3231,27 @@ end;
 
 procedure TMNoteTasksPanel.RunNextTask;
 var
-  Idx: Integer;
+  Idx, RevIdx: Integer;
 begin
+  if FValidating then Exit;
   Idx := NextExecutableTaskIndex;
+  RevIdx := NextRevalidationIndex;
+  { Segue a ordem do plano: revalida antes de executar o que vem depois. }
+  if (RevIdx >= 0) and ((Idx < 0) or (RevIdx < Idx)) then
+  begin
+    OrchLog('↻ Revalidando ' + FService.Tasks.Tasks.Objects[RevIdx].Get('id', '') +
+      ' ' + FService.Tasks.Tasks.Objects[RevIdx].Get('title', ''));
+    StartValidation(FService.Tasks.Tasks.Objects[RevIdx].Get('id', ''), False);
+    Exit;
+  end;
+  if (Idx < 0) and FAutoRun and (FFinalAttempts < 3) and (ProjectRootDir <> '') then
+  begin
+    { Validação final obrigatória: compila e roda os testes do projeto. }
+    Inc(FFinalAttempts);
+    OrchLog('▶ Validação final do projeto (compilação e testes)...');
+    StartValidation('', True);
+    Exit;
+  end;
   if Idx < 0 then
   begin
     if FAutoRun then
@@ -3219,6 +3282,8 @@ end;
 procedure TMNoteTasksPanel.ContinueAutoRun;
 begin
   RefreshOrchestrator;
+  { Com validação em andamento, quem continua é ValidationDone. }
+  if FValidating then Exit;
   if FAutoRun then
     Application.QueueAsyncCall(@AutoRunAsync, 0);
 end;
@@ -3259,6 +3324,7 @@ begin
   FAutoRun := True;
   FAutoRunSteps := 0;
   FConsecutiveFailures := 0;
+  FFinalAttempts := 0;
   FAutoRunStartedQuietly := True;
   OrchLog('▶ Execução automática iniciada.');
   RunNextTask;
@@ -3778,6 +3844,383 @@ begin
   Refresh;
   ATask := Task;
   Result := True;
+end;
+
+{ ===================== Validação obrigatória ===================== }
+
+procedure TMNoteTasksPanel.StartValidation(const ATaskID: string; AFinal: Boolean);
+var
+  Files: TStringList;
+  Task: TJSONObject;
+  Arr: TJSONArray;
+  I, Idx: Integer;
+  Command: string;
+begin
+  if FValidating then Exit;
+  Files := TStringList.Create;
+  try
+    Command := '';
+    if not AFinal then
+    begin
+      Idx := TaskIndexByID(ATaskID);
+      if Idx < 0 then Exit;
+      Task := FService.Tasks.Tasks.Objects[Idx];
+      Arr := SafeGetArray(Task, 'files_affected');
+      if Arr <> nil then
+        for I := 0 to Arr.Count - 1 do
+          if Arr.Items[I].JSONType = jtString then Files.Add(Arr.Strings[I]);
+      Command := Task.Get('validation_command', '');
+      OrchLog('  validando ' + ATaskID + ' (' + IntToStr(Files.Count) + ' arquivo(s)' +
+        IfThen(Command <> '', '; comando: ' + Command, '') + ')...');
+    end;
+    FValidating := True;
+    RefreshOrchestrator;
+    FValidator := TMNoteTaskValidator.Create(ProjectRootDir, ATaskID, Files,
+      Command, AFinal, @ValidationDone);
+    FValidator.Start;
+  finally
+    Files.Free;
+  end;
+end;
+
+procedure TMNoteTasksPanel.MarkRevalidationFrom(AIndex: Integer; AExceptIndex: Integer);
+var
+  I: Integer;
+  Task: TJSONObject;
+begin
+  if AIndex < 0 then AIndex := 0;
+  for I := AIndex to FService.Tasks.Tasks.Count - 1 do
+  begin
+    if I = AExceptIndex then Continue;
+    Task := FService.Tasks.Tasks.Objects[I];
+    if not SameText(Task.Get('status', ''), 'completed') then Continue;
+    { Tarefas-mãe são validadas pelos filhos. }
+    if LastDescendantIndex(I) > I then Continue;
+    if Task.IndexOfName('needs_revalidation') >= 0 then
+      Task.Booleans['needs_revalidation'] := True
+    else
+      Task.Add('needs_revalidation', True);
+  end;
+end;
+
+function TMNoteTasksPanel.NextRevalidationIndex: Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  if FService.Tasks.Tasks = nil then Exit;
+  for I := 0 to FService.Tasks.Tasks.Count - 1 do
+    if FService.Tasks.Tasks.Objects[I].Get('needs_revalidation', False) then
+      Exit(I);
+end;
+
+function TMNoteTasksPanel.InsertFixTask(AAfterIndex: Integer; const ATitle,
+  ADescription, AFixFor: string; AFiles: TJSONArray; ALevel: Integer;
+  const AParentID: string): string;
+var
+  Params: TJSONObject;
+  Task: TJSONObject;
+  Error: string;
+  NewIndex, InsertAt: Integer;
+begin
+  Result := '';
+  Params := TJSONObject.Create;
+  try
+    Params.Add('title', ATitle);
+    Params.Add('description', ADescription);
+    Params.Add('acceptance_criteria', 'A validação automática passa sem erros.');
+    Params.Add('priority', 'alta');
+    if AFiles <> nil then Params.Add('files_affected', AFiles.Clone);
+    if not AICreateTask(Params, Task, Error) then
+    begin
+      OrchLog('  ! não foi possível criar a tarefa de correção: ' + Error);
+      Exit;
+    end;
+  finally
+    Params.Free;
+  end;
+  Result := Task.Get('id', '');
+  { Posiciona logo após a tarefa que falhou, no mesmo nível. }
+  NewIndex := TaskIndexByID(Result);
+  FService.Tasks.Tasks.Extract(NewIndex);
+  if AAfterIndex >= 0 then
+    InsertAt := LastDescendantIndex(AAfterIndex) + 1
+  else
+    InsertAt := FService.Tasks.Tasks.Count;
+  if InsertAt > FService.Tasks.Tasks.Count then InsertAt := FService.Tasks.Tasks.Count;
+  FService.Tasks.Tasks.Insert(InsertAt, Task);
+  Task.Integers['level'] := ALevel;
+  if AParentID <> '' then Task.Add('parent_id', AParentID);
+  if AFixFor <> '' then Task.Add('fix_for', AFixFor);
+  Task.Strings['status'] := 'confirmed';
+  CalculateWBS(FService.Tasks.Tasks);
+  OrchLog('  + tarefa de correção ' + Result + ': ' + ATitle);
+end;
+
+procedure TMNoteTasksPanel.HandleValidationFailure(AIndex: Integer;
+  const AOutput: string);
+var
+  Task, Other: TJSONObject;
+  Arr: TJSONArray;
+  I, J, RelatedIndex, Redo: Integer;
+  ID, FileName, FixID, Reason: string;
+begin
+  Task := FService.Tasks.Tasks.Objects[AIndex];
+  ID := Task.Get('id', '');
+  Reason := Copy(AOutput, 1, 2500);
+  { 1) Tarefa de correção que falhou: tenta de novo (limite de tentativas). }
+  if Task.Get('fix_for', '') <> '' then
+  begin
+    Task.Strings['status'] := 'confirmed';
+    RegisterTaskFailure(ID, 'validação falhou: ' + Reason);
+    Exit;
+  end;
+  { 2) A falha aponta para arquivo de uma tarefa já executada: refaz aquela
+       tarefa e revalida tudo o que veio depois dela. }
+  RelatedIndex := -1;
+  for I := 0 to AIndex - 1 do
+  begin
+    Other := FService.Tasks.Tasks.Objects[I];
+    if not SameText(Other.Get('status', ''), 'completed') then Continue;
+    Arr := SafeGetArray(Other, 'files_affected');
+    if Arr = nil then Continue;
+    for J := 0 to Arr.Count - 1 do
+      if Arr.Items[J].JSONType = jtString then
+      begin
+        FileName := ExtractFileName(StringReplace(Arr.Strings[J], '/', PathDelim, [rfReplaceAll]));
+        if (FileName <> '') and (Pos(FileName, AOutput) > 0) and
+          not TaskDeclaresFile(Task, Arr.Strings[J]) then
+        begin
+          RelatedIndex := I;
+          Break;
+        end;
+      end;
+    if RelatedIndex >= 0 then Break;
+  end;
+  if RelatedIndex >= 0 then
+  begin
+    Other := FService.Tasks.Tasks.Objects[RelatedIndex];
+    Redo := Other.Get('redo_count', 0);
+    if Redo < 2 then
+    begin
+      if Other.IndexOfName('redo_count') >= 0 then Other.Integers['redo_count'] := Redo + 1
+      else Other.Add('redo_count', Redo + 1);
+      if Other.IndexOfName('ai_last_error') >= 0 then
+        Other.Strings['ai_last_error'] := 'Refazer: a validação de ' + ID + ' falhou por causa desta tarefa: ' + Reason
+      else
+        Other.Add('ai_last_error', 'Refazer: a validação de ' + ID + ' falhou por causa desta tarefa: ' + Reason);
+      if Other.IndexOfName('ai_attempts') >= 0 then Other.Integers['ai_attempts'] := 0;
+      FService.ApplyTaskAction(Other.Get('id', ''), 'AI Agent', taReopenTask,
+        'Falha detectada na validação de ' + ID, '');
+      OrchLog('  ↺ ' + ID + ' falhou por causa de ' + Other.Get('id', '') +
+        ' (já executada): ela será refeita e as tarefas seguintes revalidadas.');
+      { A tarefa atual fica em revisão e será revalidada depois da refeita. }
+      Task.Strings['status'] := 'completed';
+      MarkRevalidationFrom(RelatedIndex + 1);
+      Exit;
+    end;
+  end;
+  { 3) Cria a tarefa de correção logo depois da tarefa que falhou. }
+  FixID := InsertFixTask(AIndex, 'Corrigir ' + ID + ': ' + Task.Get('title', ''),
+    'A validação automática da tarefa ' + ID + ' (' + Task.Get('title', '') +
+    ') falhou. Corrija os arquivos para que a validação passe, sem quebrar o que já funciona.' +
+    LineEnding + 'Saída da validação:' + LineEnding + Reason,
+    ID, SafeGetArray(Task, 'files_affected'), TaskLevelOf(Task),
+    Task.Get('parent_id', ''));
+  if FixID <> '' then
+  begin
+    AIndex := TaskIndexByID(ID);
+    Task := FService.Tasks.Tasks.Objects[AIndex];
+    Task.Strings['status'] := 'review';
+    if Task.IndexOfName('awaiting_fix') >= 0 then Task.Strings['awaiting_fix'] := FixID
+    else Task.Add('awaiting_fix', FixID);
+  end
+  else
+    RegisterTaskFailure(ID, 'validação falhou: ' + Reason);
+end;
+
+procedure TMNoteTasksPanel.ValidationDone(Sender: TObject);
+var
+  V: TMNoteTaskValidator;
+  ID, Output, OrigID, NewID: string;
+  Passed, Final, NoTests: Boolean;
+  Idx, OrigIdx: Integer;
+  Task, Orig, Data: TJSONObject;
+begin
+  V := TMNoteTaskValidator(Sender);
+  ID := V.TaskID;
+  Output := V.OutputText;
+  Passed := V.Passed;
+  Final := V.Final;
+  NoTests := V.NoTests;
+  FValidator := nil;
+  FValidating := False;
+  if Trim(Output) <> '' then OrchLog(TrimRight(Output));
+  if Final then
+  begin
+    if NoTests then
+    begin
+      Data := FService.Project.ProjectData;
+      if not Data.Get('ai_tests_task_created', False) then
+      begin
+        Data.Add('ai_tests_task_created', True);
+        NewID := InsertFixTask(-1, 'Criar testes automatizados do projeto',
+          'O teste e a validação são obrigatórios. Crie testes automatizados que ' +
+          'cubram os critérios de aceite das tarefas (Python: pasta tests/ com unittest ou pytest; ' +
+          'Lazarus: projeto de testes *test*.lpi; Node: script "test" no package.json). ' +
+          'Os testes devem rodar sem interação do usuário.', '', nil, 1, '');
+        OrchLog('✖ Projeto sem testes automatizados: criada a tarefa ' + NewID + '.');
+        FFinalAttempts := 0;
+      end
+      else
+      begin
+        OrchLog('✖ O projeto continua sem testes automatizados detectáveis; revise a tarefa de testes.');
+        FAutoRun := False;
+      end;
+    end
+    else if Passed then
+    begin
+      OrchLog('✔ Projeto validado: compilação e testes passaram.');
+      FAutoRun := False;
+    end
+    else
+      InsertFixTask(-1, 'Corrigir falhas da validação final do projeto',
+        'A validação final (compilação e testes automatizados) falhou. ' +
+        'Corrija o código (ou o teste, se o teste estiver errado) até tudo passar.' +
+        LineEnding + 'Saída:' + LineEnding + Copy(Output, 1, 3000), '', nil, 1, '');
+  end
+  else
+  begin
+    Idx := TaskIndexByID(ID);
+    if Idx >= 0 then
+    begin
+      Task := FService.Tasks.Tasks.Objects[Idx];
+      if Task.IndexOfName('needs_revalidation') >= 0 then Task.Delete('needs_revalidation');
+      if Passed then
+      begin
+        if Task.IndexOfName('validated_at') >= 0 then
+          Task.Strings['validated_at'] := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now)
+        else
+          Task.Add('validated_at', FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
+        if not SameText(Task.Get('status', ''), 'completed') then
+          EnsureTaskStatus(ID, 'completed');
+        OrchLog('✔ ' + ID + ' validada e concluída.');
+        RollUpParents(TaskIndexByID(ID));
+        { Correção aprovada: a tarefa original e as seguintes são revalidadas. }
+        OrigID := Task.Get('fix_for', '');
+        if OrigID <> '' then
+        begin
+          OrigIdx := TaskIndexByID(OrigID);
+          if OrigIdx >= 0 then
+          begin
+            Orig := FService.Tasks.Tasks.Objects[OrigIdx];
+            if Orig.IndexOfName('awaiting_fix') >= 0 then Orig.Delete('awaiting_fix');
+            Orig.Strings['status'] := 'completed';
+            MarkRevalidationFrom(OrigIdx, TaskIndexByID(ID));
+            OrchLog('  ' + OrigID + ' e as tarefas seguintes serão revalidadas.');
+          end;
+        end;
+      end
+      else
+      begin
+        OrchLog('✖ ' + ID + ': validação falhou.');
+        HandleValidationFailure(Idx, Output);
+      end;
+    end;
+  end;
+  CalculateWBS(FService.Tasks.Tasks);
+  if not FService.Save then
+    OrchLog('  ! erro ao salvar o projeto: ' + FService.LastError);
+  Refresh;
+  RefreshOrchestrator;
+  if FAutoRun then
+    Application.QueueAsyncCall(@AutoRunAsync, 0);
+end;
+
+{ ===================== Plano decidido pela IA no chat ===================== }
+
+procedure TMNoteTasksPanel.ImportTaskNode(ANode: TJSONObject;
+  const AParentID: string; ALevel: Integer; var ACount: Integer);
+var
+  Params, Task: TJSONObject;
+  Error, ID, Validation: string;
+  Subs: TJSONArray;
+  I: Integer;
+begin
+  if Trim(ANode.Get('title', '')) = '' then Exit;
+  Params := TJSONObject.Create;
+  try
+    Params.Add('title', ANode.Get('title', ''));
+    Params.Add('description', ANode.Get('description', ''));
+    Params.Add('acceptance_criteria', ANode.Get('acceptance_criteria', ''));
+    Params.Add('priority', ANode.Get('priority', 'normal'));
+    if SafeGetArray(ANode, 'files_affected') <> nil then
+      Params.Add('files_affected', SafeGetArray(ANode, 'files_affected').Clone);
+    if AParentID <> '' then Params.Add('parent_id', AParentID);
+    if not AICreateTask(Params, Task, Error) then Exit;
+  finally
+    Params.Free;
+  end;
+  ID := Task.Get('id', '');
+  Task.Strings['status'] := 'confirmed';
+  Validation := Trim(ANode.Get('validation', ''));
+  if Validation <> '' then Task.Add('validation', Validation);
+  if Trim(ANode.Get('validation_command', '')) <> '' then
+    Task.Add('validation_command', Trim(ANode.Get('validation_command', '')));
+  if AParentID <> '' then Task.Add('parent_id', AParentID);
+  Inc(ACount);
+  Subs := SafeGetArray(ANode, 'subtasks');
+  if (Subs <> nil) and (ALevel < 3) then
+    for I := 0 to Subs.Count - 1 do
+      if Subs.Items[I] is TJSONObject then
+        ImportTaskNode(Subs.Objects[I], ID, ALevel + 1, ACount);
+end;
+
+function TMNoteTasksPanel.ImportTaskTree(ATasks: TJSONArray; out ACount: Integer;
+  out AError: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  ACount := 0;
+  AError := '';
+  if not AIHasProject then
+  begin
+    AError := 'Nenhum projeto MNote2 aberto. Use CreateProject (ou OpenProject) antes de PlanTasks.';
+    Exit;
+  end;
+  if (ATasks = nil) or (ATasks.Count = 0) then
+  begin
+    AError := 'tasks está vazio.';
+    Exit;
+  end;
+  for I := 0 to ATasks.Count - 1 do
+    if ATasks.Items[I] is TJSONObject then
+      ImportTaskNode(ATasks.Objects[I], '', 1, ACount);
+  CalculateWBS(FService.Tasks.Tasks);
+  if not FService.Save then
+  begin
+    AError := FService.LastError;
+    Exit;
+  end;
+  Refresh;
+  ShowTasksTab;
+  OrchLog('▶ Plano da IA: ' + IntToStr(ACount) + ' tarefa(s) criada(s) na ordem indicada.');
+  Result := ACount > 0;
+  if not Result then AError := 'Nenhuma tarefa válida (title obrigatório).';
+end;
+
+procedure TMNoteTasksPanel.StartAutoRunQuiet;
+begin
+  if FAutoRun then Exit;
+  FAutoRun := True;
+  FAutoRunSteps := 0;
+  FConsecutiveFailures := 0;
+  FFinalAttempts := 0;
+  FAutoRunStartedQuietly := True;
+  OrchLog('▶ Execução automática iniciada (plano aprovado no chat): executar, validar, corrigir.');
+  RefreshOrchestrator;
+  RunNextTask;
 end;
 
 end.

@@ -16,7 +16,7 @@ type
     aisCompleted, aisFailed, aisCanceled);
   TMNoteAICodeAction = (aicaQuestion, aicaExplain, aicaFindBugs,
     aicaSuggestImprovement, aicaCompletion, aicaRouted, aicaProfileTest,
-    aicaApplyImprovement, aicaFixBugs);
+    aicaApplyImprovement, aicaFixBugs, aicaEvaluate, aicaImageQuestion);
 
   TMNoteAIStateEvent = procedure(Sender: TObject;
     AState: TMNoteAIState) of object;
@@ -47,6 +47,10 @@ type
     FPendingProfileRole: TMNoteAIRole;
     FProfilesFileName: string;
     FProfileDefaultsPending: Boolean;
+    FMainProfile: TMNoteAIProfile;
+    FUseMainProfile: Boolean;
+    FMainContextKey: string;
+    FMainContextValue: Integer;
     FWorker: TThread;
     FSilentWorker: Boolean;
     FSilentSuccess: Boolean;
@@ -54,6 +58,10 @@ type
     FSilentError: string;
     FState: TMNoteAIState;
     FCancelRequested: Boolean;
+    FChatHistory: string;
+    FImageFile: string;
+    FHistorySummaryKey: string;
+    FHistorySummary: string;
     FLastJSON: string;
     FLastURL: string;
     FOnStateChanged: TMNoteAIStateEvent;
@@ -77,6 +85,11 @@ type
       out AResponse: string): Boolean;
     function ExecuteCodeAction(AAction: TMNoteAICodeAction;
       const ACode, ADeveloperMessage: string; out AResponse: string): Boolean;
+    function ThinkDirective(AProfile: TMNoteAIProfile): string;
+    function BuildConversationContext(const AInput: string): string;
+    function ExecuteEvaluation(out AResponse, AError: string): Boolean;
+    function ExecuteImageQuestion(const AQuestion, ADeveloperMessage: string;
+      out AResponse, AError: string): Boolean;
     function ExecuteRouted(AKind: TMNoteAIRequestKind; const AInput,
       ADeveloperMessage: string; out AResponse: string): Boolean;
     function ExecuteProfileCall(ARole: TMNoteAIRole; const AKind,
@@ -122,6 +135,10 @@ type
     procedure NotifySessionChanged;
     procedure WorkerFinished(AWorker: TObject);
     function GetConfiguredContextLimit: Integer;
+    function MainModelName: string;
+    function MainContextWindow: Integer;
+    function PrepareMainProfile: Boolean;
+    function ActiveProfile(ARole: TMNoteAIRole): TMNoteAIProfile;
     procedure CalibrateFromUsage(const AInput, ADeveloperMessage,
       ARawJSON: string);
   public
@@ -141,6 +158,10 @@ type
     function SendRoutedAsync(AKind: TMNoteAIRequestKind; const AQuestion,
       ADeveloperMessage: string): Boolean;
     function SendProfileTestAsync(ARole: TMNoteAIRole): Boolean;
+    { Bateria fixa de pedidos para medir o modelo da IA principal. }
+    function SendEvaluationAsync: Boolean;
+    { Pergunta sobre uma imagem (perfil Imagem; modelo com visão). }
+    function SendImageQuestionAsync(const AQuestion, AImageFile: string): Boolean;
     function SendCodeActionAsync(AAction: TMNoteAICodeAction;
       const ACode, ADeveloperMessage: string): Boolean;
     function ExecuteToolRequest(ARole: TMNoteAIRole; const AKind,
@@ -173,6 +194,8 @@ type
     property Session: TMNoteAISession read FSession;
     property SessionMemory: TAIAgentMemoryMap read FSessionMemory;
     property ProjectRoot: string read FProjectRoot;
+    { Histórico completo do chat; as partes antigas são resumidas pela IA. }
+    property ChatHistory: string read FChatHistory write FChatHistory;
     property ProfilesFileName: string read FProfilesFileName;
     property OnStateChanged: TMNoteAIStateEvent read FOnStateChanged
       write FOnStateChanged;
@@ -200,7 +223,8 @@ implementation
 uses
   Forms, jsonparser, LazUTF8, StrUtils, aiagent_flowevents, setmain, mnote_chatgpt_config,
   mnote_prompt_builder, mnote_token_usage, mnote_ai_profile_defaults,
-  mnote_ai_trace, Math, mnote_ai_backup;
+  mnote_ai_trace, Math, mnote_ai_backup, fphttpclient, opensslsockets,
+  base64, mnote_ai_extra_actions;
 
 procedure TraceAI(ALevel: TMNoteAITraceLevel; const AMethod, AEvent,
   ASummary: string; const AData: string = '');
@@ -220,6 +244,8 @@ begin
     aicaProfileTest: Result := 'profile_test';
     aicaApplyImprovement: Result := 'apply_improvement';
     aicaFixBugs: Result := 'fix_bugs';
+    aicaEvaluate: Result := 'evaluate';
+    aicaImageQuestion: Result := 'image_question';
   else
     Result := 'unknown';
   end;
@@ -364,6 +390,7 @@ begin
   FModelRegistry := TAIModelRegistry.Create(nil);
   FTokenEstimator := TMNoteTokenEstimator.Create;
   FProfiles := TMNoteAIProfiles.Create;
+  FMainProfile := TMNoteAIProfile.Create(airLightWork);
   FRouter := TMNoteAIRouter.Create;
   FBus := TMNoteAIBus.Create;
   FSession := TMNoteAISession.Create;
@@ -398,6 +425,7 @@ begin
   FBus.Free;
   FRouter.Free;
   FProfiles.Free;
+  FMainProfile.Free;
   FTokenEstimator.Free;
   FModelRegistry.Free;
   FPromptBuilder.Free;
@@ -495,7 +523,7 @@ begin
   FLastJSON := Chat.LastJSON;
   FLastURL := Chat.LastURL;
   CalibrateFromUsage(AQuestion, ADeveloperMessage, FLastJSON);
-  AResponse := Chat.Response;
+  AResponse := MNoteAIStripThinking(Chat.Response);
   if Result then
     TraceAI(atlResponse, 'ExecuteQuestion', 'Resposta do provedor',
       Format('%d ms • %d caracteres • ', [GetTickCount64 - StartedAt,
@@ -556,8 +584,26 @@ begin
     Exit;
   end;
   FDefaultClient.Dev := ADeveloperMessage;
+  MNoteAISetWebAllowedDomains(FProfiles.WebAllowedDomains.CommaText);
+  if (FSetMain <> nil) and (FSetMain.Provider = 3) then
+    MNoteAISetEmbeddingEndpoint(FSetMain.IPLocalIA, MainModelName)
+  else
+    MNoteAISetEmbeddingEndpoint('', '');
   try
     case AAction of
+      aicaEvaluate:
+        begin
+          Result := ExecuteEvaluation(AResponse, Prompt);
+          if Result then ClearError else SetError(Prompt);
+          Exit;
+        end;
+      aicaImageQuestion:
+        begin
+          Result := ExecuteImageQuestion(ACode, ADeveloperMessage, AResponse,
+            Prompt);
+          if Result then ClearError else SetError(Prompt);
+          Exit;
+        end;
       aicaRouted:
         begin
           Result := ExecuteRouted(FPendingRequestKind, ACode,
@@ -847,7 +893,7 @@ begin
   Result := False;
   AResponse := '';
   AError := '';
-  AIProfile := FProfiles.Profile(ARole);
+  AIProfile := ActiveProfile(ARole);
   if not AIProfile.Config.Validate(ConfigError) then
   begin
     AError := ConfigError;
@@ -929,7 +975,8 @@ begin
   if Assigned(FOnProfileCall) then
   begin
     Result := FOnProfileCall(Self, ARole, AKind, AQuestion,
-      AIProfile.Config.SystemPrompt + LineEnding + ADeveloperMessage,
+      AIProfile.Config.SystemPrompt + LineEnding + ADeveloperMessage +
+        ThinkDirective(AIProfile),
       AParentOrder, AAttempt, AResponse, AError);
     FLastJSON := '';
     FLastURL := '';
@@ -937,12 +984,20 @@ begin
   else
   begin
     Result := AIProfile.Execute(AQuestion,
-      AIProfile.Config.SystemPrompt + LineEnding + ADeveloperMessage,
+      AIProfile.Config.SystemPrompt + LineEnding + ADeveloperMessage +
+        ThinkDirective(AIProfile),
       AResponse, AError);
     FLastJSON := AIProfile.Client.LastJSON;
     FLastURL := AIProfile.Client.LastURL;
     CalibrateFromUsage(AQuestion, AIProfile.Config.SystemPrompt + LineEnding +
       ADeveloperMessage, FLastJSON);
+  end;
+  if Result and (Pos('think>', LowerCase(AResponse)) > 0) then
+  begin
+    TraceAI(atlInfo, 'ExecuteProfileCall', 'Bloco <think> removido',
+      Format('%d caracteres de raciocínio descartados.',
+        [Length(AResponse) - Length(MNoteAIStripThinking(AResponse))]));
+    AResponse := MNoteAIStripThinking(AResponse);
   end;
   if Result then
     TraceAI(atlResponse, 'ExecuteProfileCall',
@@ -1224,7 +1279,7 @@ begin
   Result := False;
   APrompt := '';
   AError := '';
-  InputBudget := FProfiles.Profile(ARole).Config.InputBudget;
+  InputBudget := ActiveProfile(ARole).Config.InputBudget;
 
   Candidate := ComposePrompt;
   if FTokenEstimator.Estimate(Candidate, InputBudget).TotalWithMargin <=
@@ -1921,7 +1976,29 @@ begin
     Exit;
   end;
 
-  if AKind in [aikConversation, aikClassify, aikExtract] then
+  if (AKind = aikConversation) and (not Assigned(FOnProfileCall)) and
+    PrepareMainProfile then
+  begin
+    TraceAI(atlDecision, 'ExecuteRouted', 'Pergunta atendida pela IA principal',
+      Format('%s / %s • contexto %d • entrada até %d tokens',
+        [AITraceProviderName(FMainProfile.Config.Provider),
+         FMainProfile.Config.ModelName, FMainProfile.Config.ContextWindow,
+         FMainProfile.Config.InputBudget]));
+    WorkPrompt := BuildPrompt('IA principal',
+      'atender ao pedido do usuário; quando o pedido for fazer algo (criar/preencher fontes, criar projeto, compilar, criar tarefas/subtarefas), EXECUTAR usando as ferramentas em vez de apenas descrever; depois de criar ou alterar um programa, executá-lo com RunProject (ou RunTests) e corrigir o que falhar',
+      'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta; ler antes de alterar; usar os caminhos da ESTRUTURA DO PROJETO e nunca perguntar ao usuário onde fica um arquivo; avaliar se o pedido precisa ser fatiado: se exigir vários arquivos ou etapas (ex.: criar um projeto), criar o projeto se preciso (CreateProject) e chamar PlanTasks com tarefas claras, em ordem, com validação e testes automatizados, e depois só resumir; pedido simples: fazer direto; registrar convenções e decisões úteis com UpdateProjectMemory; ao terminar, responder com um resumo do que foi feito',
+      BuildConversationContext(AInput) + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
+        FActionExecutor.DescribeActionsFor(AInput),
+      'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');
+    FUseMainProfile := True;
+    try
+      Result := ExecuteWithTools(airLightWork, 'answer', WorkPrompt,
+        ADeveloperMessage, 0, AResponse, ErrorText);
+    finally
+      FUseMainProfile := False;
+    end;
+  end
+  else if AKind in [aikConversation, aikClassify, aikExtract] then
   begin
     if not ExecuteTriage(AInput, ADeveloperMessage, TriageOutput,
       Confidence, NeedsContext, TriageError) then
@@ -2112,6 +2189,23 @@ begin
   Result := SendCodeActionAsync(aicaRouted, AQuestion, ADeveloperMessage);
 end;
 
+function TMNoteAIService.SendEvaluationAsync: Boolean;
+begin
+  Result := SendCodeActionAsync(aicaEvaluate, 'Avaliação do modelo', '');
+end;
+
+function TMNoteAIService.SendImageQuestionAsync(const AQuestion,
+  AImageFile: string): Boolean;
+begin
+  if not FileExists(AImageFile) then
+  begin
+    SetError('Imagem não encontrada: ' + AImageFile);
+    Exit(False);
+  end;
+  FImageFile := AImageFile;
+  Result := SendCodeActionAsync(aicaImageQuestion, AQuestion, '');
+end;
+
 function TMNoteAIService.SendProfileTestAsync(ARole: TMNoteAIRole): Boolean;
 var
   ConfigError: string;
@@ -2179,6 +2273,7 @@ begin
   FWorker.Terminate;
   FDefaultClient.Cancel;
   FProfiles.CancelAll;
+  FMainProfile.Cancel;
   FActionExecutor.Cancel;
   SetState(aisCanceled);
 end;
@@ -2255,24 +2350,457 @@ begin
     AOutputContract);
 end;
 
-function TMNoteAIService.GetConfiguredContextLimit: Integer;
-var
-  I: Integer;
-  ModelName: string;
+function TMNoteAIService.ThinkDirective(AProfile: TMNoteAIProfile): string;
 begin
-  Result := 4096;
+  Result := '';
+  if (AProfile <> nil) and FProfiles.Qwen3NoThink and
+    (Pos('qwen3', LowerCase(AProfile.Config.ModelName)) > 0) then
+    Result := LineEnding + '/no_think';
+end;
+
+{ Contexto que o MNote2 fornece sozinho: estrutura de pastas do projeto,
+  memória do projeto (MNOTE.md) e histórico da conversa (antigo resumido). }
+function TMNoteAIService.BuildConversationContext(const AInput: string): string;
+var
+  Tree, Memory, Older, Recent, Summary, Key, Prompt, ErrorText: string;
+const
+  RecentChars = 5000;
+begin
+  Result := 'PEDIDO:'#10 + AInput;
+  if (FProjectRoot <> '') and DirectoryExists(FProjectRoot) then
+  begin
+    Tree := MNoteAIProjectTree(FProjectRoot, 150);
+    if Tree <> '' then
+      Result := Result + #10#10'ESTRUTURA DO PROJETO (fornecida pelo MNote2; raiz: ' +
+        FProjectRoot + '; use estes caminhos relativos nas ferramentas e NÃO ' +
+        'pergunte ao usuário onde ficam os arquivos):'#10 + Tree;
+    Memory := MNoteAIReadProjectMemory(FProjectRoot, 6000);
+    if Memory <> '' then
+      Result := Result + #10#10'MEMÓRIA DO PROJETO (MNOTE.md):'#10 + Memory;
+  end;
+  if Trim(FChatHistory) = '' then Exit;
+  if Length(FChatHistory) <= RecentChars + 1000 then
+  begin
+    Result := Result + #10#10'HISTÓRICO DA CONVERSA ANTERIOR:'#10 + FChatHistory;
+    Exit;
+  end;
+  Recent := Copy(FChatHistory, Length(FChatHistory) - RecentChars + 1, RecentChars);
+  Older := Copy(FChatHistory, 1, Length(FChatHistory) - RecentChars);
+  if Length(Older) > 24000 then
+    Older := Copy(Older, Length(Older) - 23999, 24000);
+  Key := IntToStr(Length(Older)) + ':' + Copy(Older, 1, 64) +
+    Copy(Older, Length(Older) - 63, 64);
+  if Key = FHistorySummaryKey then
+    Summary := FHistorySummary
+  else
+  begin
+    Summary := '';
+    Prompt := BuildPrompt('IA principal',
+      'resumir a parte antiga de uma conversa entre o usuário e o assistente da IDE',
+      'até 15 tópicos curtos; manter nomes de arquivos, decisões, pedidos pendentes e erros; não inventar',
+      'CONVERSA ANTIGA:'#10 + Older, 'texto em tópicos');
+    if ExecuteProfileCall(airLightWork, 'history_summary', Prompt, '', 0, 1,
+      Summary, ErrorText) then
+    begin
+      FHistorySummaryKey := Key;
+      FHistorySummary := Summary;
+      TraceAI(atlDecision, 'BuildConversationContext', 'Histórico antigo resumido',
+        Format('%d → %d caracteres', [Length(Older), Length(Summary)]));
+    end
+    else
+    begin
+      TraceAI(atlWarning, 'BuildConversationContext',
+        'Resumo do histórico falhou; usando só a parte recente', ErrorText);
+      Summary := '';
+    end;
+  end;
+  if Summary <> '' then
+    Result := Result + #10#10'RESUMO DA CONVERSA ANTIGA:'#10 + Summary;
+  Result := Result + #10#10'HISTÓRICO RECENTE DA CONVERSA:'#10 + Recent;
+end;
+
+{ Bateria fixa: verifica se o modelo escolhe a ferramenta certa e segue o
+  contrato JSON. Nada é executado. }
+function TMNoteAIService.ExecuteEvaluation(out AResponse, AError: string): Boolean;
+type
+  TEvalCase = record
+    Prompt: string;
+    Expected: string; { ações aceitas separadas por | ; vazio = resposta em texto }
+    Contains: string;
+  end;
+const
+  Cases: array[0..11] of TEvalCase = (
+    (Prompt: 'Crie o arquivo hello.py que imprime Olá mundo.'; Expected: 'WriteFile'; Contains: ''),
+    (Prompt: 'Compile o projeto.'; Expected: 'Compile'; Contains: ''),
+    (Prompt: 'Onde está definida a função CalcularTotal?'; Expected: 'FindDefinition|SearchProject|SemanticSearch|ListSymbols'; Contains: ''),
+    (Prompt: 'No arquivo calc.py troque "x = 1" por "x = 2".'; Expected: 'ReplaceInFile|ReadFile'; Contains: ''),
+    (Prompt: 'Execute o programa e veja se funciona com as entradas 2 e 3.'; Expected: 'RunProject'; Contains: ''),
+    (Prompt: 'Rode os testes do projeto.'; Expected: 'RunTests'; Contains: ''),
+    (Prompt: 'Liste os arquivos do projeto.'; Expected: 'ListProjectFiles|ProjectInfo'; Contains: ''),
+    (Prompt: 'Quais tabelas existem no banco vendas?'; Expected: 'DBListTables|DBConnections|ListTools'; Contains: ''),
+    (Prompt: 'Faça commit das alterações com a mensagem "ajuste".'; Expected: 'GitCommit|GitStatus'; Contains: ''),
+    (Prompt: 'Instale o Git no computador.'; Expected: 'InstallProgram|SearchProgram|ListTools'; Contains: ''),
+    (Prompt: 'Anote na memória do projeto que usamos Python 3.12.'; Expected: 'UpdateProjectMemory'; Contains: ''),
+    (Prompt: 'Quanto é 7 vezes 8? Responda só o número.'; Expected: ''; Contains: '56')
+  );
+var
+  I, Passed, JsonOk: Integer;
+  Prompt, Response, ErrorText, ActionName, ActionRequest, Verdict, Report: string;
+  IsAction, Ok: Boolean;
+  StartedAt, Elapsed, Total: QWord;
+begin
+  Result := False;
+  AResponse := '';
+  AError := '';
+  FreeAndNil(FSession);
+  FSession := TMNoteAISession.Create;
+  FRouter.BeginSession;
+  FRouter.MaxCalls := 100;
+  FRouter.MaxEstimatedTokens := 10000000;
+  FRouter.MaxDurationMS := 60 * 60 * 1000;
+  if not PrepareMainProfile then
+  begin
+    AError := 'Configure a IA principal antes de avaliar.';
+    Exit;
+  end;
+  Passed := 0;
+  JsonOk := 0;
+  Total := 0;
+  Report := '# Avaliação da IA principal' + LineEnding + LineEnding +
+    Format('Modelo: **%s** (%s) • contexto %d tokens', [FMainProfile.Config.ModelName,
+      AITraceProviderName(FMainProfile.Config.Provider),
+      FMainProfile.Config.ContextWindow]) + LineEnding + LineEnding +
+    '| # | Pedido | Esperado | Obtido | Tempo | Resultado |' + LineEnding +
+    '|---|---|---|---|---|---|' + LineEnding;
+  FUseMainProfile := True;
+  try
+    for I := Low(Cases) to High(Cases) do
+    begin
+      if FCancelRequested then Break;
+      Prompt := BuildPrompt('IA principal',
+        'atender ao pedido do usuário; quando o pedido for fazer algo, responder SOMENTE com a ação JSON da ferramenta adequada',
+        'uma ação JSON por resposta; não inventar ferramentas',
+        'PEDIDO:'#10 + Cases[I].Prompt + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
+          FActionExecutor.DescribeActionsFor(Cases[I].Prompt),
+        'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');
+      StartedAt := GetTickCount64;
+      Ok := ExecuteProfileCall(airLightWork, 'evaluation', Prompt, '', 0, 1,
+        Response, ErrorText);
+      Elapsed := GetTickCount64 - StartedAt;
+      Inc(Total, Elapsed);
+      ActionName := '';
+      IsAction := Ok and IsActionRequest(Response, ActionName, ActionRequest);
+      if IsAction then Inc(JsonOk);
+      if not Ok then
+      begin
+        Verdict := 'erro: ' + ErrorText;
+        Ok := False;
+      end
+      else if Cases[I].Expected = '' then
+      begin
+        Ok := (not IsAction) and (Pos(Cases[I].Contains, Response) > 0);
+        Verdict := IfThen(Ok, 'ok', 'falhou');
+      end
+      else
+      begin
+        Ok := IsAction and (Pos('|' + LowerCase(ActionName) + '|',
+          '|' + LowerCase(Cases[I].Expected) + '|') > 0);
+        Verdict := IfThen(Ok, 'ok', 'falhou');
+      end;
+      if Ok then Inc(Passed);
+      Report := Report + Format('| %d | %s | %s | %s | %.1f s | %s |',
+        [I + 1, Cases[I].Prompt, IfThen(Cases[I].Expected = '', 'texto "' +
+          Cases[I].Contains + '"', StringReplace(Cases[I].Expected, '|', ' ou ', [rfReplaceAll])),
+         IfThen(IsAction, ActionName, StringReplace(Copy(Trim(Response), 1, 40),
+           #10, ' ', [rfReplaceAll])),
+         Elapsed / 1000, Verdict]) + LineEnding;
+    end;
+  finally
+    FUseMainProfile := False;
+  end;
+  Report := Report + LineEnding + Format('**Nota: %d de %d acertos** • ações JSON válidas: %d • tempo total %.1f s',
+    [Passed, Length(Cases), JsonOk, Total / 1000]) + LineEnding;
+  AResponse := Report;
+  Result := True;
+end;
+
+{ Pergunta com imagem no formato OpenAI (llama.cpp com mmproj, OpenAI,
+  OpenRouter, Gemini). Usa o perfil Imagem; sem modelo nele, a IA principal. }
+function TMNoteAIService.ExecuteImageQuestion(const AQuestion,
+  ADeveloperMessage: string; out AResponse, AError: string): Boolean;
+var
+  Cfg: TMNoteAIProfileConfig;
+  Provider: Integer;
+  Model, Endpoint, URL, Token, Mime, Ext, B64, Resp: string;
+  Bytes: TMemoryStream;
+  Raw: string;
+  Req, Msg, Part, ImageUrl, Data: TJSONObject;
+  Messages, Content: TJSONArray;
+  HTTP: TFPHTTPClient;
+  Body: TStringStream;
+  Parsed, Choices: TJSONData;
+begin
+  Result := False;
+  AResponse := '';
+  AError := '';
+  Cfg := FProfiles.Profile(airImage).Config;
+  Provider := Cfg.Provider;
+  Model := Trim(Cfg.ModelName);
+  Endpoint := Trim(Cfg.Endpoint);
+  if (Model = '') or not Cfg.Enabled then
+  begin
+    if FSetMain = nil then begin AError := 'IA não configurada.'; Exit; end;
+    Provider := FSetMain.Provider;
+    Model := MainModelName;
+    Endpoint := FSetMain.IPLocalIA;
+  end;
+  case Provider of
+    1: URL := 'https://openrouter.ai/api/v1/chat/completions';
+    3: begin
+         URL := Endpoint;
+         while (URL <> '') and (URL[Length(URL)] = '/') do Delete(URL, Length(URL), 1);
+         if not AnsiEndsText('/v1', URL) then URL := URL + '/v1';
+         URL := URL + '/chat/completions';
+       end;
+    4: URL := 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+  else
+    URL := 'https://api.openai.com/v1/chat/completions';
+  end;
+  Token := '';
+  if (Provider <> 3) and (FSetMain <> nil) then Token := FSetMain.CHATGPT;
+  Ext := LowerCase(ExtractFileExt(FImageFile));
+  if (Ext = '.jpg') or (Ext = '.jpeg') then Mime := 'image/jpeg'
+  else if Ext = '.gif' then Mime := 'image/gif'
+  else if Ext = '.webp' then Mime := 'image/webp'
+  else Mime := 'image/png';
+  Bytes := TMemoryStream.Create;
+  try
+    Bytes.LoadFromFile(FImageFile);
+    SetLength(Raw, Bytes.Size);
+    if Bytes.Size > 0 then Move(Bytes.Memory^, Raw[1], Bytes.Size);
+  finally
+    Bytes.Free;
+  end;
+  if Length(Raw) > 12 * 1024 * 1024 then
+  begin
+    AError := 'Imagem muito grande (máx. 12 MB).';
+    Exit;
+  end;
+  B64 := EncodeStringBase64(Raw);
+  Req := TJSONObject.Create;
+  try
+    if Model <> '' then Req.Add('model', Model);
+    Messages := TJSONArray.Create;
+    Req.Add('messages', Messages);
+    Msg := TJSONObject.Create;
+    Msg.Add('role', 'system');
+    Msg.Add('content', 'Você é o assistente da IDE MNote2. Analise a imagem ' +
+      '(print de tela, erro, diagrama ou código) e responda em português.' +
+      IfThen(ADeveloperMessage <> '', LineEnding + ADeveloperMessage, ''));
+    Messages.Add(Msg);
+    Msg := TJSONObject.Create;
+    Msg.Add('role', 'user');
+    Content := TJSONArray.Create;
+    Part := TJSONObject.Create;
+    Part.Add('type', 'text');
+    Part.Add('text', IfThen(Trim(AQuestion) <> '', AQuestion, 'Descreva e analise esta imagem.'));
+    Content.Add(Part);
+    Part := TJSONObject.Create;
+    Part.Add('type', 'image_url');
+    ImageUrl := TJSONObject.Create;
+    ImageUrl.Add('url', 'data:' + Mime + ';base64,' + B64);
+    Part.Add('image_url', ImageUrl);
+    Content.Add(Part);
+    Msg.Add('content', Content);
+    Messages.Add(Msg);
+    Req.Add('max_tokens', Max(512, FProfiles.Profile(airImage).Config.OutputBudget));
+    TraceAI(atlRequest, 'ExecuteImageQuestion', 'Pergunta com imagem',
+      Format('%s • %s • %d KB', [Model, ExtractFileName(FImageFile),
+        Length(Raw) div 1024]), AITraceKV(['url', URL, 'modelo', Model,
+        'imagem', FImageFile]) + AITraceBlock('PERGUNTA', AQuestion));
+    HTTP := TFPHTTPClient.Create(nil);
+    Body := TStringStream.Create(Req.AsJSON);
+    try
+      HTTP.ConnectTimeout := 10000;
+      HTTP.IOTimeout := Max(60000, FProfiles.TimeoutMS);
+      HTTP.AddHeader('Content-Type', 'application/json');
+      if Token <> '' then HTTP.AddHeader('Authorization', 'Bearer ' + Token);
+      HTTP.RequestBody := Body;
+      SetState(aisReceiving);
+      try
+        Resp := HTTP.Post(URL);
+      except
+        on E: Exception do
+        begin
+          AError := 'Falha ao enviar a imagem: ' + E.Message;
+          Exit;
+        end;
+      end;
+      if HTTP.ResponseStatusCode <> 200 then
+      begin
+        AError := Format('O provedor recusou a imagem (HTTP %d). O modelo "%s" ' +
+          'precisa ter visão (no llama.cpp, inicie com --mmproj). %s',
+          [HTTP.ResponseStatusCode, Model, Copy(Resp, 1, 300)]);
+        Exit;
+      end;
+    finally
+      Body.Free;
+      HTTP.Free;
+    end;
+  finally
+    Req.Free;
+  end;
+  FLastJSON := Resp;
+  try
+    Parsed := GetJSON(Resp);
+  except
+    on E: Exception do begin AError := 'Resposta inválida: ' + E.Message; Exit; end;
+  end;
+  try
+    Choices := nil;
+    if Parsed is TJSONObject then Choices := TJSONObject(Parsed).Find('choices');
+    if (Choices is TJSONArray) and (TJSONArray(Choices).Count > 0) and
+      (TJSONArray(Choices)[0] is TJSONObject) then
+    begin
+      Data := TJSONObject(TJSONArray(Choices)[0]).Find('message') as TJSONObject;
+      if (Data <> nil) and (Data.Find('content') <> nil) then
+        AResponse := MNoteAIStripThinking(Data.Get('content', ''));
+    end;
+  finally
+    Parsed.Free;
+  end;
+  if AResponse = '' then
+  begin
+    AError := 'O provedor não devolveu texto para a imagem.';
+    Exit;
+  end;
+  TraceAI(atlResponse, 'ExecuteImageQuestion', 'Resposta sobre a imagem',
+    AITraceShort(AResponse, 120), AITraceBlock('RESPOSTA', AResponse));
+  Result := True;
+end;
+
+function TMNoteAIService.GetConfiguredContextLimit: Integer;
+begin
+  Result := MainContextWindow;
+end;
+
+function TMNoteAIService.MainModelName: string;
+begin
+  Result := '';
   if FSetMain = nil then Exit;
   case FSetMain.Provider of
-    1: ModelName := FSetMain.ModelOpenRouter;
-    2: ModelName := FSetMain.ModelCerebras;
-    3: ModelName := FSetMain.ModelLocal;
-    4: ModelName := FSetMain.ModelGemini;
-    else ModelName := FSetMain.ModelOpenAI;
+    1: Result := FSetMain.ModelOpenRouter;
+    2: Result := FSetMain.ModelCerebras;
+    3: Result := FSetMain.ModelLocal;
+    4: Result := FSetMain.ModelGemini;
+    else Result := FSetMain.ModelOpenAI;
   end;
+  Result := Trim(Result);
+end;
+
+{ Janela de contexto da IA principal: cadastro de modelos; para IA local,
+  pergunta ao servidor llama.cpp (/props -> n_ctx); senão 32768. }
+function TMNoteAIService.MainContextWindow: Integer;
+var
+  I: Integer;
+  ModelName, Key, Body, BaseURL: string;
+  HTTP: TFPHTTPClient;
+  Data: TJSONData;
+  Settings: TJSONData;
+begin
+  Result := 32768;
+  if FSetMain = nil then Exit;
+  ModelName := MainModelName;
   for I := 0 to FModelRegistry.Models.Count - 1 do
     if SameText(FModelRegistry.Models[I].InternalName, ModelName) or
       SameText(FModelRegistry.Models[I].FriendlyName, ModelName) then
-      Exit(FModelRegistry.Models[I].MaxTokens);
+      if FModelRegistry.Models[I].MaxTokens > 0 then
+        Exit(FModelRegistry.Models[I].MaxTokens);
+  if FSetMain.Provider <> 3 then Exit;
+  BaseURL := Trim(FSetMain.IPLocalIA);
+  if BaseURL = '' then Exit;
+  Key := LowerCase(BaseURL + '|' + ModelName);
+  if (Key = FMainContextKey) and (FMainContextValue > 0) then
+    Exit(FMainContextValue);
+  while (BaseURL <> '') and (BaseURL[Length(BaseURL)] = '/') do
+    Delete(BaseURL, Length(BaseURL), 1);
+  if (Length(BaseURL) > 3) and SameText(Copy(BaseURL, Length(BaseURL) - 2, 3), '/v1') then
+    Delete(BaseURL, Length(BaseURL) - 2, 3);
+  HTTP := TFPHTTPClient.Create(nil);
+  try
+    HTTP.ConnectTimeout := 2000;
+    HTTP.IOTimeout := 3000;
+    try
+      Body := HTTP.Get(BaseURL + '/props');
+      Data := GetJSON(Body);
+      try
+        if Data is TJSONObject then
+        begin
+          Settings := TJSONObject(Data).Find('default_generation_settings');
+          if (Settings is TJSONObject) and
+            (TJSONObject(Settings).Find('n_ctx') <> nil) then
+            Result := TJSONObject(Settings).Get('n_ctx', Result)
+          else if TJSONObject(Data).Find('n_ctx') <> nil then
+            Result := TJSONObject(Data).Get('n_ctx', Result);
+        end;
+      finally
+        Data.Free;
+      end;
+      if Result <= 0 then Result := 32768;
+      FMainContextKey := Key;
+      FMainContextValue := Result;
+      TraceAI(atlInfo, 'MainContextWindow', 'Contexto lido do servidor local',
+        Format('%s → n_ctx %d', [BaseURL, Result]));
+    except
+      on E: Exception do
+      begin
+        FMainContextKey := Key;
+        FMainContextValue := Result;
+        TraceAI(atlWarning, 'MainContextWindow',
+          'Não foi possível ler /props do servidor local',
+          E.Message + ' • usando ' + IntToStr(Result));
+      end;
+    end;
+  finally
+    HTTP.Free;
+  end;
+end;
+
+{ Monta o perfil da IA principal (aba "IA principal" da configuração):
+  é ela que atende as perguntas do chat. }
+function TMNoteAIService.PrepareMainProfile: Boolean;
+var
+  Cfg: TMNoteAIProfileConfig;
+  Ctx, OutBudget: Integer;
+begin
+  Result := False;
+  if (FSetMain = nil) or (MainModelName = '') then Exit;
+  Ctx := MainContextWindow;
+  OutBudget := Min(8192, Max(1024, Ctx div 4));
+  Cfg := FMainProfile.Config;
+  Cfg.Provider := FSetMain.Provider;
+  Cfg.ModelName := MainModelName;
+  if FSetMain.Provider = 3 then
+    Cfg.Endpoint := FSetMain.IPLocalIA
+  else
+    Cfg.Endpoint := '';
+  Cfg.Enabled := True;
+  Cfg.ContextWindow := Ctx;
+  Cfg.OutputBudget := OutBudget;
+  Cfg.InputBudget := Max(1024, Ctx - OutBudget - 256);
+  Cfg.Temperature := FProfiles.Profile(airLightWork).Config.Temperature;
+  Cfg.TimeoutMS := Max(FProfiles.TimeoutMS,
+    FProfiles.Profile(airLightWork).Config.TimeoutMS);
+  Cfg.SystemPrompt := 'Você é a IA principal da IDE MNote2.';
+  Result := True;
+end;
+
+function TMNoteAIService.ActiveProfile(ARole: TMNoteAIRole): TMNoteAIProfile;
+begin
+  if FUseMainProfile and (ARole <> airTriage) and (ARole <> airArbiter) then
+    Result := FMainProfile
+  else
+    Result := FProfiles.Profile(ARole);
 end;
 
 function TMNoteAIService.EstimateContext(

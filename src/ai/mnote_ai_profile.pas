@@ -47,6 +47,9 @@ type
     FAgentMaxCalls: Integer;
     FAgentMaxEstimatedTokens: Integer;
     FAgentMaxDurationMinutes: Integer;
+    FQwen3NoThink: Boolean;
+    FPreviewChanges: Boolean;
+    FWebAllowedDomains: TStringList;
     function ContainsSensitiveConfiguration(const AText: string): Boolean;
   public
     constructor Create;
@@ -70,6 +73,12 @@ type
       write FAgentMaxEstimatedTokens;
     property AgentMaxDurationMinutes: Integer read FAgentMaxDurationMinutes
       write FAgentMaxDurationMinutes;
+    { Qwen3: envia /no_think nas chamadas (mais rápido, sem bloco <think>). }
+    property Qwen3NoThink: Boolean read FQwen3NoThink write FQwen3NoThink;
+    { Mostra o diff e pede Aplicar/Rejeitar antes de gravar fontes. }
+    property PreviewChanges: Boolean read FPreviewChanges write FPreviewChanges;
+    { Domínios que a ação WebFetch pode consultar. }
+    property WebAllowedDomains: TStringList read FWebAllowedDomains;
   end;
 
 implementation
@@ -167,6 +176,14 @@ begin
   FAgentMaxCalls := 60;
   FAgentMaxEstimatedTokens := 400000;
   FAgentMaxDurationMinutes := 60;
+  FQwen3NoThink := True;
+  FPreviewChanges := True;
+  FWebAllowedDomains := TStringList.Create;
+  FWebAllowedDomains.CommaText := 'docs.python.org,wiki.freepascal.org,' +
+    'www.freepascal.org,forum.lazarus.freepascal.org,lazarus-ccr.sourceforge.io,' +
+    'learn.microsoft.com,developer.mozilla.org,pypi.org,github.com,' +
+    'raw.githubusercontent.com,stackoverflow.com,www.postgresql.org,' +
+    'dev.mysql.com,www.sqlite.org,docs.oracle.com';
 end;
 
 destructor TMNoteAIProfiles.Destroy;
@@ -176,6 +193,7 @@ begin
   CancelAll;
   for Role := Low(TMNoteAIRole) to High(TMNoteAIRole) do
     FItems[Role].Free;
+  FWebAllowedDomains.Free;
   inherited Destroy;
 end;
 
@@ -218,6 +236,9 @@ begin
     Root.Add('agent_max_calls', FAgentMaxCalls);
     Root.Add('agent_max_estimated_tokens', FAgentMaxEstimatedTokens);
     Root.Add('agent_max_duration_minutes', FAgentMaxDurationMinutes);
+    Root.Add('qwen3_no_think', FQwen3NoThink);
+    Root.Add('preview_changes', FPreviewChanges);
+    Root.Add('web_allowed_domains', TJSONString.Create(FWebAllowedDomains.CommaText));
     ProfilesObject := TJSONObject.Create;
     Root.Add('profiles', ProfilesObject);
     for Role := Low(TMNoteAIRole) to High(TMNoteAIRole) do
@@ -285,6 +306,12 @@ begin
       FAgentMaxEstimatedTokens := Root.Integers['agent_max_estimated_tokens'];
     if Root.Find('agent_max_duration_minutes') <> nil then
       FAgentMaxDurationMinutes := Root.Integers['agent_max_duration_minutes'];
+    if Root.Find('qwen3_no_think') <> nil then
+      FQwen3NoThink := Root.Booleans['qwen3_no_think'];
+    if Root.Find('preview_changes') <> nil then
+      FPreviewChanges := Root.Booleans['preview_changes'];
+    if Root.Find('web_allowed_domains') <> nil then
+      FWebAllowedDomains.CommaText := Root.Strings['web_allowed_domains'];
     if FAgentMaxToolRounds < 1 then FAgentMaxToolRounds := 1;
     if FAgentMaxToolRounds > 100 then FAgentMaxToolRounds := 100;
     if FAgentMaxDurationMinutes < 1 then FAgentMaxDurationMinutes := 1;

@@ -21,7 +21,8 @@ uses
   mnote_task_comment_index, mnote_diagnostics, mnote_output_model,
   mnote_process_service, mnote_build_service, mnote_ai_types,
   mnote_ai_router, mnote_ai_session, mnote_ai_bus, mnote_ai_actions,
-  mnote_ai_system_actions, mnote_ai_backup,
+  mnote_ai_system_actions, mnote_ai_backup, mnote_ai_extra_actions,
+  mnote_task_validator,
   mnote_ai_service,
   mnote_ai_plan_contract, mnote_project_inventory_service,
   mnote_project_context,
@@ -184,6 +185,48 @@ begin
   Inc(FIndex);
   AError := '';
   Result := True;
+end;
+
+type
+  TValidatorProbe = class
+    Done, Passed: Boolean;
+    Output: string;
+    procedure OnDone(Sender: TObject);
+  end;
+
+procedure TValidatorProbe.OnDone(Sender: TObject);
+begin
+  Passed := TMNoteTaskValidator(Sender).Passed;
+  Output := TMNoteTaskValidator(Sender).OutputText;
+  Done := True;
+end;
+
+function RunValidator(const ARoot: string; AFiles: array of string;
+  const ACommand: string; out AOutput: string): Boolean;
+var
+  Probe: TValidatorProbe;
+  Files: TStringList;
+  V: TMNoteTaskValidator;
+  S: string;
+  Started: QWord;
+begin
+  Probe := TValidatorProbe.Create;
+  Files := TStringList.Create;
+  try
+    for S in AFiles do Files.Add(S);
+    V := TMNoteTaskValidator.Create(ARoot, 'T001', Files, ACommand, False, @Probe.OnDone);
+    V.Start;
+    Started := GetTickCount64;
+    while not Probe.Done and (GetTickCount64 - Started < 120000) do
+    begin
+      CheckSynchronize(50);
+    end;
+    Result := Probe.Done and Probe.Passed;
+    AOutput := Probe.Output;
+  finally
+    Files.Free;
+    Probe.Free;
+  end;
 end;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
@@ -1717,6 +1760,71 @@ begin
       '{"action":"ListTools","parameters":{"group":"database"}}', airLightWork,
       ResultJSON, ErrorText) and (Pos('DBExecute', ResultJSON) > 0) and
       (Pos('ReadFile', ResultJSON) = 0), 'ListTools não devolveu o grupo pedido');
+
+    { Utilidades extras: <think>, diff, caminhos fornecidos pelo MNote2,
+      memória do projeto, busca semântica, domínios da web }
+    Check(MNoteAIStripThinking('<think>raciocinio</think>'#10'{"action":"Compile"}') =
+      '{"action":"Compile"}', '<think> não foi removido');
+    Check(MNoteAIStripThinking('sobra</think>resposta') = 'resposta',
+      '</think> órfão não foi tratado');
+    Check((Pos('-b', MNoteAIUnifiedDiff('a'#10'b'#10, 'a'#10'c'#10, 'x.txt')) > 0) and
+      (Pos('+c', MNoteAIUnifiedDiff('a'#10'b'#10, 'a'#10'c'#10, 'x.txt')) > 0),
+      'Diff unificado incorreto');
+    ForceDirectories(Root + PathDelim + 'Calc' + PathDelim + 'src');
+    SaveFixtureText(Root + PathDelim + 'Calc' + PathDelim + 'src' + PathDelim +
+      'achado.py', 'def soma(a, b):'#10'    return a + b'#10);
+    Check(MNoteAIResolveExistingRelative(Root, 'achado.py') = 'Calc/src/achado.py',
+      'Arquivo não foi localizado pelo nome: ' +
+      MNoteAIResolveExistingRelative(Root, 'achado.py'));
+    Check(Executor.ExecuteRequest(
+      '{"action":"ReadFile","parameters":{"path":"achado.py"}}', airLightWork,
+      ResultJSON, ErrorText) and (Pos('soma', ResultJSON) > 0),
+      'ReadFile só pelo nome deveria achar o arquivo: ' + ErrorText);
+    Check(Executor.ExecuteRequest(
+      '{"action":"AskUser","parameters":{"question":"Em qual pasta exata está o achado.py?"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('Calc/src/achado.py', ResultJSON) > 0) and (Pos('MNote2', ResultJSON) > 0),
+      'AskUser sobre pasta deveria ser respondido pelo MNote2: ' + ResultJSON + ErrorText);
+    Check(Pos('Calc/src/achado.py', MNoteAIProjectTree(Root)) > 0,
+      'Estrutura do projeto sem o arquivo');
+    Check(Executor.ExecuteRequest(
+      '{"action":"UpdateProjectMemory","parameters":{"content":"- Usamos Python 3.12"}}',
+      airLightWork, ResultJSON, ErrorText), 'UpdateProjectMemory: ' + ErrorText);
+    Check(Pos('Python 3.12', MNoteAIReadProjectMemory(Root)) > 0,
+      'MNOTE.md não foi gravado');
+    Check(Executor.ExecuteRequest(
+      '{"action":"SemanticSearch","parameters":{"query":"onde fica a função soma"}}',
+      airLightWork, ResultJSON, ErrorText) and (Pos('achado.py', ResultJSON) > 0),
+      'SemanticSearch não achou o trecho: ' + ResultJSON + ErrorText);
+    MNoteAISetWebAllowedDomains('docs.python.org,freepascal.org');
+    Check(MNoteAIWebDomainAllowed('https://docs.python.org/3/', ErrorText) and
+      MNoteAIWebDomainAllowed('https://wiki.freepascal.org/x', ErrorText) and
+      not MNoteAIWebDomainAllowed('https://evil.example.com/', ErrorText) and
+      not MNoteAIWebDomainAllowed('https://user@docs.python.org/', ErrorText) and
+      not MNoteAIWebDomainAllowed('file:///c:/x', ErrorText),
+      'Lista de domínios da web incorreta');
+    Check((Pos('GitCommit', Executor.DescribeActions) > 0) and
+      (Pos('RunProject', Executor.DescribeActions) > 0) and
+      (Pos('WebFetch', Executor.DescribeActionsFor('veja a documentação em docs.python.org')) > 0) and
+      (Pos('WebFetch', Executor.DescribeActionsFor('crie uma unit')) = 0),
+      'Catálogo sem as novas ações');
+
+    { Validação obrigatória de tarefas }
+    SaveFixtureText(Root + PathDelim + 'ok.json', '{"a":1}');
+    SaveFixtureText(Root + PathDelim + 'ruim.json', '{"a":');
+    Check(RunValidator(Root, ['ok.json'], '', ErrorText),
+      'Validação de JSON válido deveria passar: ' + ErrorText);
+    Check(not RunValidator(Root, ['ruim.json'], '', ErrorText) and
+      (Pos('inválido', ErrorText) > 0),
+      'Validação de JSON inválido deveria falhar: ' + ErrorText);
+    Check(not RunValidator(Root, ['nao_existe.py'], '', ErrorText),
+      'Arquivo ausente deveria reprovar a validação');
+    Check(RunValidator(Root, [], 'exit 0', ErrorText),
+      'validation_command com sucesso deveria passar: ' + ErrorText);
+    Check(not RunValidator(Root, [], 'exit 3', ErrorText),
+      'validation_command com erro deveria reprovar');
+    Check(Pos('PlanTasks', Executor.DescribeActionsFor('crie um projeto de calculadora')) > 0,
+      'PlanTasks deveria estar no catálogo');
 
     { Cópia de segurança e desfazer/refazer }
     MNoteAIBackupSetBaseDir(Root + PathDelim + '_backups');
