@@ -21,6 +21,7 @@ uses
   mnote_task_comment_index, mnote_diagnostics, mnote_output_model,
   mnote_process_service, mnote_build_service, mnote_ai_types,
   mnote_ai_router, mnote_ai_session, mnote_ai_bus, mnote_ai_actions,
+  mnote_ai_system_actions, mnote_ai_backup,
   mnote_ai_service,
   mnote_ai_plan_contract, mnote_project_inventory_service,
   mnote_project_context,
@@ -1347,6 +1348,8 @@ var
   BadLock: TFileStream;
   Offset, NextOffset, PageCount, I, ProcessCount: Integer;
   EOFReached: Boolean;
+  Restored: TStringList;
+  BackupLabel: string;
 begin
   Root := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'ai_action_fixture';
@@ -1576,6 +1579,185 @@ begin
       airLightWork, ResultJSON, ErrorText) and
       (Pos('confirmação recusada', ErrorText) > 0),
       'Compile não respeitou a confirmação obrigatória');
+
+    { ---- Ações de escrita e IDE ---- }
+    Check((Pos('WriteFile', Executor.DescribeActions) > 0) and
+      (Pos('CreateSubtask', Executor.DescribeActions) > 0) and
+      (Pos('"description"', Executor.DescribeActions) > 0),
+      'Catálogo não anuncia as ações de escrita/tarefas com descrição');
+    Check(Pos('WriteFile', Executor.DescribeActions(True)) = 0,
+      'Catálogo somente leitura anunciou WriteFile');
+    Check(not Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"novo/gerado.pas","content":"unit gerado;"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('confirmação recusada', ErrorText) > 0) and
+      not FileExists(IncludeTrailingPathDelimiter(Root) + 'novo' + PathDelim + 'gerado.pas'),
+      'WriteFile gravou sem confirmação: ' + ErrorText);
+    Executor.OnConfirm := @Observer.Accept;
+    Check(Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"novo/gerado.pas","content":"unit gerado;\ninterface\nimplementation\nend.","open_in_editor":false}}',
+      airLightWork, ResultJSON, ErrorText) and
+      FileExists(IncludeTrailingPathDelimiter(Root) + 'novo' + PathDelim + 'gerado.pas') and
+      (Pos('"created":true', ResultJSON) > 0),
+      'WriteFile não criou o fonte na subpasta: ' + ErrorText);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"novo/gerado.pas","content":"x"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('overwrite', ErrorText) > 0),
+      'WriteFile sobrescreveu sem overwrite=true');
+    Check(Executor.ExecuteRequest(
+      '{"action":"ReplaceInFile","parameters":{"path":"novo/gerado.pas","old_text":"implementation","new_text":"implementation\nprocedure Gerado; begin end;"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('"replacements":1', ResultJSON) > 0),
+      'ReplaceInFile não preencheu o trecho: ' + ErrorText);
+    Check(Executor.ExecuteRequest(
+      '{"action":"ReadFile","parameters":{"path":"novo/gerado.pas"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('procedure Gerado', ResultJSON) > 0),
+      'Conteúdo preenchido não foi lido de volta');
+    Check(not Executor.ExecuteRequest(
+      '{"action":"ReplaceInFile","parameters":{"path":"novo/gerado.pas","old_text":"inexistente","new_text":"x"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('não encontrado', ErrorText) > 0),
+      'ReplaceInFile aceitou trecho inexistente');
+    Check(not Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"..\\fora.pas","content":"x"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      not FileExists(IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'fora.pas'),
+      'WriteFile gravou fora da raiz do projeto');
+    Check(not Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":".env","content":"TOKEN=x","overwrite":true}}',
+      airLightWork, ResultJSON, ErrorText),
+      'WriteFile sobrescreveu arquivo sensível');
+    Check(not Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"virus.exe","content":"x"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('Extensão', ErrorText) > 0),
+      'WriteFile aceitou extensão binária');
+    Check(Executor.ExecuteRequest(
+      '{"action":"CreateDirectory","parameters":{"path":"src/modelos"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      DirectoryExists(IncludeTrailingPathDelimiter(Root) + 'src' + PathDelim + 'modelos'),
+      'CreateDirectory falhou: ' + ErrorText);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"CreateTask","parameters":{"title":"T","files_affected":["a.pas"]}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('IDE', ErrorText) > 0),
+      'CreateTask sem IDE deveria falhar de forma explícita: ' + ErrorText);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"CreateSubtask","parameters":{"title":"T"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('parent_id', ErrorText) > 0),
+      'CreateSubtask aceitou ausência de parent_id');
+    Check(not Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"x.pas","content":"x"}}',
+      airTriage, ResultJSON, ErrorText),
+      'Papel de triagem executou escrita');
+
+    { Sistema operacional, banco de dados e servidores remotos }
+    Check((Pos('RunCommand', Executor.DescribeActions) > 0) and
+      (Pos('InstallProgram', Executor.DescribeActions) > 0) and
+      (Pos('DBExecute', Executor.DescribeActions) > 0) and
+      (Pos('DBChart', Executor.DescribeActions) > 0) and
+      (Pos('RemoteWriteFile', Executor.DescribeActions) > 0) and
+      (Pos('ReadOutput', Executor.DescribeActions) > 0),
+      'Catálogo sem as ações de sistema, banco e remoto');
+    Check(Pos('RunCommand', Executor.DescribeActions(True)) = 0,
+      'RunCommand não pode aparecer no catálogo somente leitura');
+    Check(MNoteAIDBIsReadOnlySQL('select * from cliente') and
+      MNoteAIDBIsReadOnlySQL('  -- comentario'#10'WITH x AS (SELECT 1) SELECT * FROM x;') and
+      (not MNoteAIDBIsReadOnlySQL('DELETE FROM cliente')) and
+      (not MNoteAIDBIsReadOnlySQL('SELECT 1; DROP TABLE cliente')) and
+      (not MNoteAIDBIsReadOnlySQL('WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d')),
+      'Classificação de SQL somente leitura incorreta');
+    Check(MNoteAIDBNormalizeProtocol('Postgres') = 'postgresql',
+      'Normalização de protocolo falhou');
+    Check(Executor.ExecuteRequest(
+      '{"action":"RunCommand","parameters":{"command":"echo mnote_ok"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('mnote_ok', ResultJSON) > 0),
+      'RunCommand confirmado não executou: ' + ErrorText + ' ' + ResultJSON);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"DBQuery","parameters":{"connection":"x","sql":"DELETE FROM t"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('DBExecute', ErrorText) > 0),
+      'DBQuery aceitou SQL de escrita: ' + ErrorText);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"DBQuery","parameters":{"connection":"perfil_inexistente_teste","sql":"SELECT 1"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('perfil_inexistente_teste', ErrorText) > 0),
+      'DBQuery com perfil inexistente deveria falhar: ' + ErrorText);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"RemoteExec","parameters":{"command":"ls"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('server', ErrorText) > 0),
+      'RemoteExec sem server deveria falhar: ' + ErrorText);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"InstallProgram","parameters":{"package":"a & del x"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('caracteres', ErrorText) > 0),
+      'InstallProgram aceitou nome de pacote inseguro: ' + ErrorText);
+    { Parser tolerante, caminhos inventados e catálogo por grupos }
+    Check(Executor.ExecuteRequest('{"action":"ProjectInfo"}', airLightWork,
+      ResultJSON, ErrorText) or (Pos('IDE', ErrorText) > 0),
+      'Ação sem parameters deveria ser aceita: ' + ErrorText);
+    Check(Executor.ExecuteRequest(
+      '{"action":"ReadFile","path":"Unit_B.pas"}', airLightWork, ResultJSON,
+      ErrorText), 'Parâmetros no nível de cima deveriam ser aceitos: ' + ErrorText);
+    Check(not Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"caminho/para/o/arquivo.pas","content":"x"}}',
+      airLightWork, ResultJSON, ErrorText) and (Pos('inventado', ErrorText) > 0),
+      'Caminho de exemplo deveria ser recusado: ' + ErrorText);
+    Check((Pos('RunCommand', Executor.DescribeActionsFor('crie uma unit')) = 0) and
+      (Pos('ListTools', Executor.DescribeActionsFor('crie uma unit')) > 0) and
+      (Pos('DBQuery', Executor.DescribeActionsFor('consulte a tabela clientes')) > 0) and
+      (Pos('RemoteExec', Executor.DescribeActionsFor('rode no servidor ssh')) > 0),
+      'Seleção de grupos de ferramentas incorreta');
+    Check(Executor.ExecuteRequest(
+      '{"action":"ListTools","parameters":{"group":"database"}}', airLightWork,
+      ResultJSON, ErrorText) and (Pos('DBExecute', ResultJSON) > 0) and
+      (Pos('ReadFile', ResultJSON) = 0), 'ListTools não devolveu o grupo pedido');
+
+    { Cópia de segurança e desfazer/refazer }
+    MNoteAIBackupSetBaseDir(Root + PathDelim + '_backups');
+    MNoteAIBackupBegin('teste desfazer');
+    SaveFixtureText(Root + PathDelim + 'desfazer.pas', 'original');
+    Check(Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"desfazer.pas","content":"alterado","overwrite":true,"open_in_editor":false}}',
+      airLightWork, ResultJSON, ErrorText), 'WriteFile para desfazer: ' + ErrorText);
+    Check(Executor.ExecuteRequest(
+      '{"action":"WriteFile","parameters":{"path":"novo/criado.pas","content":"novo","open_in_editor":false}}',
+      airLightWork, ResultJSON, ErrorText), 'WriteFile novo: ' + ErrorText);
+    Restored := TStringList.Create;
+    try
+      Check(MNoteAIBackupUndoLast(Restored, BackupLabel, ErrorText),
+        'Desfazer falhou: ' + ErrorText);
+      Check(Trim(LoadFixtureText(Root + PathDelim + 'desfazer.pas')) = 'original',
+        'Desfazer não restaurou o conteúdo original');
+      Check(not FileExists(Root + PathDelim + 'novo' + PathDelim + 'criado.pas') and
+        not DirectoryExists(Root + PathDelim + 'novo'),
+        'Desfazer não removeu o arquivo/pasta criados');
+      Restored.Clear;
+      Check(MNoteAIBackupRedoLast(Restored, BackupLabel, ErrorText),
+        'Refazer falhou: ' + ErrorText);
+      Check(Pos('alterado', LoadFixtureText(Root + PathDelim + 'desfazer.pas')) > 0,
+        'Refazer não reaplicou a alteração');
+      Check(FileExists(Root + PathDelim + 'novo' + PathDelim + 'criado.pas'),
+        'Refazer não recriou o arquivo');
+      Restored.Clear;
+      Check(MNoteAIBackupUndoLast(Restored, BackupLabel, ErrorText) and
+        (Trim(LoadFixtureText(Root + PathDelim + 'desfazer.pas')) = 'original'),
+        'Desfazer após refazer falhou: ' + ErrorText);
+    finally
+      Restored.Free;
+    end;
+    MNoteAIBackupSetBaseDir('');
+
+    Executor.OnConfirm := @Observer.Reject;
+    Check(not Executor.ExecuteRequest(
+      '{"action":"RunCommand","parameters":{"command":"echo nao"}}',
+      airLightWork, ResultJSON, ErrorText),
+      'RunCommand executou sem confirmação');
   finally
     Data.Free;
     BadLock.Free;

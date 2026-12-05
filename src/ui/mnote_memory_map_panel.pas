@@ -48,6 +48,9 @@ type
     function StatusText(AStatus: TAIAgentMemoryStepStatus): string;
     function StatusColor(AStatus: TAIAgentMemoryStepStatus): TColor;
     function ShortText(const AText: string; AMaxLength: Integer): string;
+    function CleanMemoryText(const AText: string): string;
+    function CleanMemorySummary(const AText: string): string;
+    function IsNoisyAlert(const AAlert: string): Boolean;
   public
     constructor Create(AOwner: TComponent); override;
     procedure SetMemoryMap(AMemoryMap: TAIAgentMemoryMap);
@@ -387,7 +390,7 @@ begin
     TS.Clipping := True;
     TS.ShowPrefix := False;
     FMapCanvas.Canvas.TextRect(TextBounds, TextBounds.Left, TextBounds.Top,
-      ShortText(Item.PedidoRecebido, 220), TS);
+      ShortText(CleanMemoryText(Item.PedidoRecebido), 220), TS);
   end;
 end;
 
@@ -411,6 +414,8 @@ end;
 procedure TMNoteMemoryMapPanel.ShowDetails;
 var
   Item: TAIAgentMemoryMapItem;
+  I: Integer;
+  HasRealAlerts: Boolean;
 begin
   FDetails.Clear;
   FDetails.Lines.Add('DETALHES DA MEMÓRIA');
@@ -426,7 +431,7 @@ begin
   FDetails.Lines.Add('Etapas: ' + IntToStr(FMemoryMap.Items.Count));
   FDetails.Lines.Add('');
   FDetails.Lines.Add('Solicitação original:');
-  FDetails.Lines.Add(FMemoryMap.SolicitacaoOriginal);
+  FDetails.Lines.Add(CleanMemoryText(FMemoryMap.SolicitacaoOriginal));
 
   if (FSelectedIndex < 0) or (FSelectedIndex >= FMemoryMap.Items.Count) then
     Exit;
@@ -440,7 +445,7 @@ begin
   FDetails.Lines.Add('Estado: ' + StatusText(Item.Status));
   FDetails.Lines.Add('');
   FDetails.Lines.Add('Pedido:');
-  FDetails.Lines.Add(Item.PedidoRecebido);
+  FDetails.Lines.Add(CleanMemoryText(Item.PedidoRecebido));
   if Item.Analise <> '' then
   begin
     FDetails.Lines.Add('');
@@ -458,20 +463,75 @@ begin
   if Item.ResumoParaProximoAgente <> '' then
   begin
     FDetails.Lines.Add('');
-    FDetails.Lines.Add('Resumo para o próximo agente:');
-    FDetails.Lines.Add(Item.ResumoParaProximoAgente);
+    FDetails.Lines.Add('Resumo:');
+    FDetails.Lines.Add(CleanMemorySummary(Item.ResumoParaProximoAgente));
   end;
   if Item.Erro <> '' then
   begin
     FDetails.Lines.Add('');
     FDetails.Lines.Add('Erro: ' + Item.Erro);
   end;
-  if Item.Alertas.Count > 0 then
+  HasRealAlerts := False;
+  for I := 0 to Item.Alertas.Count - 1 do
+    if not IsNoisyAlert(Item.Alertas[I]) then
+    begin
+      if not HasRealAlerts then
+      begin
+        FDetails.Lines.Add('');
+        FDetails.Lines.Add('Alertas:');
+        HasRealAlerts := True;
+      end;
+      FDetails.Lines.Add(Item.Alertas[I]);
+    end;
+end;
+
+function TMNoteMemoryMapPanel.CleanMemoryText(const AText: string): string;
+var
+  PStart, PEnd: Integer;
+  S: string;
+begin
+  S := Trim(AText);
+  if S = '' then Exit('');
+
+  PStart := Pos('PEDIDO DO USUÁRIO:', S);
+  if PStart > 0 then
   begin
-    FDetails.Lines.Add('');
-    FDetails.Lines.Add('Alertas:');
-    FDetails.Lines.AddStrings(Item.Alertas);
+    S := Copy(S, PStart + Length('PEDIDO DO USUÁRIO:'), MaxInt);
+    PEnd := Pos(#10'ARQUIVO ATIVO NO EDITOR:', S);
+    if PEnd <= 0 then PEnd := Pos(#10'FERRAMENTAS DISPONÍVEIS:', S);
+    if PEnd <= 0 then PEnd := Pos(#10'[CAPACIDADES DISPONÍVEIS]', S);
+    if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
+    Exit(Trim(S));
   end;
+
+  PEnd := Pos('FERRAMENTAS DISPONÍVEIS:', S);
+  if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
+  PEnd := Pos('[CAPACIDADES DISPONÍVEIS]', S);
+  if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
+  PEnd := Pos('CÓDIGO FONTE DO ARQUIVO ATIVO:', S);
+  if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
+  Result := Trim(S);
+end;
+
+function TMNoteMemoryMapPanel.CleanMemorySummary(const AText: string): string;
+var
+  S: string;
+  P: Integer;
+begin
+  S := Trim(AText);
+  if Pos('```', S) = 1 then
+  begin
+    P := Pos('{', S);
+    if P > 0 then S := Copy(S, P, MaxInt);
+    P := Pos('```', S);
+    if P > 0 then S := Copy(S, 1, P - 1);
+  end;
+  Result := Trim(S);
+end;
+
+function TMNoteMemoryMapPanel.IsNoisyAlert(const AAlert: string): Boolean;
+begin
+  Result := Pos('Possible information loss:', AAlert) = 1;
 end;
 
 procedure TMNoteMemoryMapPanel.RefreshMap;

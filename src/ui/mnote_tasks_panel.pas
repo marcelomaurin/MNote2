@@ -203,6 +203,14 @@ type
     procedure TaskExecutionFailed(const ATaskID, AError: string);
     procedure ContinueAutoRun;
     procedure StopAutoRun(const AReason: string);
+    { API usada pelas ações da IA (CreateTask, CreateSubtask, UpdateTask,
+      ListTasks). Persistem no .mnoteproj.json e atualizam a lista. }
+    function AIHasProject: Boolean;
+    function AIListTasks(const AStatus: string; AMax: Integer): TJSONArray;
+    function AICreateTask(AParams: TJSONObject; out ATask: TJSONObject;
+      out AError: string): Boolean;
+    function AIUpdateTask(AParams: TJSONObject; out ATask: TJSONObject;
+      out AError: string): Boolean;
     property AutoRunning: Boolean read FAutoRun;
 
     property Service: TMNoteProjectService read FService;
@@ -3512,6 +3520,264 @@ begin
             Tgt.Get('path', '') + ' — ' + Tgt.Get('focus', '') + LineEnding;
         end;
   end;
+end;
+
+{ ---- API para ações da IA ---- }
+
+function TMNoteTasksPanel.AIHasProject: Boolean;
+begin
+  Result := (FService <> nil) and (Trim(FService.FileName) <> '');
+end;
+
+function TMNoteTasksPanel.AIListTasks(const AStatus: string;
+  AMax: Integer): TJSONArray;
+var
+  Arr: TJSONArray;
+  Task, Item: TJSONObject;
+  I, P: Integer;
+  Status: string;
+begin
+  Result := TJSONArray.Create;
+  if not AIHasProject then Exit;
+  Arr := FService.Tasks.Tasks;
+  if Arr = nil then Exit;
+  if AMax <= 0 then AMax := 200;
+  for I := 0 to Arr.Count - 1 do
+  begin
+    if not (Arr.Items[I] is TJSONObject) then Continue;
+    Task := Arr.Objects[I];
+    Status := Task.Get('status', 'draft');
+    if (Trim(AStatus) <> '') and not SameText(Status, Trim(AStatus)) then
+      Continue;
+    Item := TJSONObject.Create;
+    Item.Add('id', Task.Get('id', ''));
+    Item.Add('wbs', Task.Get('wbs', ''));
+    Item.Add('title', Task.Get('title', ''));
+    Item.Add('status', Status);
+    Item.Add('level', TaskLevelOf(Task));
+    P := ParentTaskIndex(I);
+    if P >= 0 then Item.Add('parent_id', Arr.Objects[P].Get('id', ''))
+    else Item.Add('parent_id', '');
+    Item.Add('progress_percent', Task.Get('progress_percent', 0));
+    Item.Add('has_subtasks', LastDescendantIndex(I) > I);
+    Result.Add(Item);
+    if Result.Count >= AMax then Break;
+  end;
+end;
+
+function AIStringList(AParams: TJSONObject; const AName: string): TJSONArray;
+var
+  Value: TJSONData;
+  Parts: TStringList;
+  I: Integer;
+begin
+  Result := TJSONArray.Create;
+  Value := AParams.Find(AName);
+  if Value = nil then Exit;
+  if Value is TJSONArray then
+  begin
+    for I := 0 to TJSONArray(Value).Count - 1 do
+      if TJSONArray(Value).Items[I].JSONType = jtString then
+        Result.Add(TJSONArray(Value).Strings[I]);
+  end
+  else if Value.JSONType = jtString then
+  begin
+    Parts := TStringList.Create;
+    try
+      Parts.StrictDelimiter := True;
+      Parts.Delimiter := ',';
+      Parts.DelimitedText := Value.AsString;
+      for I := 0 to Parts.Count - 1 do
+        if Trim(Parts[I]) <> '' then Result.Add(Trim(Parts[I]));
+    finally
+      Parts.Free;
+    end;
+  end;
+end;
+
+function AIParamString(AParams: TJSONObject; const AName,
+  ADefault: string): string;
+var
+  Value: TJSONData;
+begin
+  Result := ADefault;
+  Value := AParams.Find(AName);
+  if (Value <> nil) and (Value.JSONType in [jtString, jtNumber]) then
+    Result := Value.AsString;
+end;
+
+function AIParamInt(AParams: TJSONObject; const AName: string;
+  ADefault: Integer): Integer;
+var
+  Value: TJSONData;
+begin
+  Result := ADefault;
+  Value := AParams.Find(AName);
+  if Value = nil then Exit;
+  if Value.JSONType = jtNumber then Result := Value.AsInteger
+  else if Value.JSONType = jtString then
+    Result := StrToIntDef(Value.AsString, ADefault);
+end;
+
+procedure AISetString(ATask: TJSONObject; const AName, AValue: string);
+begin
+  if ATask.IndexOfName(AName) >= 0 then ATask.Delete(AName);
+  ATask.Add(AName, AValue);
+end;
+
+procedure AISetInteger(ATask: TJSONObject; const AName: string; AValue: Integer);
+begin
+  if ATask.IndexOfName(AName) >= 0 then ATask.Delete(AName);
+  ATask.Add(AName, AValue);
+end;
+
+function TMNoteTasksPanel.AICreateTask(AParams: TJSONObject;
+  out ATask: TJSONObject; out AError: string): Boolean;
+var
+  Arr: TJSONArray;
+  Task, Origin: TJSONObject;
+  ParentID, Title, Priority, ID: string;
+  ParentIndex, InsertAt, Level, Hours: Integer;
+begin
+  Result := False;
+  ATask := nil;
+  AError := '';
+  if not AIHasProject then
+  begin
+    AError := 'Nenhum projeto MNote2 aberto. Use CreateProject antes de criar tarefas.';
+    Exit;
+  end;
+  Title := Trim(AIParamString(AParams, 'title', ''));
+  if Title = '' then
+  begin
+    AError := 'title é obrigatório.';
+    Exit;
+  end;
+  Arr := FService.Tasks.Tasks;
+  ParentID := Trim(AIParamString(AParams, 'parent_id', ''));
+  Level := 1;
+  InsertAt := Arr.Count;
+  if ParentID <> '' then
+  begin
+    ParentIndex := TaskIndexByID(ParentID);
+    if ParentIndex < 0 then
+    begin
+      AError := 'Tarefa pai não encontrada: ' + ParentID;
+      Exit;
+    end;
+    Level := TaskLevelOf(Arr.Objects[ParentIndex]) + 1;
+    InsertAt := LastDescendantIndex(ParentIndex) + 1;
+  end;
+  Priority := LowerCase(Trim(AIParamString(AParams, 'priority', 'normal')));
+  if Priority = '' then Priority := 'normal';
+  Hours := AIParamInt(AParams, 'estimated_hours', 1);
+  if Hours < 0 then Hours := 0;
+  ID := NextTaskID;
+  Origin := TJSONObject.Create(['source', 'ai_action',
+    'created_at', FormatDateTime('yyyy-mm-dd"T"hh:nn:ss', Now)]);
+  Task := TJSONObject.Create([
+    'id', ID, 'epic_id', 'E001', 'title', Title,
+    'description', AIParamString(AParams, 'description', ''),
+    'acceptance_criteria', AIParamString(AParams, 'acceptance_criteria', ''),
+    'priority', Priority, 'status', 'draft', 'dependency_type', 'serial',
+    'dependencies', TJSONArray.Create, 'can_run_in_parallel', False,
+    'estimated_hours', TJSONObject.Create(['intern', Hours * 2,
+      'junior', Hours, 'mid_level', Hours, 'senior', Hours]),
+    'suggested_skill_level', 'mid_level', 'assigned_skill_level', 'mid_level',
+    'assigned_to', '', 'responsible_profile', 'DEV',
+    'estimated_duration_days', 1, 'deliverable', '',
+    'notes', AIParamString(AParams, 'notes', ''),
+    'progress_percent', 0, 'revision_created', 1, 'revision_updated', 1,
+    'long_description', '',
+    'files_affected', AIStringList(AParams, 'files_affected'),
+    'must_not_do', TJSONArray.Create, 'commits', TJSONArray.Create,
+    'exclusive_files', TJSONArray.Create, 'origin', Origin,
+    'level', Level]);
+  if InsertAt >= Arr.Count then Arr.Add(Task)
+  else Arr.Insert(InsertAt, Task);
+  CalculateWBS(Arr);
+  if not FService.Save then
+  begin
+    AError := 'Tarefa criada, mas o projeto não pôde ser salvo: ' +
+      FService.LastError;
+    Refresh;
+    Exit;
+  end;
+  Refresh;
+  ShowTasksTab;
+  ATask := Task;
+  Result := True;
+end;
+
+function TMNoteTasksPanel.AIUpdateTask(AParams: TJSONObject;
+  out ATask: TJSONObject; out AError: string): Boolean;
+var
+  Task: TJSONObject;
+  Index: Integer;
+  ID, Status: string;
+begin
+  Result := False;
+  ATask := nil;
+  AError := '';
+  if not AIHasProject then
+  begin
+    AError := 'Nenhum projeto MNote2 aberto.';
+    Exit;
+  end;
+  ID := Trim(AIParamString(AParams, 'id', ''));
+  Index := TaskIndexByID(ID);
+  if Index < 0 then
+  begin
+    AError := 'Tarefa não encontrada: ' + ID;
+    Exit;
+  end;
+  Task := FService.Tasks.Tasks.Objects[Index];
+  if AParams.Find('title') <> nil then
+    AISetString(Task, 'title', AIParamString(AParams, 'title', ''));
+  if AParams.Find('description') <> nil then
+    AISetString(Task, 'description', AIParamString(AParams, 'description', ''));
+  if AParams.Find('acceptance_criteria') <> nil then
+    AISetString(Task, 'acceptance_criteria',
+      AIParamString(AParams, 'acceptance_criteria', ''));
+  if AParams.Find('notes') <> nil then
+    AISetString(Task, 'notes', AIParamString(AParams, 'notes', ''));
+  if AParams.Find('progress_percent') <> nil then
+    AISetInteger(Task, 'progress_percent',
+      AIParamInt(AParams, 'progress_percent', 0));
+  if AParams.Find('files_affected') <> nil then
+  begin
+    if Task.IndexOfName('files_affected') >= 0 then Task.Delete('files_affected');
+    Task.Add('files_affected', AIStringList(AParams, 'files_affected'));
+  end;
+  if AParams.Find('status') <> nil then
+  begin
+    Status := LowerCase(Trim(AIParamString(AParams, 'status', '')));
+    if (Status <> 'draft') and (Status <> 'confirmed') and
+      (Status <> 'in_progress') and (Status <> 'review') and
+      (Status <> 'completed') and (Status <> 'blocked') and
+      (Status <> 'canceled') then
+    begin
+      AError := 'status inválido: ' + Status;
+      Exit;
+    end;
+    AISetString(Task, 'status', Status);
+    if Status = 'completed' then
+    begin
+      AISetInteger(Task, 'progress_percent', 100);
+      RollUpParents(Index);
+    end;
+  end;
+  AISetInteger(Task, 'revision_updated', Task.Get('revision_updated', 0) + 1);
+  if not FService.Save then
+  begin
+    AError := 'Tarefa alterada, mas o projeto não pôde ser salvo: ' +
+      FService.LastError;
+    Refresh;
+    Exit;
+  end;
+  Refresh;
+  ATask := Task;
+  Result := True;
 end;
 
 end.

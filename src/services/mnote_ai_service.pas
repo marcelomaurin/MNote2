@@ -15,7 +15,8 @@ type
   TMNoteAIState = (aisIdle, aisPreparing, aisSending, aisReceiving,
     aisCompleted, aisFailed, aisCanceled);
   TMNoteAICodeAction = (aicaQuestion, aicaExplain, aicaFindBugs,
-    aicaSuggestImprovement, aicaCompletion, aicaRouted, aicaProfileTest);
+    aicaSuggestImprovement, aicaCompletion, aicaRouted, aicaProfileTest,
+    aicaApplyImprovement, aicaFixBugs);
 
   TMNoteAIStateEvent = procedure(Sender: TObject;
     AState: TMNoteAIState) of object;
@@ -60,6 +61,12 @@ type
     FOnSessionChanged: TNotifyEvent;
     FOnActionConfirm: TMNoteAIActionConfirmEvent;
     FOnProfileCall: TMNoteAIProfileCallEvent;
+    FOnIDECommand: TMNoteAIIDECommandEvent;
+    FPendingIDECommand: string;
+    FPendingIDEParameters: string;
+    FPendingIDEResult: string;
+    FPendingIDEError: string;
+    FPendingIDESuccess: Boolean;
     FPendingActionDescriptor: TMNoteAIActionDescriptor;
     FPendingActionParameters: TJSONObject;
     FPendingActionAllowed: Boolean;
@@ -107,6 +114,10 @@ type
     function ExecutorDictionary(Sender: TObject; out AJSON,
       AError: string): Boolean;
     procedure SyncActionConfirmation;
+    function ExecutorIDECommand(Sender: TObject; const ACommand,
+      AParametersJSON: string; out AResultJSON, AError: string): Boolean;
+    procedure SyncIDECommand;
+    procedure AttachExecutor;
     procedure ConfigureProfile(AProfile: TMNoteAIProfile);
     procedure NotifySessionChanged;
     procedure WorkerFinished(AWorker: TObject);
@@ -149,6 +160,9 @@ type
     procedure EnsureProfileDefaults;
     procedure SetProjectRoot(const ARootPath: string);
     procedure SetDatabaseDictionaryCache(const AJSON: string);
+    { Usado pela IDE quando a própria IA gera o dicionário durante um pedido
+      (executado na thread da interface enquanto o agente aguarda). }
+    procedure StoreDatabaseDictionaryFromAgent(const AJSON: string);
     procedure ClearSession;
     property State: TMNoteAIState read FState;
     property LastJSON: string read FLastJSON;
@@ -170,6 +184,10 @@ type
       write FOnActionConfirm;
     property OnProfileCall: TMNoteAIProfileCallEvent read FOnProfileCall
       write FOnProfileCall;
+    { Executado na thread da interface: a IDE realiza o comando pedido pela IA
+      (abrir arquivo, criar projeto, tarefas...). }
+    property OnIDECommand: TMNoteAIIDECommandEvent read FOnIDECommand
+      write FOnIDECommand;
   end;
 
 procedure InitializeMNoteAIService;
@@ -181,7 +199,50 @@ implementation
 
 uses
   Forms, jsonparser, LazUTF8, StrUtils, aiagent_flowevents, setmain, mnote_chatgpt_config,
-  mnote_prompt_builder, mnote_token_usage, mnote_ai_profile_defaults;
+  mnote_prompt_builder, mnote_token_usage, mnote_ai_profile_defaults,
+  mnote_ai_trace, Math, mnote_ai_backup;
+
+procedure TraceAI(ALevel: TMNoteAITraceLevel; const AMethod, AEvent,
+  ASummary: string; const AData: string = '');
+begin
+  AITraceLog(ALevel, 'AIService.' + AMethod, AEvent, ASummary, AData);
+end;
+
+function CodeActionName(AAction: TMNoteAICodeAction): string;
+begin
+  case AAction of
+    aicaQuestion: Result := 'question';
+    aicaExplain: Result := 'explain';
+    aicaFindBugs: Result := 'find_bugs';
+    aicaSuggestImprovement: Result := 'suggest_improvement';
+    aicaCompletion: Result := 'completion';
+    aicaRouted: Result := 'routed';
+    aicaProfileTest: Result := 'profile_test';
+    aicaApplyImprovement: Result := 'apply_improvement';
+    aicaFixBugs: Result := 'fix_bugs';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function MainModelName: string;
+begin
+  Result := '';
+  if FSetMain = nil then Exit;
+  case FSetMain.Provider of
+    1: Result := FSetMain.ModelOpenRouter;
+    2: Result := FSetMain.ModelCerebras;
+    3: Result := FSetMain.ModelLocal;
+    4: Result := FSetMain.ModelGemini;
+    else Result := FSetMain.ModelOpenAI;
+  end;
+end;
+
+function MainProviderName: string;
+begin
+  if FSetMain = nil then Result := '(sem configuração)'
+  else Result := AITraceProviderName(FSetMain.Provider);
+end;
 
 type
   { TMNoteAIWorker }
@@ -249,10 +310,17 @@ begin
 end;
 
 procedure TMNoteAIWorker.Execute;
+var
+  StartedAt: QWord;
 begin
+  StartedAt := GetTickCount64;
+  TraceAI(atlInfo, 'Worker.Execute', 'Thread iniciada',
+    'Ação ' + CodeActionName(FAction) + ' em execução fora da UI.');
   Synchronize(@SyncSending);
   if Terminated then
   begin
+    TraceAI(atlWarning, 'Worker.Execute', 'Thread interrompida',
+      'Cancelada antes de iniciar a chamada.');
     Synchronize(@SyncFinished);
     Exit;
   end;
@@ -269,8 +337,17 @@ begin
     begin
       FSuccess := False;
       FError := E.Message;
+      TraceAI(atlError, 'Worker.Execute', 'Exceção na thread',
+        E.ClassName + ': ' + E.Message);
     end;
   end;
+  if FSuccess then
+    TraceAI(atlInfo, 'Worker.Execute', 'Thread concluída',
+      Format('Sucesso em %d ms; resposta com %d caracteres.',
+        [GetTickCount64 - StartedAt, Length(FResponse)]))
+  else
+    TraceAI(atlError, 'Worker.Execute', 'Thread concluída com falha',
+      Format('Falha em %d ms: %s', [GetTickCount64 - StartedAt, FError]));
   Synchronize(@SyncReceiving);
   Synchronize(@SyncFinished);
 end;
@@ -297,8 +374,7 @@ begin
   FSessionMemory.RedactSensitiveData := True;
   FProjectRoot := GetCurrentDir;
   FActionExecutor := TMNoteAIActionExecutor.Create(FProjectRoot);
-  FActionExecutor.OnConfirm := @ExecutorConfirm;
-  FActionExecutor.OnGetDictionary := @ExecutorDictionary;
+  AttachExecutor;
   FProfilesFileName := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) +
     'mnote_ai.json';
   FProfileDefaultsPending := not FileExists(FProfilesFileName);
@@ -355,6 +431,8 @@ end;
 procedure TMNoteAIService.SetState(AState: TMNoteAIState);
 begin
   if FState = AState then Exit;
+  TraceAI(atlState, 'SetState', 'Mudança de estado',
+    MNoteAIStateName(FState) + ' → ' + MNoteAIStateName(AState));
   FState := AState;
   if Assigned(FOnStateChanged) then FOnStateChanged(Self, FState);
 end;
@@ -387,13 +465,26 @@ function TMNoteAIService.ExecuteQuestion(const AQuestion,
 var
   Chat: TCHATGPT;
   MemoryStep: TAIAgentMemoryMapItem;
+  StartedAt: QWord;
 begin
   Result := False;
   AResponse := '';
   FLastJSON := '';
   FLastURL := '';
   Chat := DefaultClient;
-  if Chat = nil then Exit;
+  if Chat = nil then
+  begin
+    TraceAI(atlError, 'ExecuteQuestion', 'Cliente indisponível', LastError);
+    Exit;
+  end;
+  TraceAI(atlRequest, 'ExecuteQuestion', 'Chamada direta ao provedor',
+    MainProviderName + ' / ' + MainModelName + ' • ' + AITraceShort(AQuestion),
+    AITraceKV(['provedor', MainProviderName, 'modelo', MainModelName,
+      'tokens_estimados', IntToStr(FTokenEstimator.Estimate(
+        ADeveloperMessage + LineEnding + AQuestion, 0).TotalWithMargin)]) +
+    AITraceBlock('MENSAGEM DE DESENVOLVEDOR', ADeveloperMessage) +
+    AITraceBlock('PERGUNTA', AQuestion));
+  StartedAt := GetTickCount64;
   if not SameText(FSessionMemory.FlowName, 'MNote2/Chat') then
     FSessionMemory.StartFlow(AQuestion, 'MNote2/Chat', '', 'IDE');
   MemoryStep := FSessionMemory.BeginAgentStep('Conversa',
@@ -405,6 +496,20 @@ begin
   FLastURL := Chat.LastURL;
   CalibrateFromUsage(AQuestion, ADeveloperMessage, FLastJSON);
   AResponse := Chat.Response;
+  if Result then
+    TraceAI(atlResponse, 'ExecuteQuestion', 'Resposta do provedor',
+      Format('%d ms • %d caracteres • ', [GetTickCount64 - StartedAt,
+        Length(AResponse)]) + AITraceShort(AResponse),
+      AITraceKV(['url', FLastURL, 'latencia_ms',
+        IntToStr(GetTickCount64 - StartedAt)]) +
+      AITraceBlock('RESPOSTA', AResponse) +
+      AITraceBlock('JSON BRUTO DO PROVEDOR', FLastJSON))
+  else
+    TraceAI(atlError, 'ExecuteQuestion', 'Falha do provedor',
+      Chat.LastError, AITraceKV(['url', FLastURL, 'latencia_ms',
+        IntToStr(GetTickCount64 - StartedAt)]) +
+      AITraceBlock('RESPOSTA PARCIAL', AResponse) +
+      AITraceBlock('JSON BRUTO DO PROVEDOR', FLastJSON));
   if Result then
   begin
     FSessionMemory.EndAgentStep(MemoryStep, 'Resposta recebida',
@@ -435,8 +540,21 @@ var
 begin
   Result := False;
   AResponse := '';
+  TraceAI(atlInfo, 'ExecuteCodeAction', 'Despacho da ação',
+    'Ação: ' + CodeActionName(AAction));
+  { Cada pedido é um lote de cópias de segurança ("Desfazer alterações da IA"). }
+  MNoteAIBackupBegin(CodeActionName(AAction) + ': ' +
+    AITraceShort(StringReplace(ACode, #10, ' ', [rfReplaceAll]), 80));
+  FRouter.MaxCalls := FProfiles.MaxCalls;
+  FRouter.MaxEstimatedTokens := FProfiles.MaxEstimatedTokens;
+  FRouter.MaxDurationMS := 5 * 60 * 1000;
   ConfigureClient(FDefaultClient);
-  if LastError <> '' then Exit;
+  if LastError <> '' then
+  begin
+    TraceAI(atlError, 'ExecuteCodeAction', 'Configuração do cliente falhou',
+      LastError);
+    Exit;
+  end;
   FDefaultClient.Dev := ADeveloperMessage;
   try
     case AAction of
@@ -458,7 +576,8 @@ begin
           if not Result then SetError(Prompt);
           Exit;
         end;
-      aicaExplain, aicaFindBugs, aicaSuggestImprovement:
+      aicaExplain, aicaFindBugs, aicaSuggestImprovement,
+      aicaApplyImprovement, aicaFixBugs:
         begin
           Result := ExecuteContextualCodeAction(AAction, ACode,
             ADeveloperMessage, AResponse, Prompt);
@@ -482,7 +601,11 @@ begin
     FLastJSON := FDefaultClient.LastJSON;
     FLastURL := FDefaultClient.LastURL;
   except
-    on E: Exception do SetError(E.Message);
+    on E: Exception do
+    begin
+      TraceAI(atlError, 'ExecuteCodeAction', 'Exceção', E.Message);
+      SetError(E.Message);
+    end;
   end;
 end;
 
@@ -497,6 +620,7 @@ var
   ParametersObject: TJSONObject;
   ActionStep: TMNoteAISessionStep;
   StartedAt: QWord;
+  Applying: Boolean;
 
   function MetadataValue(const AName: string): string;
   var
@@ -540,6 +664,16 @@ var
     Result := FActionExecutor.ExecuteRequest(ActionRequest, airLightWork,
       AResult, LocalError);
     if Result then
+      TraceAI(atlTool, 'ExecuteContextualCodeAction', 'Pré-contexto: ' + AName,
+        Format('OK em %d ms • %d caracteres', [GetTickCount64 - StartedAt,
+          Length(AResult)]), AITraceBlock('REQUISIÇÃO', ActionRequest) +
+        AITraceBlock('RESULTADO', AResult))
+    else
+      TraceAI(atlWarning, 'ExecuteContextualCodeAction',
+        'Pré-contexto falhou: ' + AName, LocalError,
+        AITraceBlock('REQUISIÇÃO', ActionRequest) +
+        AITraceBlock('RESULTADO', AResult));
+    if Result then
       FSession.FinishStep(ActionStep, 'completed', AResult, '',
         GetTickCount64 - StartedAt)
     else
@@ -550,15 +684,22 @@ var
 
   function MakePrompt(const APayload: string): string;
   begin
-    Result := BuildPrompt('Trabalho Leve', Objective,
-      'somente analisar; não modificar arquivos; não executar comandos; usar apenas ferramentas de leitura',
-      APayload + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + Catalog,
-      'resposta técnica verificável, indicando evidências e incertezas');
+    if Applying then
+      Result := BuildPrompt('Trabalho Leve', Objective,
+        'APLICAR as alterações no arquivo usando ReplaceInFile (old_text copiado EXATAMENTE do arquivo, com contexto suficiente para ser único) ou WriteFile com o conteúdo completo; ler o arquivo com ReadFile antes de alterar; uma ação JSON por resposta; manter estilo, indentação e quebras de linha; não alterar o que não foi pedido; em projeto compilável, usar Compile depois de alterar e corrigir os erros que surgirem; ao terminar, responder com um resumo das alterações (arquivo, o que mudou e por quê)',
+        APayload + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + Catalog,
+        'alterações aplicadas no arquivo e resumo final verificável')
+    else
+      Result := BuildPrompt('Trabalho Leve', Objective,
+        'somente analisar; não modificar arquivos; não executar comandos; usar apenas ferramentas de leitura',
+        APayload + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + Catalog,
+        'resposta técnica verificável, indicando evidências e incertezas');
   end;
 begin
   Result := False;
   AResponse := '';
   AError := '';
+  Applying := AAction in [aicaApplyImprovement, aicaFixBugs];
   case AAction of
     aicaExplain:
       begin Objective := 'explicar o código e suas relações relevantes';
@@ -569,6 +710,12 @@ begin
     aicaSuggestImprovement:
       begin Objective := 'sugerir melhorias sem aplicar alterações';
         KindName := 'code_improve'; end;
+    aicaApplyImprovement:
+      begin Objective := 'implementar no arquivo a melhoria pedida (ou a sugestão anterior informada no contexto), fazendo os ajustes necessários no código';
+        KindName := 'code_apply_improvement'; end;
+    aicaFixBugs:
+      begin Objective := 'localizar e CORRIGIR no arquivo os bugs e erros de compilação do código, aplicando as correções';
+        KindName := 'code_fix_bugs'; end;
   else
     begin AError := 'Ação de código contextual não suportada.'; Exit; end;
   end;
@@ -601,7 +748,7 @@ begin
   else
     DependencyResult := '{"ok":true,"data":{"edges":[]}}';
 
-  Catalog := FActionExecutor.DescribeActions(True);
+  Catalog := FActionExecutor.DescribeActionsFor('', not Applying);
   FullPayload := 'CONTEXTO DO EDITOR:'#10 + ADeveloperMessage + #10#10 +
     'CÓDIGO/SELEÇÃO:'#10 + ACode + #10#10 +
     'DEPENDÊNCIAS DIRETAS:'#10 + DependencyResult + #10#10 +
@@ -612,6 +759,8 @@ begin
     InputBudget then
   begin
     AError := 'O contexto fixo e o catálogo de ferramentas não cabem no orçamento do perfil Trabalho Leve.';
+    TraceAI(atlError, 'ExecuteContextualCodeAction', 'Orçamento insuficiente',
+      AError, AITraceKV(['orcamento_entrada', IntToStr(InputBudget)]));
     Exit;
   end;
   PayloadBudget := InputBudget -
@@ -630,8 +779,12 @@ begin
     AError := 'Não foi possível ajustar o contexto da ação de código ao orçamento sem truncar o catálogo.';
     Exit;
   end;
+  TraceAI(atlDecision, 'ExecuteContextualCodeAction', 'Prompt ajustado ao orçamento',
+    Format('%s • orçamento %d • payload %d • linhas omitidas %d',
+      [KindName, InputBudget, PayloadBudget, OmittedLines]),
+    AITraceBlock('PROMPT FINAL', WorkPrompt));
   Result := ExecuteWithTools(airLightWork, KindName, WorkPrompt,
-    ADeveloperMessage, ParentOrder, AResponse, AError, True);
+    ADeveloperMessage, ParentOrder, AResponse, AError, not Applying);
 end;
 
 procedure TMNoteAIService.ConfigureProfile(AProfile: TMNoteAIProfile);
@@ -696,9 +849,18 @@ begin
   AError := '';
   AIProfile := FProfiles.Profile(ARole);
   if not AIProfile.Config.Validate(ConfigError) then
-  begin AError := ConfigError; Exit; end;
+  begin
+    AError := ConfigError;
+    TraceAI(atlError, 'ExecuteProfileCall', 'Perfil inválido',
+      MNoteAIRoleName(ARole) + ': ' + AError);
+    Exit;
+  end;
   if not AIProfile.Config.Enabled then
-  begin AError := 'O perfil ' + MNoteAIRoleName(ARole) + ' está desabilitado.'; Exit; end;
+  begin
+    AError := 'O perfil ' + MNoteAIRoleName(ARole) + ' está desabilitado.';
+    TraceAI(atlError, 'ExecuteProfileCall', 'Perfil desabilitado', AError);
+    Exit;
+  end;
   Estimate := FTokenEstimator.Estimate(AQuestion,
     AIProfile.Config.ContextWindow);
   if Estimate.TotalWithMargin > AIProfile.Config.InputBudget then
@@ -706,16 +868,54 @@ begin
     AError := Format('A estimativa de %d tokens excede o orçamento de entrada %d do perfil %s.',
       [Estimate.TotalWithMargin, AIProfile.Config.InputBudget,
        MNoteAIRoleName(ARole)]);
+    TraceAI(atlError, 'ExecuteProfileCall', 'Orçamento de entrada excedido',
+      AError, AITraceBlock('PROMPT REJEITADO', AQuestion));
     Exit;
   end;
   if not FRouter.CanCall(Estimate.TotalWithMargin +
     AIProfile.Config.OutputBudget, LimitReason) then
-  begin AError := 'Sessão interrompida: ' + LimitReason; Exit; end;
+  begin
+    AError := 'Sessão interrompida: ' + LimitReason;
+    TraceAI(atlError, 'ExecuteProfileCall', 'Freio do roteador', AError,
+      AITraceKV(['chamadas', IntToStr(FRouter.CallCount),
+        'max_chamadas', IntToStr(FRouter.MaxCalls)]));
+    Exit;
+  end;
   if not Assigned(FOnProfileCall) then
   begin
     ConfigureProfile(AIProfile);
-    if LastError <> '' then begin AError := LastError; Exit; end;
+    if LastError <> '' then
+    begin
+      AError := LastError;
+      TraceAI(atlError, 'ExecuteProfileCall', 'Configuração do perfil falhou',
+        AError);
+      Exit;
+    end;
   end;
+  TraceAI(atlRequest, 'ExecuteProfileCall',
+    'Chamada ao perfil ' + MNoteAIRoleName(ARole),
+    Format('%s • %s / %s • tentativa %d • ~%d tokens • ',
+      [AKind, AITraceProviderName(AIProfile.Config.Provider),
+       AIProfile.Config.ModelName, AAttempt, Estimate.TotalWithMargin]) +
+      AITraceShort(AQuestion, 100),
+    AITraceKV(['papel', MNoteAIRoleName(ARole), 'tipo', AKind,
+      'provedor', AITraceProviderName(AIProfile.Config.Provider),
+      'modelo', AIProfile.Config.ModelName,
+      'endpoint', AIProfile.Config.Endpoint,
+      'temperatura', FormatFloat('0.00', AIProfile.Config.Temperature),
+      'timeout_ms', IntToStr(AIProfile.Config.TimeoutMS),
+      'tokens_estimados', IntToStr(Estimate.TotalWithMargin),
+      'orcamento_entrada', IntToStr(AIProfile.Config.InputBudget),
+      'orcamento_saida', IntToStr(AIProfile.Config.OutputBudget),
+      'janela_contexto', IntToStr(AIProfile.Config.ContextWindow),
+      'tentativa', IntToStr(AAttempt),
+      'passo_pai', IntToStr(AParentOrder),
+      'chamadas_sessao', IntToStr(FRouter.CallCount) + '/' +
+        IntToStr(FRouter.MaxCalls),
+      'chamada_externa (OnProfileCall)', AITraceBool(Assigned(FOnProfileCall))]) +
+    AITraceBlock('SYSTEM PROMPT DO PERFIL', AIProfile.Config.SystemPrompt) +
+    AITraceBlock('MENSAGEM DE DESENVOLVEDOR', ADeveloperMessage) +
+    AITraceBlock('PROMPT ENVIADO', AQuestion));
 
   SessionStep := FSession.AddStep(ARole, AKind, AParentOrder,
     Estimate.TotalWithMargin, AIProfile.Config.OutputBudget,
@@ -744,6 +944,24 @@ begin
     CalibrateFromUsage(AQuestion, AIProfile.Config.SystemPrompt + LineEnding +
       ADeveloperMessage, FLastJSON);
   end;
+  if Result then
+    TraceAI(atlResponse, 'ExecuteProfileCall',
+      'Resposta do perfil ' + MNoteAIRoleName(ARole),
+      Format('%s • %d ms • %d caracteres • ', [AKind,
+        GetTickCount64 - StartedAt, Length(AResponse)]) +
+        AITraceShort(AResponse, 120),
+      AITraceKV(['latencia_ms', IntToStr(GetTickCount64 - StartedAt),
+        'url', FLastURL, 'passo_sessao', IntToStr(SessionStep.Order)]) +
+      AITraceBlock('RESPOSTA', AResponse) +
+      AITraceBlock('JSON BRUTO DO PROVEDOR', FLastJSON))
+  else
+    TraceAI(atlError, 'ExecuteProfileCall',
+      'Falha do perfil ' + MNoteAIRoleName(ARole),
+      Format('%s • %d ms • %s', [AKind, GetTickCount64 - StartedAt, AError]),
+      AITraceKV(['latencia_ms', IntToStr(GetTickCount64 - StartedAt),
+        'url', FLastURL, 'erro', AError]) +
+      AITraceBlock('RESPOSTA PARCIAL', AResponse) +
+      AITraceBlock('JSON BRUTO DO PROVEDOR', FLastJSON));
   if Result then
   begin
     FSession.FinishStep(SessionStep, 'completed', AResponse, '',
@@ -787,8 +1005,16 @@ begin
   if Result then Exit;
   FailedOutput := AResponse;
   ErrorClass := FRouter.ClassifyError(AError, False, False);
+  TraceAI(atlWarning, 'ExecuteWithPolicy', 'Falha classificada',
+    MNoteAIErrorClassName(ErrorClass) + ': ' + AError,
+    AITraceKV(['papel', MNoteAIRoleName(ARole), 'tipo', AKind,
+      'classe_erro', MNoteAIErrorClassName(ErrorClass),
+      'tentativas', IntToStr(Attempts),
+      'pode_repetir', AITraceBool(FRouter.MayRetry(ErrorClass, Attempts))]));
   if FRouter.MayRetry(ErrorClass, Attempts) and (not FCancelRequested) then
   begin
+    TraceAI(atlDecision, 'ExecuteWithPolicy', 'Nova tentativa',
+      'Repetindo a chamada após 250 ms.');
     Sleep(250);
     Result := ExecuteProfileCall(ARole, AKind, AQuestion, ADeveloperMessage,
       AParentOrder, Attempts + 1, AResponse, AError);
@@ -796,8 +1022,20 @@ begin
     if Result then Exit;
     ErrorClass := FRouter.ClassifyError(AError, False, False);
   end;
-  if (ErrorClass = aiePermanent) or FCancelRequested then Exit;
-  if not FProfiles.Profile(airRecovery).Config.Enabled then Exit;
+  if (ErrorClass = aiePermanent) or FCancelRequested then
+  begin
+    TraceAI(atlDecision, 'ExecuteWithPolicy', 'Sem recuperação',
+      'Erro permanente ou cancelamento; falha devolvida ao chamador.');
+    Exit;
+  end;
+  if not FProfiles.Profile(airRecovery).Config.Enabled then
+  begin
+    TraceAI(atlDecision, 'ExecuteWithPolicy', 'Sem recuperação',
+      'Perfil Recuperação desabilitado.');
+    Exit;
+  end;
+  TraceAI(atlDecision, 'ExecuteWithPolicy', 'Acionando Recuperação',
+    'Perfil Recuperação vai diagnosticar e corrigir a saída falha.');
   RecoveryPrompt := BuildPrompt('Recuperação',
     'diagnosticar a falha e produzir uma saída corrigida',
     'uma única tentativa; preservar o erro; responder JSON puro com diagnostic e output',
@@ -816,6 +1054,12 @@ begin
   end
   else
     AError := '';
+  if Result then
+    TraceAI(atlResponse, 'ExecuteWithPolicy', 'Recuperação aceita',
+      AITraceShort(RecoveryDiagnostic), AITraceBlock('SAÍDA CORRIGIDA', AResponse))
+  else
+    TraceAI(atlError, 'ExecuteWithPolicy', 'Recuperação falhou', AError,
+      AITraceBlock('RESPOSTA DA RECUPERAÇÃO', RecoveryJSON));
 end;
 
 function TMNoteAIService.ValidateRecovery(const AJSON: string;
@@ -990,6 +1234,9 @@ begin
     Exit(True);
   end;
 
+  TraceAI(atlWarning, 'BuildToolContinuationPrompt', 'Evidências acima do orçamento',
+    Format('%d evidência(s) não cabem em %d tokens; omitindo as mais antigas.',
+      [AEvidence.Count, InputBudget]));
   while AEvidence.Count > 1 do
   begin
     AEvidence.Delete(0);
@@ -1081,8 +1328,9 @@ var
   ActionName, ActionRequest, ActionResult, ActionError, NextPrompt, Catalog,
   ContractError, CorrectionPrompt, CorrectedResponse,
   Fingerprint, ArbitrationPrompt, ArbitrationJSON, Verdict,
-  ArbitrationReason: string;
-  RoundNumber, ParentOrder, OmittedEvidence, RemainingCalls: Integer;
+  ArbitrationReason, EvidenceRequest: string;
+  RoundNumber, ParentOrder, OmittedEvidence, RemainingCalls,
+  RoundLimit: Integer;
   ActionSuccess, CorrectionUsed: Boolean;
   ActionStep: TMNoteAISessionStep;
   StartedAt: QWord;
@@ -1106,9 +1354,34 @@ var
     end;
   end;
 begin
-  Catalog := FActionExecutor.DescribeActions(AReadOnlyOnly);
+  Catalog := FActionExecutor.DescribeActionsFor(AQuestion, AReadOnlyOnly);
+  { Quando a IA pode agir, uma tarefa leva várias rodadas (ler, alterar,
+    compilar, corrigir): valem os limites de agente. Em análise somente
+    leitura, os limites gerais. }
+  if AReadOnlyOnly then
+  begin
+    RoundLimit := FProfiles.MaxToolRounds;
+    FRouter.MaxCalls := FProfiles.MaxCalls;
+    FRouter.MaxEstimatedTokens := FProfiles.MaxEstimatedTokens;
+  end
+  else
+  begin
+    RoundLimit := Max(FProfiles.MaxToolRounds, FProfiles.AgentMaxToolRounds);
+    FRouter.MaxCalls := Max(FProfiles.MaxCalls, FProfiles.AgentMaxCalls);
+    FRouter.MaxEstimatedTokens := Max(FProfiles.MaxEstimatedTokens,
+      FProfiles.AgentMaxEstimatedTokens);
+    FRouter.MaxDurationMS := Cardinal(Max(5, FProfiles.AgentMaxDurationMinutes)) *
+      60 * 1000;
+  end;
+  RoundNumber := 0;
+  Result := False;
   Evidence := TStringList.Create;
   try
+    TraceAI(atlInfo, 'ExecuteWithTools', 'Início do ciclo com ferramentas',
+      Format('%s • %s • somente leitura: %s • máx. rodadas %d • máx. chamadas %d • máx. tokens %d',
+        [MNoteAIRoleName(ARole), AKind, AITraceBool(AReadOnlyOnly),
+         RoundLimit, FRouter.MaxCalls, FRouter.MaxEstimatedTokens]),
+      AITraceBlock('CATÁLOGO DE FERRAMENTAS', Catalog));
     Result := ExecuteWithPolicy(ARole, AKind, AQuestion, ADeveloperMessage,
       AParentOrder, AResponse, AError);
     RoundNumber := 0;
@@ -1129,13 +1402,16 @@ begin
           [RoundNumber, RemainingCalls]);
         Exit(False);
       end;
-      if RoundNumber >= FProfiles.MaxToolRounds then
+      if RoundNumber >= RoundLimit then
       begin
-        AError := Format('A sessão excedeu o limite configurado de %d rodadas de ferramentas; %d chamada(s) restante(s).',
-          [FProfiles.MaxToolRounds, RemainingCalls]);
+        AError := Format('A sessão excedeu o limite configurado de %d rodadas de ferramentas; %d chamada(s) restante(s). Ajuste agent_max_tool_rounds em mnote_ai.json se precisar de mais.',
+          [RoundLimit, RemainingCalls]);
         Exit(False);
       end;
       Inc(RoundNumber);
+      TraceAI(atlDecision, 'ExecuteWithTools', 'IA solicitou ferramenta',
+        Format('Rodada %d: %s', [RoundNumber, ActionName]),
+        AITraceBlock('REQUISIÇÃO DA IA', ActionRequest));
 
       CorrectionUsed := False;
       while not FActionExecutor.ValidateRequestContract(ActionRequest,
@@ -1155,6 +1431,8 @@ begin
           Exit(False);
         end;
         CorrectionUsed := True;
+        TraceAI(atlWarning, 'ExecuteWithTools', 'Contrato de ferramenta inválido',
+          ContractError, AITraceBlock('REQUISIÇÃO INVÁLIDA', ActionRequest));
         CorrectionPrompt := BuildPrompt(MNoteAIRoleName(ARole),
           'corrigir somente o contrato JSON da ação de ferramenta',
           'não responder ao pedido; não usar markdown; não adicionar texto fora do objeto JSON; uma única correção',
@@ -1176,6 +1454,9 @@ begin
       Fingerprint := FRouter.StepFingerprint(ARole, ActionRequest, aieNone);
       if not FRouter.RegisterFingerprint(Fingerprint) then
       begin
+        TraceAI(atlWarning, 'ExecuteWithTools', 'Repetição detectada',
+          'Mesma ação já executada nesta sessão; consultando o Árbitro.',
+          AITraceKV(['fingerprint', Fingerprint, 'acao', ActionName]));
         ArbitrationPrompt := BuildPrompt('Árbitro',
           'decidir uma repetição lógica detectada antes de nova execução',
           'não executar ferramentas; uma única decisão; JSON puro',
@@ -1193,8 +1474,11 @@ begin
           ArbitrationReason) then
         begin
           AError := 'Contrato do Árbitro inválido: ' + ArbitrationReason;
+          TraceAI(atlError, 'ExecuteWithTools', 'Árbitro inválido', AError);
           Exit(False);
         end;
+        TraceAI(atlDecision, 'ExecuteWithTools', 'Veredito do Árbitro',
+          Verdict + ': ' + ArbitrationReason, ArbitrationJSON);
         if Verdict = 'faltam_informacoes' then
         begin
           AResponse := 'Preciso de mais informações para continuar com segurança. ' +
@@ -1224,6 +1508,16 @@ begin
         ActionSuccess := FActionExecutor.ExecuteRequest(ActionRequest, ARole,
           ActionResult, ActionError);
       if ActionSuccess then
+        TraceAI(atlTool, 'ExecuteWithTools', 'Ferramenta executada: ' + ActionName,
+          Format('OK em %d ms • %d caracteres de resultado',
+            [GetTickCount64 - StartedAt, Length(ActionResult)]),
+          AITraceBlock('REQUISIÇÃO', ActionRequest) +
+          AITraceBlock('RESULTADO REAL', ActionResult))
+      else
+        TraceAI(atlError, 'ExecuteWithTools', 'Ferramenta falhou: ' + ActionName,
+          ActionError, AITraceBlock('REQUISIÇÃO', ActionRequest) +
+          AITraceBlock('RESULTADO', ActionResult));
+      if ActionSuccess then
         FSession.FinishStep(ActionStep, 'completed', ActionResult, '',
           GetTickCount64 - StartedAt)
       else
@@ -1232,11 +1526,24 @@ begin
       if FWorker <> nil then TThread.Synchronize(FWorker, @NotifySessionChanged)
       else NotifySessionChanged;
 
+      if Length(ActionRequest) > 1500 then
+        EvidenceRequest := Copy(ActionRequest, 1, 1500) +
+          Format(' ...[requisição com %d caracteres resumida]',
+            [Length(ActionRequest)])
+      else
+        EvidenceRequest := ActionRequest;
       Evidence.Add(Format('EVIDÊNCIA %d'#10'AÇÃO: %s'#10+
         'PARÂMETROS/REQUISIÇÃO: %s'#10'RESULTADO REAL: %s',
-        [RoundNumber, ActionName, ActionRequest, ActionResult]));
+        [RoundNumber, ActionName, EvidenceRequest, ActionResult]));
       if not BuildToolContinuationPrompt(ARole, AQuestion, Catalog,
-        Evidence, OmittedEvidence, NextPrompt, AError) then Exit(False);
+        Evidence, OmittedEvidence, NextPrompt, AError) then
+      begin
+        TraceAI(atlError, 'ExecuteWithTools', 'Continuação impossível', AError);
+        Exit(False);
+      end;
+      TraceAI(atlInfo, 'ExecuteWithTools', 'Continuação com evidências',
+        Format('%d evidência(s) no prompt; %d omitida(s).',
+          [Evidence.Count, OmittedEvidence]));
 
       RemainingCalls := FRouter.MaxCalls - FRouter.CallCount;
       if RemainingCalls <= 0 then
@@ -1249,6 +1556,12 @@ begin
         ADeveloperMessage, ActionStep.Order, AResponse, AError);
     end;
   finally
+    if Result then
+      TraceAI(atlInfo, 'ExecuteWithTools', 'Fim do ciclo com ferramentas',
+        Format('Resposta final após %d rodada(s).', [RoundNumber]))
+    else
+      TraceAI(atlError, 'ExecuteWithTools', 'Ciclo encerrado com falha',
+        Format('Após %d rodada(s): %s', [RoundNumber, AError]));
     Evidence.Free;
   end;
 end;
@@ -1335,6 +1648,9 @@ begin
       AError := 'O orçamento da Triagem não comporta o próprio contrato.';
       Exit;
     end;
+    { Sem inicializar, esta variável ficava com lixo quando a entrada cabia
+      inteira, e até "oi" era tratado como "entrada indivisível". }
+    IndivisibleOverflow := False;
     if FTokenEstimator.Estimate(AInput, 0).TotalWithMargin <= AvailableBudget then
       Parts.Add(AInput)
     else if not FRouter.SplitTriage(AInput, AvailableBudget,
@@ -1346,8 +1662,13 @@ begin
     if IndivisibleOverflow then
     begin
       AError := 'TRIAGE_INDIVISIBLE_OVERFLOW';
+      TraceAI(atlWarning, 'ExecuteTriage', 'Entrada indivisível',
+        'Um trecho sozinho excede o orçamento da Triagem.');
       Exit;
     end;
+    TraceAI(atlInfo, 'ExecuteTriage', 'Entrada preparada',
+      Format('%d parte(s); orçamento disponível %d tokens.',
+        [Parts.Count, AvailableBudget]));
 
     CorrectionUsed := False;
     ParentOrder := 0;
@@ -1370,6 +1691,8 @@ begin
           Exit;
         end;
         CorrectionUsed := True;
+        TraceAI(atlWarning, 'ExecuteTriage', 'Contrato da Triagem inválido',
+          ValidationError + ' • solicitando correção.', RawOutput);
         Prompt := 'Corrija somente o contrato JSON da Triagem. Erro: ' +
           ValidationError + LineEnding + 'Resposta anterior:' + LineEnding +
           RawOutput;
@@ -1380,9 +1703,16 @@ begin
           PartNeedsContext, ValidationError) then
         begin
           AError := 'Contrato de Triagem inválido: ' + ValidationError;
+          TraceAI(atlError, 'ExecuteTriage', 'Correção também inválida', AError,
+            RawOutput);
           Exit;
         end;
       end;
+      TraceAI(atlDecision, 'ExecuteTriage',
+        Format('Parte %d/%d classificada', [I + 1, Parts.Count]),
+        Format('confiança %s • precisa de contexto: %s',
+          [FormatFloat('0.00', PartConfidence), AITraceBool(PartNeedsContext)]),
+        RawOutput);
       if Parts.Count = 1 then AOutput := RawOutput;
       if PartConfidence < AConfidence then AConfidence := PartConfidence;
       ANeedsContext := ANeedsContext or PartNeedsContext;
@@ -1474,8 +1804,12 @@ begin
       Exit;
     end;
   end;
+  TraceAI(atlDecision, 'ExecutePlanning', 'Etapa Entender concluída',
+    'Pronto para planejar: ' + AITraceBool(Ready), UnderstandJSON);
   if not Ready then
   begin
+    TraceAI(atlWarning, 'ExecutePlanning', 'Planejamento interrompido',
+      'A IA de Gestão precisa de mais informações.', Questions);
     AOutput := 'PLANNING_NEEDS_INFORMATION' + LineEnding + UnderstandJSON;
     Exit(True);
   end;
@@ -1486,7 +1820,8 @@ begin
     'usar caminhos relativos reais obtidos pelas ferramentas; caminho incerto fica vazio e é explicado em notes; ' +
     'não alterar arquivos; JSON puro; todos os campos são obrigatórios',
     'PEDIDO:'#10 + AInput + #10'ENTENDIMENTO VALIDADO:'#10 + UnderstandJSON +
-      #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + FActionExecutor.DescribeActions,
+      #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
+      FActionExecutor.DescribeActionsFor(AInput, True),
     '{"tasks":[{"id":"T001","epic_id":"E001","title":"...",' +
       '"description":"...","acceptance_criteria":"...","priority":"normal",' +
       '"status":"draft","dependency_type":"serial","dependencies":[],' +
@@ -1504,6 +1839,8 @@ begin
   Plan := nil;
   if not TMNoteAIPlanContract.ParsePlan(PlanJSON, Plan, ValidationError) then
   begin
+    TraceAI(atlWarning, 'ExecutePlanning', 'Contrato do plano inválido',
+      ValidationError + ' • solicitando correção.', PlanJSON);
     PlanPrompt := 'Corrija somente o contrato JSON do plano. Não acrescente ' +
       'markdown nem invente caminhos. Erro: ' + ValidationError + LineEnding +
       'Resposta anterior:' + LineEnding + PlanJSON;
@@ -1519,6 +1856,8 @@ begin
   end;
   Plan.Free;
   AOutput := PlanJSON;
+  TraceAI(atlResponse, 'ExecutePlanning', 'Plano validado',
+    Format('%d caracteres', [Length(PlanJSON)]), PlanJSON);
   Result := True;
 end;
 
@@ -1540,11 +1879,27 @@ begin
   FRouter.BeginSession;
   FSessionMemory.StartFlow(AInput, 'MNote2/MultiAI', '', 'IDE');
   Estimate := FTokenEstimator.Estimate(AInput, 0);
+  TraceAI(atlRequest, 'ExecuteRouted', 'Início do fluxo roteado',
+    Format('Tipo %s • ~%d tokens • ', [RequestKindName(AKind),
+      Estimate.TotalWithMargin]) + AITraceShort(AInput, 100),
+    AITraceKV(['tipo_pedido', RequestKindName(AKind),
+      'tokens_estimados', IntToStr(Estimate.TotalWithMargin),
+      'raiz_projeto', FProjectRoot,
+      'max_chamadas', IntToStr(FRouter.MaxCalls),
+      'max_tokens_sessao', IntToStr(FRouter.MaxEstimatedTokens)]) +
+    AITraceBlock('ENTRADA', AInput) +
+    AITraceBlock('MENSAGEM DE DESENVOLVEDOR', ADeveloperMessage));
   Route := FRouter.Route(AKind, Estimate.TotalWithMargin,
     FProfiles.Profile(airTriage).Config.InputBudget);
+  TraceAI(atlDecision, 'ExecuteRouted', 'Rota escolhida',
+    MNoteAIRoleName(Route.Role) + ' • ' + Route.Reason,
+    AITraceKV(['papel', MNoteAIRoleName(Route.Role), 'motivo', Route.Reason,
+      'divisao_necessaria', AITraceBool(Route.SplitRequired),
+      'escalado', AITraceBool(Route.Escalated)]));
   if not FProfiles.Profile(Route.Role).Config.Enabled then
   begin
     SetError('O perfil ' + MNoteAIRoleName(Route.Role) + ' está desabilitado.');
+    TraceAI(atlError, 'ExecuteRouted', 'Perfil da rota desabilitado', LastError);
     Exit;
   end;
 
@@ -1573,6 +1928,8 @@ begin
     begin
       if TriageError = 'TRIAGE_INDIVISIBLE_OVERFLOW' then
       begin
+        TraceAI(atlDecision, 'ExecuteRouted', 'Escalada para Trabalho Leve',
+          'Triagem não conseguiu dividir a entrada.');
         OverflowStep := FSession.AddStep(airTriage, 'triage_overflow', 0,
           Estimate.TotalWithMargin, 0,
           FProfiles.Profile(airTriage).Config.InputBudget, 1, AInput,
@@ -1583,7 +1940,7 @@ begin
           'atender ao pedido que não pôde ser dividido pela Triagem',
           'registrar a incerteza; não inventar contexto; usar somente ações declaradas',
           AInput + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
-            FActionExecutor.DescribeActions,
+            FActionExecutor.DescribeActionsFor(AInput),
           'resposta direta ou ação JSON válida');
         WorkPrompt := FTokenEstimator.TruncateAtLine(WorkPrompt,
           FProfiles.Profile(airLightWork).Config.InputBudget, OmittedLines);
@@ -1594,8 +1951,13 @@ begin
         Exit;
       end;
       SetError(TriageError);
+      TraceAI(atlError, 'ExecuteRouted', 'Triagem falhou', TriageError);
       Exit;
     end;
+    TraceAI(atlDecision, 'ExecuteRouted', 'Resultado da Triagem',
+      Format('confiança %s • precisa de contexto: %s',
+        [FormatFloat('0.00', Confidence), AITraceBool(NeedsContext)]),
+      TriageOutput);
     if AKind <> aikConversation then
     begin
       AResponse := TriageOutput;
@@ -1603,6 +1965,8 @@ begin
     end;
     if NeedsContext or (Confidence < 0.60) then
     begin
+      TraceAI(atlWarning, 'ExecuteRouted', 'Resposta suspensa',
+        'Confiança < 0,60 ou contexto insuficiente: pedindo confirmação ao usuário.');
       AResponse := 'Preciso confirmar algumas informações antes de responder. ' +
         'A Triagem registrou confiança ' + FormatFloat('0.00', Confidence) +
         '. Detalhes: ' + TriageOutput;
@@ -1610,10 +1974,11 @@ begin
     end;
     ParentOrder := FSession.Count;
     WorkPrompt := BuildPrompt('Trabalho Leve',
-      'responder ao pedido do usuário com base na Triagem confirmada',
-      'não alterar arquivos diretamente; usar somente uma ação declarada por vez',
+      'atender ao pedido do usuário com base na Triagem confirmada; quando o pedido for fazer algo (criar/preencher fontes, criar projeto, compilar, criar tarefas/subtarefas), EXECUTAR usando as ferramentas em vez de apenas descrever',
+      'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta; ler antes de alterar; ao terminar, responder com um resumo do que foi feito',
       'TRIAGEM:'#10 + TriageOutput + #10'PEDIDO:'#10 + AInput +
-      #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + FActionExecutor.DescribeActions,
+      #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
+        FActionExecutor.DescribeActionsFor(AInput),
       'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');
     Result := ExecuteWithTools(airLightWork, 'answer', WorkPrompt,
       ADeveloperMessage, ParentOrder, AResponse, ErrorText);
@@ -1622,14 +1987,21 @@ begin
   begin
     WorkPrompt := BuildPrompt(MNoteAIRoleName(Route.Role),
       'atender ao pedido roteado deterministicamente',
-      'não alterar arquivos diretamente; usar somente uma ação declarada por vez',
+      'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta',
       AInput + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
-        FActionExecutor.DescribeActions,
+        FActionExecutor.DescribeActionsFor(AInput),
       'resposta compatível com o pedido ou ação JSON válida');
     Result := ExecuteWithTools(Route.Role, RequestKindName(AKind), WorkPrompt,
       ADeveloperMessage, 0, AResponse, ErrorText);
   end;
   if Result then ClearError else SetError(ErrorText);
+  if Result then
+    TraceAI(atlResponse, 'ExecuteRouted', 'Fim do fluxo roteado',
+      Format('%d chamada(s) • %d caracteres • ', [FRouter.CallCount,
+        Length(AResponse)]) + AITraceShort(AResponse, 100),
+      AITraceBlock('RESPOSTA', AResponse))
+  else
+    TraceAI(atlError, 'ExecuteRouted', 'Fluxo roteado falhou', ErrorText);
 end;
 
 function TMNoteAIService.SendQuestion(const AQuestion,
@@ -1639,8 +2011,11 @@ begin
   begin
     AResponse := '';
     SetError('Já existe uma operação de IA em andamento.');
+    TraceAI(atlWarning, 'SendQuestion', 'Envio recusado', LastError);
     Exit(False);
   end;
+  TraceAI(atlInfo, 'SendQuestion', 'Pergunta síncrona',
+    'Executada na thread chamadora (bloqueante).');
   SetState(aisPreparing);
   SetState(aisSending);
   Result := ExecuteQuestion(AQuestion, ADeveloperMessage, AResponse);
@@ -1699,6 +2074,8 @@ begin
     FSession := TMNoteAISession.Create;
     FRouter.BeginSession;
     FSessionMemory.StartFlow(AQuestion, 'MNote2/ProfileChat', '', 'Chat');
+    TraceAI(atlInfo, 'SendProfileQuestion', 'Pergunta direta a perfil',
+      MNoteAIRoleName(ARole));
     SetState(aisSending);
     Result := ExecuteProfileCall(ARole, 'chat', AQuestion,
       ADeveloperMessage, 0, 1, AResponse, ErrorText);
@@ -1730,6 +2107,8 @@ function TMNoteAIService.SendRoutedAsync(AKind: TMNoteAIRequestKind;
   const AQuestion, ADeveloperMessage: string): Boolean;
 begin
   FPendingRequestKind := AKind;
+  TraceAI(atlInfo, 'SendRoutedAsync', 'Pedido roteado enfileirado',
+    'Tipo: ' + RequestKindName(AKind));
   Result := SendCodeActionAsync(aicaRouted, AQuestion, ADeveloperMessage);
 end;
 
@@ -1753,8 +2132,13 @@ begin
   if IsBusy then
   begin
     SetError('Já existe uma operação de IA em andamento.');
+    TraceAI(atlWarning, 'SendCodeActionAsync', 'Envio recusado', LastError);
     Exit;
   end;
+  TraceAI(atlInfo, 'SendCodeActionAsync', 'Criando thread de IA',
+    Format('Ação %s • entrada %d caracteres • dev %d caracteres • silencioso: %s',
+      [CodeActionName(AAction), Length(ACode), Length(ADeveloperMessage),
+       AITraceBool(FSilentWorker)]));
   if (FWorker <> nil) and FWorker.Finished then FreeAndNil(FWorker);
   FCancelRequested := False;
   ClearError;
@@ -1779,6 +2163,8 @@ begin
   FSession := TMNoteAISession.Create;
   FRouter.BeginSession;
   FSessionMemory.StartFlow(AQuestion, 'MNote2/ToolRequest', '', 'IDE');
+  TraceAI(atlInfo, 'ExecuteToolRequest', 'Pedido com ferramentas',
+    MNoteAIRoleName(ARole) + ' • ' + AKind);
   Result := ExecuteWithTools(ARole, AKind, AQuestion, ADeveloperMessage,
     0, AResponse, AError, AReadOnlyOnly);
   if Result then ClearError else SetError(AError);
@@ -1788,6 +2174,8 @@ procedure TMNoteAIService.Cancel;
 begin
   if (FWorker = nil) or FWorker.Finished then Exit;
   FCancelRequested := True;
+  TraceAI(atlWarning, 'Cancel', 'Cancelamento solicitado',
+    'Usuário pediu para parar a IA.');
   FWorker.Terminate;
   FDefaultClient.Cancel;
   FProfiles.CancelAll;
@@ -1817,6 +2205,11 @@ var
   Worker: TMNoteAIWorker;
 begin
   Worker := TMNoteAIWorker(AWorker);
+  TraceAI(atlInfo, 'WorkerFinished', 'Resultado devolvido à UI',
+    Format('sucesso: %s • cancelado: %s • silencioso: %s',
+      [AITraceBool(Worker.FSuccess),
+       AITraceBool(FCancelRequested or Worker.Terminated),
+       AITraceBool(FSilentWorker)]));
   if FSilentWorker then
   begin
     FSilentSuccess := Worker.FSuccess and not (FCancelRequested or Worker.Terminated);
@@ -1924,7 +2317,20 @@ procedure TMNoteAIService.SetProjectRoot(const ARootPath: string);
 var
   NewRoot: string;
 begin
-  if IsBusy then Exit;
+  if IsBusy then
+  begin
+    { A própria IA pode ter criado/aberto um projeto durante a execução: o
+      executor está em uso, então apenas é reapontado para a nova raiz. }
+    if (Trim(ARootPath) <> '') and DirectoryExists(ARootPath) and
+      (FActionExecutor <> nil) then
+    begin
+      FProjectRoot := ExcludeTrailingPathDelimiter(ExpandFileName(ARootPath));
+      FActionExecutor.SetRootPath(FProjectRoot);
+      TraceAI(atlDecision, 'SetProjectRoot', 'Raiz alterada durante a execução',
+        FProjectRoot);
+    end;
+    Exit;
+  end;
   if Trim(ARootPath) = '' then
   begin
     FProjectRoot := '';
@@ -1937,13 +2343,69 @@ begin
   FProjectRoot := NewRoot;
   FreeAndNil(FActionExecutor);
   FActionExecutor := TMNoteAIActionExecutor.Create(FProjectRoot);
+  AttachExecutor;
+end;
+
+procedure TMNoteAIService.AttachExecutor;
+begin
+  if FActionExecutor = nil then Exit;
   FActionExecutor.OnConfirm := @ExecutorConfirm;
   FActionExecutor.OnGetDictionary := @ExecutorDictionary;
+  FActionExecutor.OnIDECommand := @ExecutorIDECommand;
+end;
+
+function TMNoteAIService.ExecutorIDECommand(Sender: TObject;
+  const ACommand, AParametersJSON: string; out AResultJSON,
+  AError: string): Boolean;
+begin
+  FPendingIDECommand := ACommand;
+  FPendingIDEParameters := AParametersJSON;
+  FPendingIDEResult := '';
+  FPendingIDEError := '';
+  FPendingIDESuccess := False;
+  TraceAI(atlTool, 'ExecutorIDECommand', 'Comando para a IDE: ' + ACommand,
+    AITraceShort(AParametersJSON, 160), AParametersJSON);
+  if GetCurrentThreadId <> MainThreadID then
+    TThread.Synchronize(nil, @SyncIDECommand)
+  else
+    SyncIDECommand;
+  AResultJSON := FPendingIDEResult;
+  AError := FPendingIDEError;
+  Result := FPendingIDESuccess;
+  if Result then
+    TraceAI(atlTool, 'ExecutorIDECommand', 'IDE concluiu: ' + ACommand,
+      AITraceShort(AResultJSON, 160), AResultJSON)
+  else
+    TraceAI(atlError, 'ExecutorIDECommand', 'IDE recusou: ' + ACommand, AError);
+end;
+
+procedure TMNoteAIService.SyncIDECommand;
+begin
+  if not Assigned(FOnIDECommand) then
+  begin
+    FPendingIDEError := 'A IDE não registrou um executor de comandos.';
+    Exit;
+  end;
+  try
+    FPendingIDESuccess := FOnIDECommand(Self, FPendingIDECommand,
+      FPendingIDEParameters, FPendingIDEResult, FPendingIDEError);
+  except
+    on E: Exception do
+    begin
+      FPendingIDESuccess := False;
+      FPendingIDEError := E.Message;
+    end;
+  end;
 end;
 
 procedure TMNoteAIService.SetDatabaseDictionaryCache(const AJSON: string);
 begin
   if IsBusy then Exit;
+  FDatabaseDictionaryCache := AJSON;
+end;
+
+procedure TMNoteAIService.StoreDatabaseDictionaryFromAgent(const AJSON: string);
+begin
   FDatabaseDictionaryCache := AJSON;
 end;
 

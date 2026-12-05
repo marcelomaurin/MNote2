@@ -489,6 +489,9 @@ begin
   FTSLogin    := TTabSheet.Create(FPC); FTSLogin.PageControl := FPC;    FTSLogin.Caption := 'Conexão (Login)';
   FTSSFTP     := TTabSheet.Create(FPC); FTSSFTP.PageControl := FPC;     FTSSFTP.Caption := 'Arquivos (SFTP)';
   FTSEditor   := TTabSheet.Create(FPC); FTSEditor.PageControl := FPC;   FTSEditor.Caption := 'Editor Remoto';
+  { Arquivos remotos abrem no editor principal do MNote2 (OnOpenRemoteFile);
+    a aba Editor Remoto fica oculta. }
+  FTSEditor.TabVisible := False;
   FTSTerminal := TTabSheet.Create(FPC); FTSTerminal.PageControl := FPC; FTSTerminal.Caption := 'Terminal Remoto (SSH)';
 
   // ==================== TAB 1: LOGIN ====================
@@ -1203,7 +1206,6 @@ begin
   FCurrentRemoteFile := ARemotePath;
   FRemoteEditor.Lines.Text := OutStr;
   FLblRemoteFile.Caption := FEdUser.Text + '@' + FEdHost.Text + ':' + ARemotePath;
-  FPC.ActivePage := FTSEditor;
   UpdateConnUI;
   LogMsg('Arquivo aberto para edição: ' + ARemotePath);
 end;

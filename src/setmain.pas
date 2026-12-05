@@ -115,6 +115,7 @@ type
 
     FDefaultfolder : string;
     FProject : string;
+    FRecentProjects : string;
 
     FUsePythonConnector: Boolean;
     FPythonExecutionMode: Integer;
@@ -261,6 +262,11 @@ type
 
     property Defaultfolder : string read FDefaultfolder write FDefaultfolder;
     property Project : string read FProject write FProject;
+    property RecentProjects : string read FRecentProjects write FRecentProjects;
+
+    procedure AddRecentProject(const APath: string; AMaxItems: Integer = 10);
+    procedure GetRecentProjects(AList: TStrings);
+    procedure ClearRecentProjects;
 
     property UsePythonConnector: Boolean read FUsePythonConnector write FUsePythonConnector;
     property PythonExecutionMode: Integer read FPythonExecutionMode write FPythonExecutionMode;
@@ -570,6 +576,7 @@ begin
 
   FDefaultfolder := '';
   FProject := '';
+  FRecentProjects := '';
 
   FPythonExecutionMode := 1;
   FDllPath := ResolveBundledPythonPath(FPythonExecutionMode);
@@ -885,6 +892,9 @@ begin
   if BuscaChave(arquivo,'PROJECT:',posicao) then
     FProject := RetiraInfo(arquivo.Strings[posicao]);
 
+  if BuscaChave(arquivo,'RECENTPROJECTS:',posicao) then
+    FRecentProjects := RetiraInfo(arquivo.Strings[posicao]);
+
   if BuscaChave(arquivo,'USEPYTHONCONNECTOR:',posicao) then
     FUsePythonConnector := (RetiraInfo(arquivo.Strings[posicao])='1')
   else
@@ -1090,6 +1100,7 @@ begin
 
   arquivo.Append('DEFAULTFOLDER:'+FDefaultfolder);
   arquivo.Append('PROJECT:'+FPROJECT);
+  arquivo.Append('RECENTPROJECTS:'+FRecentProjects);
  
   arquivo.Append('USEPYTHONCONNECTOR:'+iif(FUsePythonConnector,'1','0'));
   arquivo.Append('PYTHONEXECUTIONMODE:'+IntToStr(FPythonExecutionMode));
@@ -1115,6 +1126,68 @@ begin
   arquivo.Append('USEAIDISKSCANNER:'+BoolToStr(FUseAIDiskScanner, True));
 
   arquivo.SaveToFile(FPath + filename);
+end;
+
+procedure TSetMain.GetRecentProjects(AList: TStrings);
+var
+  Parts: TStringList;
+  I: Integer;
+  ItemPath: string;
+begin
+  if AList = nil then Exit;
+  AList.Clear;
+  if Trim(FRecentProjects) = '' then Exit;
+
+  Parts := TStringList.Create;
+  try
+    Parts.StrictDelimiter := True;
+    Parts.Delimiter := '|';
+    Parts.DelimitedText := FRecentProjects;
+    for I := 0 to Parts.Count - 1 do
+    begin
+      ItemPath := Trim(Parts[I]);
+      if ItemPath <> '' then
+        AList.Add(ItemPath);
+    end;
+  finally
+    Parts.Free;
+  end;
+end;
+
+procedure TSetMain.AddRecentProject(const APath: string; AMaxItems: Integer);
+var
+  List: TStringList;
+  I: Integer;
+  NormPath: string;
+begin
+  NormPath := Trim(APath);
+  if NormPath = '' then Exit;
+  NormPath := ExpandFileName(NormPath);
+  if AMaxItems < 1 then AMaxItems := 10;
+
+  List := TStringList.Create;
+  try
+    GetRecentProjects(List);
+    for I := List.Count - 1 downto 0 do
+    begin
+      if SameFileName(List[I], NormPath) then
+        List.Delete(I);
+    end;
+    List.Insert(0, NormPath);
+    while List.Count > AMaxItems do
+      List.Delete(List.Count - 1);
+
+    List.StrictDelimiter := True;
+    List.Delimiter := '|';
+    FRecentProjects := List.DelimitedText;
+  finally
+    List.Free;
+  end;
+end;
+
+procedure TSetMain.ClearRecentProjects;
+begin
+  FRecentProjects := '';
 end;
 
 destructor TSetMain.Destroy;

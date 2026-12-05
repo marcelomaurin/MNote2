@@ -1366,6 +1366,9 @@ object frmMNote: TfrmMNote
         Caption = 'Open Project'
         OnClick = MenuItem24Click
       end
+      object miRecentProjects: TMenuItem
+        Caption = 'Recent Projects'
+      end
       object MenuItem26: TMenuItem
         Caption = 'Save Project'
         OnClick = MenuItem26Click

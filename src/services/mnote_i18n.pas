@@ -64,7 +64,7 @@ const
   );
 
   { Tabela principal de traduções: pt, en, es, ru, fr, de, ja, zh, hi, ar }
-  I18N_TABLE: array[0..67] of TI18nEntry = (
+  I18N_TABLE: array[0..70] of TI18nEntry = (
     (Key: 'file'; Values: ('Arquivo', 'File', 'Archivo', 'Файл', 'Fichier', 'Datei', 'ファイル', '文件', 'फ़ाइल', 'ملف')),
     (Key: 'edit'; Values: ('Editar', 'Edit', 'Editar', 'Правка', 'Édition', 'Bearbeiten', '編集', '编辑', 'संपादित करें', 'تحرير')),
     (Key: 'scripts'; Values: ('Scripts', 'Scripts', 'Scripts', 'Скрипты', 'Scripts', 'Skripte', 'スクリプト', '脚本', 'स्क्रिप्ट', 'السكربتات')),
@@ -130,6 +130,9 @@ const
 
     (Key: 'new_project'; Values: ('Novo Projeto', 'New Project', 'Nuevo proyecto', 'Новый проект', 'Nouveau projet', 'Neues Projekt', '新規プロジェクト', '新建项目', 'नया प्रोजेक्ट', 'مشروع جديد')),
     (Key: 'open_project'; Values: ('Abrir Projeto', 'Open Project', 'Abrir proyecto', 'Открыть проект', 'Ouvrir un projet', 'Projekt öffnen', 'プロジェクトを開く', '打开项目', 'प्रोजेक्ट खोलें', 'فتح مشروع')),
+    (Key: 'recent_projects'; Values: ('Projetos Recentes', 'Recent Projects', 'Proyectos recientes', 'Недавние проекты', 'Projets récents', 'Zuletzt geöffnete Projekte', '最近のプロジェクト', '最近的项目', 'हाल के प्रोजेक्ट', 'المشاريع الأخيرة')),
+    (Key: 'recent_projects_empty'; Values: ('(Nenhum projeto recente)', '(No recent projects)', '(Sin proyectos recientes)', '(Нет недавних проектов)', '(Aucun projet récent)', '(Keine zuletzt geöffneten Projekte)', '(最近のプロジェクトはありません)', '(没有最近的项目)', '(कोई हालिया प्रोजेक्ट नहीं)', '(لا توجد مشاريع حديثة)')),
+    (Key: 'clear_recent_projects'; Values: ('Limpar lista', 'Clear list', 'Limpiar lista', 'Очистить список', 'Effacer la liste', 'Liste leeren', 'リストをクリア', '清空列表', 'सूची साफ़ करें', 'مسح القائمة')),
     (Key: 'cancel'; Values: ('Cancelar', 'Cancel', 'Cancelar', 'Отмена', 'Annuler', 'Abbrechen', 'キャンセル', '取消', 'रद्द करें', 'إلغاء')),
     (Key: 'wizard_back'; Values: ('< Voltar', '< Back', '< Atrás', '< Назад', '< Retour', '< Zurück', '< 戻る', '< 上一步', '< वापस', '< رجوع')),
     (Key: 'wizard_next'; Values: ('Avançar >', 'Next >', 'Siguiente >', 'Далее >', 'Suivant >', 'Weiter >', '次へ >', '下一步 >', 'आगे >', 'التالي >')),
@@ -281,6 +284,7 @@ begin
     'menuitem22': Result := 'project';
     'menuitem23': Result := 'new_project';
     'menuitem24': Result := 'open_project';
+    'mirecentprojects': Result := 'recent_projects';
     'menuitem25', 'mnfechar', 'mnfechar2': Result := 'close';
     'menuitem12': Result := 'tools';
     'mipromptcmd': Result := 'prompt_cmd';

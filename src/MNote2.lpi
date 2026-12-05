@@ -23,7 +23,7 @@
     <VersionInfo>
       <UseVersionInfo Value="True"/>
       <MajorVersionNr Value="2"/>
-      <MinorVersionNr Value="79"/>
+      <MinorVersionNr Value="82"/>
       <Language Value="0416"/>
     </VersionInfo>
     <BuildModes Count="1">
@@ -38,7 +38,7 @@
         <Mode0 Name="default"/>
       </Modes>
     </RunParams>
-    <RequiredPackages Count="32">
+    <RequiredPackages Count="33">
       <Item1>
         <PackageName Value="openai_graph"/>
       </Item1>
@@ -135,6 +135,9 @@
       <Item32>
         <PackageName Value="Printer4Lazarus"/>
       </Item32>
+      <Item33>
+        <PackageName Value="TurboPowerIPro"/>
+      </Item33>
     </RequiredPackages>
     <Units Count="60">
       <Unit0>

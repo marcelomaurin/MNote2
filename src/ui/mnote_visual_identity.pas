@@ -54,6 +54,7 @@ const
   MNOTE_ICON_PYTHON = 41;
   MNOTE_ICON_DEBUG = 42;
   MNOTE_ICON_INSTALL = 43;
+  MNOTE_ICON_COLLAPSE = 44;
 
 procedure MNoteBuildProfessionalIcons(AImages: TImageList);
 procedure MNoteApplyMenuIcons(AMenu: TMenu);
@@ -452,6 +453,14 @@ begin
         Line(C, 12, 14, 8, 10);
         Line(C, 12, 14, 16, 10);
       end;
+    MNOTE_ICON_COLLAPSE:
+      begin
+        C.Pen.Color := MainColor;
+        Line(C, 6, 11, 12, 5);
+        Line(C, 12, 5, 18, 11);
+        Line(C, 6, 18, 12, 12);
+        Line(C, 12, 12, 18, 18);
+      end;
   end;
 end;
 
@@ -466,7 +475,7 @@ begin
   AImages.Height := 24;
   Bitmap := TBitmap.Create;
   try
-    for I := MNOTE_ICON_CLOSE to MNOTE_ICON_INSTALL do
+    for I := MNOTE_ICON_CLOSE to MNOTE_ICON_COLLAPSE do
     begin
       DrawIcon(Bitmap, I);
       AImages.AddMasked(Bitmap, clFuchsia);

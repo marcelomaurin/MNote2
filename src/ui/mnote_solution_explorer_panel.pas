@@ -7,7 +7,8 @@ interface
 
 uses
   Classes, SysUtils, StrUtils, Controls, ExtCtrls, StdCtrls, ComCtrls,
-  Menus, Dialogs, Clipbrd, Contnrs, mnote_project_context;
+  Buttons, ImgList, Menus, Dialogs, Clipbrd, Contnrs,
+  mnote_project_context, mnote_visual_identity;
 
 type
   TMNoteSolutionPathEvent = procedure(Sender: TObject;
@@ -41,6 +42,11 @@ type
     FTree: TTreeView;
     FStatus: TLabel;
     FShowAll: TCheckBox;
+    FBtnNew: TSpeedButton;
+    FBtnOpen: TSpeedButton;
+    FBtnOpenFolder: TSpeedButton;
+    FBtnRefresh: TSpeedButton;
+    FBtnCollapse: TSpeedButton;
     FNodeData: TObjectList;
     FRootPath: string;
     FProjectName: string;
@@ -88,6 +94,7 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure Initialize(AParent: TWinControl);
+    procedure ApplyIcons(AImages: TCustomImageList);
     procedure SetProject(const ARootPath, AProjectName,
       AProjectFile: string; AKind: TMNoteProjectKind);
     procedure ClearProject;
@@ -269,31 +276,32 @@ end;
 procedure TMNoteSolutionExplorerPanel.Initialize(AParent: TWinControl);
 var
   Toolbar: TPanel;
-  Button: TButton;
+  function MakeIconButton(ALeft: Integer; const AHint: string;
+    AHandler: TNotifyEvent): TSpeedButton;
+  begin
+    Result := TSpeedButton.Create(Self);
+    Result.Parent := Toolbar;
+    Result.SetBounds(ALeft, 4, 28, 28);
+    Result.Flat := True;
+    Result.ShowCaption := False;
+    Result.ShowHint := True;
+    Result.Hint := AHint;
+    Result.OnClick := AHandler;
+  end;
 begin
   while AParent.ControlCount > 0 do AParent.Controls[0].Free;
   Toolbar := TPanel.Create(Self);
   Toolbar.Parent := AParent;
   Toolbar.Align := alTop;
-  Toolbar.Height := 58;
+  Toolbar.Height := 60;
   Toolbar.BevelOuter := bvNone;
-  Button := TButton.Create(Self);
-  Button.Parent := Toolbar; Button.SetBounds(4, 4, 38, 25);
-  Button.Caption := 'Novo'; Button.OnClick := @NewProjectClick;
-  Button := TButton.Create(Self);
-  Button.Parent := Toolbar; Button.SetBounds(46, 4, 38, 25);
-  Button.Caption := 'Abrir'; Button.OnClick := @OpenProjectClick;
-  Button := TButton.Create(Self);
-  Button.Parent := Toolbar; Button.SetBounds(88, 4, 42, 25);
-  Button.Caption := 'Pasta'; Button.OnClick := @OpenFolderClick;
-  Button := TButton.Create(Self);
-  Button.Parent := Toolbar; Button.SetBounds(134, 4, 48, 25);
-  Button.Caption := 'Atualizar'; Button.OnClick := @RefreshClick;
-  Button := TButton.Create(Self);
-  Button.Parent := Toolbar; Button.SetBounds(186, 4, 48, 25);
-  Button.Caption := 'Recolher'; Button.OnClick := @CollapseClick;
+  FBtnNew := MakeIconButton(4, 'Novo projeto', @NewProjectClick);
+  FBtnOpen := MakeIconButton(34, 'Abrir projeto', @OpenProjectClick);
+  FBtnOpenFolder := MakeIconButton(64, 'Abrir pasta como projeto', @OpenFolderClick);
+  FBtnRefresh := MakeIconButton(94, 'Atualizar', @RefreshClick);
+  FBtnCollapse := MakeIconButton(124, 'Recolher tudo', @CollapseClick);
   FShowAll := TCheckBox.Create(Self);
-  FShowAll.Parent := Toolbar; FShowAll.SetBounds(6, 34, 150, 20);
+  FShowAll.Parent := Toolbar; FShowAll.SetBounds(6, 36, 170, 20);
   FShowAll.Caption := 'Mostrar todos os arquivos';
   FShowAll.OnClick := @ShowAllClick;
   FStatus := TLabel.Create(Self);
@@ -308,6 +316,36 @@ begin
   FTree.OnDblClick := @TreeDoubleClick;
   BuildPopup;
   ClearProject;
+end;
+
+procedure TMNoteSolutionExplorerPanel.ApplyIcons(AImages: TCustomImageList);
+begin
+  if AImages = nil then Exit;
+  if FBtnNew <> nil then
+  begin
+    FBtnNew.Images := AImages;
+    FBtnNew.ImageIndex := MNOTE_ICON_NEW;
+  end;
+  if FBtnOpen <> nil then
+  begin
+    FBtnOpen.Images := AImages;
+    FBtnOpen.ImageIndex := MNOTE_ICON_SOLUTION;
+  end;
+  if FBtnOpenFolder <> nil then
+  begin
+    FBtnOpenFolder.Images := AImages;
+    FBtnOpenFolder.ImageIndex := MNOTE_ICON_OPEN;
+  end;
+  if FBtnRefresh <> nil then
+  begin
+    FBtnRefresh.Images := AImages;
+    FBtnRefresh.ImageIndex := MNOTE_ICON_REFRESH;
+  end;
+  if FBtnCollapse <> nil then
+  begin
+    FBtnCollapse.Images := AImages;
+    FBtnCollapse.ImageIndex := MNOTE_ICON_COLLAPSE;
+  end;
 end;
 
 procedure TMNoteSolutionExplorerPanel.BuildPopup;

@@ -11,7 +11,7 @@ uses
 
 type
   TMNoteAIActionEffect = (aaeReadOnly, aaeBuildArtifact, aaeSourceWrite,
-    aaeExternalWrite);
+    aaeExternalWrite, aaeIDEState, aaeSystemChange);
 
   { TMNoteAIActionDescriptor }
 
@@ -23,6 +23,13 @@ type
     Effect: TMNoteAIActionEffect;
     MaxOutputChars: Integer;
     RequiresConfirmation: Boolean;
+    { Mesmo com "Sim para todos", pede confirmação a cada execução
+      (sistema operacional, servidores remotos, SQL que altera dados). }
+    AlwaysConfirm: Boolean;
+    { core | database | system | remote: o catálogo enviado à IA traz só os
+      grupos que o pedido parece precisar; os outros vêm por ListTools. }
+    Group: string;
+    Description: string;
     constructor Create(const AName: string; AEffect: TMNoteAIActionEffect;
       AMaxOutputChars: Integer; ARequiresConfirmation: Boolean);
     destructor Destroy; override;
@@ -38,6 +45,10 @@ type
     AError: string): Boolean of object;
   TMNoteAIActionLogEvent = procedure(Sender: TObject;
     const ALogJSON: string) of object;
+  { Comando executado pela IDE (thread da interface). Parâmetros e resultado
+    trafegam como JSON em texto para não compartilhar objetos entre threads. }
+  TMNoteAIIDECommandEvent = function(Sender: TObject; const ACommand,
+    AParametersJSON: string; out AResultJSON, AError: string): Boolean of object;
 
   { TMNoteAIActionExecutor }
 
@@ -50,6 +61,7 @@ type
     FOnConfirm: TMNoteAIActionConfirmEvent;
     FOnGetDictionary: TMNoteAIDictionaryEvent;
     FOnLog: TMNoteAIActionLogEvent;
+    FOnIDECommand: TMNoteAIIDECommandEvent;
     FLastErrorIsContract: Boolean;
     function FindAction(const AName: string): TMNoteAIActionDescriptor;
     function ParseRequest(const AJSON: string;
@@ -86,10 +98,27 @@ type
       out ATruncated: Boolean; out AError: string): Boolean;
     function ExecuteGitDiff(AParameters: TJSONObject; out AData: TJSONData;
       out ATruncated: Boolean; out AError: string): Boolean;
-    function ExecuteDictionary(out AData: TJSONData;
+    function ExecuteDictionary(AParameters: TJSONObject; out AData: TJSONData;
+      out ATruncated: Boolean; out AError: string): Boolean;
+    function ExecuteSystemAction(const AName: string;
+      AParameters: TJSONObject; out AData: TJSONData;
+      out ATruncated: Boolean; out AError: string; out AHandled: Boolean): Boolean;
+    function ExecuteReadAILog(AParameters: TJSONObject; out AData: TJSONData;
       out ATruncated: Boolean; out AError: string): Boolean;
     function ExecuteCompile(AParameters: TJSONObject; out AData: TJSONData;
       out ATruncated: Boolean; out AError: string): Boolean;
+    function ResolveWritablePath(const AValue: string; out AFileName,
+      AError: string): Boolean;
+    function ExecuteWriteFile(AParameters: TJSONObject; out AData: TJSONData;
+      out AError: string): Boolean;
+    function ExecuteReplaceInFile(AParameters: TJSONObject;
+      out AData: TJSONData; out AError: string): Boolean;
+    function ExecuteCreateDirectory(AParameters: TJSONObject;
+      out AData: TJSONData; out AError: string): Boolean;
+    function ExecuteIDECommand(const ACommand: string;
+      AParameters: TJSONObject; out AData: TJSONData;
+      out AError: string): Boolean;
+    procedure NotifyIDE(const ACommand: string; AParameters: TJSONObject);
     function LimitText(const AText: string; AMax: Integer;
       out ATruncated: Boolean): string;
     function ResultJSON(const AAction: string; ASuccess,
@@ -100,7 +129,12 @@ type
   public
     constructor Create(const ARootPath: string);
     destructor Destroy; override;
-    function DescribeActions(AReadOnlyOnly: Boolean = False): string;
+    function DescribeActions(AReadOnlyOnly: Boolean = False;
+      const AGroups: string = '*'): string;
+    { Catálogo enxuto: só os grupos que o texto do pedido indica. }
+    function DescribeActionsFor(const ARequest: string;
+      AReadOnlyOnly: Boolean = False): string;
+    procedure SetRootPath(const ARootPath: string);
     function ActionIsReadOnly(const AName: string): Boolean;
     function ValidateRequestContract(const ARequestJSON: string;
       out AActionName, AError: string): Boolean;
@@ -114,10 +148,16 @@ type
     property OnGetDictionary: TMNoteAIDictionaryEvent read FOnGetDictionary
       write FOnGetDictionary;
     property OnLog: TMNoteAIActionLogEvent read FOnLog write FOnLog;
+    property OnIDECommand: TMNoteAIIDECommandEvent read FOnIDECommand
+      write FOnIDECommand;
     property LastErrorIsContract: Boolean read FLastErrorIsContract;
   end;
 
 function MNoteAIActionEffectName(AEffect: TMNoteAIActionEffect): string;
+{ Grupos de ferramentas indicados pelo texto (sempre inclui core). }
+function MNoteAISelectToolGroups(const AText: string): string;
+{ Verdadeiro se o valor parece um caminho de exemplo inventado pela IA. }
+function MNoteAIIsPlaceholderPath(const AValue: string): Boolean;
 
 implementation
 
@@ -125,7 +165,50 @@ uses
   StrUtils, mnote_search_types, mnote_file_search_service,
   mnote_completion_types, mnote_pascal_symbol_parser, mnote_project_symbol_index,
   mnote_dependency_graph_service, aidependencygraph,
-  mnote_git_read_service, mnote_build_service, mnote_diagnostics;
+  mnote_git_read_service, mnote_build_service, mnote_diagnostics,
+  mnote_ai_system_actions, mnote_ai_trace, mnote_ai_backup;
+
+function MNoteAISelectToolGroups(const AText: string): string;
+var
+  T: string;
+
+  function Has(const AWords: array of string): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := False;
+    for I := Low(AWords) to High(AWords) do
+      if Pos(AWords[I], T) > 0 then Exit(True);
+  end;
+begin
+  T := LowerCase(AText);
+  Result := 'core';
+  if Has(['banco', 'database', 'sql', 'tabela', 'registro', 'select ',
+    'insert', 'update ', 'delete ', 'dicion', 'conex', 'gráfico', 'grafico',
+    'chart', 'export', 'csv', 'query', 'consulta', 'postgres', 'mysql',
+    'mariadb', 'sqlite', 'firebird', 'oracle', 'sql server', 'mssql']) then
+    Result := Result + ',database';
+  if Has(['instal', 'desinstal', 'remov', 'programa', 'pacote', 'winget',
+    'choco', 'scoop', 'pip ', 'npm', 'apt', 'comando', 'terminal', 'cmd',
+    'powershell', 'sistema operacional', 'execut', 'rodar ', 'roda ',
+    'atualiz']) then
+    Result := Result + ',system';
+  if Has(['servidor', 'remot', 'ssh', 'scp', 'sftp', 'host']) then
+    Result := Result + ',remote';
+end;
+
+function MNoteAIIsPlaceholderPath(const AValue: string): Boolean;
+var
+  V: string;
+begin
+  V := LowerCase(StringReplace(AValue, '\', '/', [rfReplaceAll]));
+  Result := (Pos('caminho/para', V) > 0) or (Pos('path/to', V) > 0) or
+    (Pos('seunome', V) > 0) or (Pos('seu_usuario', V) > 0) or
+    (Pos('seuusuario', V) > 0) or (Pos('seu-usuario', V) > 0) or
+    (Pos('yourname', V) > 0) or (Pos('your_name', V) > 0) or
+    (Pos('username/', V) > 0) or (Pos('<', V) > 0) or (Pos('>', V) > 0) or
+    (Pos('exemplo/caminho', V) > 0) or (Pos('/caminho/', V) = 1);
+end;
 
 function MNoteAIActionEffectName(AEffect: TMNoteAIActionEffect): string;
 begin
@@ -133,6 +216,8 @@ begin
     aaeBuildArtifact: Result := 'build_artifact';
     aaeSourceWrite: Result := 'source_write';
     aaeExternalWrite: Result := 'external_write';
+    aaeIDEState: Result := 'ide_state';
+    aaeSystemChange: Result := 'system_change';
   else
     Result := 'read_only';
   end;
@@ -180,7 +265,12 @@ begin
     (Ext = '.lpi') or (Ext = '.lpk') or (Ext = '.json') or (Ext = '.md') or
     (Ext = '.txt') or (Ext = '.sql') or (Ext = '.py') or (Ext = '.c') or
     (Ext = '.h') or (Ext = '.cpp') or (Ext = '.ini') or (Ext = '.cfg') or
-    (Ext = '.xml') or (Ext = '.yml') or (Ext = '.yaml') or (Ext = '.sh');
+    (Ext = '.xml') or (Ext = '.yml') or (Ext = '.yaml') or (Ext = '.sh') or
+    (Ext = '.lfm') or (Ext = '.html') or (Ext = '.htm') or (Ext = '.css') or
+    (Ext = '.js') or (Ext = '.ts') or (Ext = '.java') or (Ext = '.cs') or
+    (Ext = '.php') or (Ext = '.go') or (Ext = '.rs') or (Ext = '.hpp') or
+    (Ext = '.bat') or (Ext = '.csv') or (Ext = '.toml') or (Ext = '.dpr') or
+    (Ext = '.dfm') or (Ext = '.mnoteproj');
 end;
 
 function IsSensitivePath(const AFileName: string): Boolean;
@@ -350,7 +440,13 @@ begin
   FSafety := TAIAgentSafety.Create(nil);
   FSafety.Enabled := True;
   FSafety.SimulationMode := False;
-  FSafety.ReadOnlyMode := True;
+  { Escrita e mutação de estado ficam liberadas no módulo de segurança; o
+    controle é feito por ação (confirmação do usuário, raiz do projeto,
+    extensões e arquivos sensíveis). }
+  FSafety.ReadOnlyMode := False;
+  FSafety.AllowFileWrite := True;
+  FSafety.AllowProcessExec := True;
+  FSafety.AllowNetwork := False;
   FSafety.RequireConfirmation := False;
   FSafety.SafeBasePath := FRootPath;
   RegisterActions;
@@ -371,6 +467,7 @@ var
 begin
   Action := TMNoteAIActionDescriptor.Create('ReadFile', aaeReadOnly,
     20000, False);
+  Action.Description := 'Lê um arquivo do projeto (caminho relativo à raiz).';
   Action.AddParameter('path');
   Action.AddParameter('max_chars');
   Action.AddParameter('start_line');
@@ -439,16 +536,721 @@ begin
 
   Action := TMNoteAIActionDescriptor.Create('DBDictionary', aaeReadOnly,
     24000, False);
+  Action.Description := 'Dicionário de dados do banco (tabelas, colunas, chaves, relacionamentos). Com connection = gera ao vivo pelo perfil (PostgreSQL/SQLite); sem connection = usa o dicionário já gerado ou a conexão ativa do MQuery2. open_in_editor=true abre o dicionário numa aba.';
+  Action.AddParameter('connection');
+  Action.AddParameter('open_in_editor');
   FActions.Add(Action);
 
   Action := TMNoteAIActionDescriptor.Create('Compile', aaeBuildArtifact,
     30000, True);
+  Action.Description := 'Compila o projeto ativo (.lpi via lazbuild ou perfil .mnote/build.json) e devolve erros com arquivo/linha.';
   Action.AddParameter('rebuild');
   FActions.Add(Action);
+
+  { ---- Escrita de fontes ---- }
+  Action := TMNoteAIActionDescriptor.Create('WriteFile', aaeSourceWrite,
+    4000, True);
+  Action.Description := 'Cria ou sobrescreve um arquivo de texto dentro do projeto com o conteúdo COMPLETO informado. overwrite=true para substituir arquivo existente; open_in_editor=true abre no editor.';
+  Action.AddParameter('path');
+  Action.AddParameter('content');
+  Action.AddParameter('overwrite');
+  Action.AddParameter('open_in_editor');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ReplaceInFile', aaeSourceWrite,
+    4000, True);
+  Action.Description := 'Preenche/altera um trecho de um arquivo: troca old_text (texto exato existente) por new_text. expected_count = ocorrências esperadas (padrão 1).';
+  Action.AddParameter('path');
+  Action.AddParameter('old_text');
+  Action.AddParameter('new_text');
+  Action.AddParameter('expected_count');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('CreateDirectory', aaeSourceWrite,
+    2000, False);
+  Action.Description := 'Cria uma pasta (e subpastas) dentro do projeto.';
+  Action.AddParameter('path');
+  FActions.Add(Action);
+
+  { ---- IDE ---- }
+  Action := TMNoteAIActionDescriptor.Create('OpenInEditor', aaeIDEState,
+    2000, False);
+  Action.Description := 'Abre um arquivo do projeto no editor do MNote2, opcionalmente na linha informada.';
+  Action.AddParameter('path');
+  Action.AddParameter('line');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ProjectInfo', aaeReadOnly,
+    8000, False);
+  Action.Description := 'Informa o projeto ativo no MNote2 (nome, raiz, tipo, arquivo ativo, abas abertas, quantidade de tarefas).';
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('CreateProject', aaeSourceWrite,
+    6000, True);
+  Action.Description := 'Cria um novo projeto MNote2 (pasta + .mnoteproj.json) e o torna o projeto ativo. template: empty | lazarus_console | lazarus_gui | python. location = pasta onde criar (padrão: pasta padrão do MNote2).';
+  Action.AddParameter('name');
+  Action.AddParameter('location');
+  Action.AddParameter('description');
+  Action.AddParameter('template');
+  FActions.Add(Action);
+
+  { ---- Tarefas ---- }
+  Action := TMNoteAIActionDescriptor.Create('ListTasks', aaeReadOnly,
+    20000, False);
+  Action.Description := 'Lista as tarefas do projeto ativo (id, título, status, nível, pai). status filtra opcionalmente.';
+  Action.AddParameter('status');
+  Action.AddParameter('max_results');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('CreateTask', aaeIDEState,
+    4000, False);
+  Action.Description := 'Cria uma tarefa no painel Tasks do projeto ativo. Informe parent_id para criá-la como subtarefa. files_affected = lista de caminhos relativos.';
+  Action.AddParameter('title');
+  Action.AddParameter('description');
+  Action.AddParameter('acceptance_criteria');
+  Action.AddParameter('priority');
+  Action.AddParameter('estimated_hours');
+  Action.AddParameter('files_affected');
+  Action.AddParameter('notes');
+  Action.AddParameter('parent_id');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('CreateSubtask', aaeIDEState,
+    4000, False);
+  Action.Description := 'Cria uma subtarefa abaixo da tarefa parent_id (obrigatório).';
+  Action.AddParameter('parent_id');
+  Action.AddParameter('title');
+  Action.AddParameter('description');
+  Action.AddParameter('acceptance_criteria');
+  Action.AddParameter('priority');
+  Action.AddParameter('estimated_hours');
+  Action.AddParameter('files_affected');
+  Action.AddParameter('notes');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('UpdateTask', aaeIDEState,
+    4000, False);
+  Action.Description := 'Atualiza campos de uma tarefa existente. status: draft | confirmed | in_progress | review | completed | blocked | canceled.';
+  Action.AddParameter('id');
+  Action.AddParameter('title');
+  Action.AddParameter('description');
+  Action.AddParameter('acceptance_criteria');
+  Action.AddParameter('status');
+  Action.AddParameter('progress_percent');
+  Action.AddParameter('notes');
+  Action.AddParameter('files_affected');
+  FActions.Add(Action);
+
+  { ---- Interação com o usuário e descoberta de ferramentas ---- }
+  Action := TMNoteAIActionDescriptor.Create('ChooseFolder', aaeIDEState, 2000, False);
+  Action.Description := 'Abre a janela para o USUÁRIO escolher uma pasta e devolve o caminho escolhido. Use quando o usuário quiser escolher onde gravar ou quando não souber o caminho.';
+  Action.AddParameter('title');
+  Action.AddParameter('initial_dir');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('AskUser', aaeIDEState, 4000, False);
+  Action.Description := 'Faz uma pergunta ao usuário e devolve a resposta (options = lista opcional de opções). Use em vez de inventar nomes, caminhos ou valores.';
+  Action.AddParameter('question');
+  Action.AddParameter('default');
+  Action.AddParameter('options');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ListTools', aaeReadOnly, 16000, False);
+  Action.Description := 'Mostra ferramentas de outro grupo: database (bancos de dados), system (comandos, instalar programas), remote (servidores SSH).';
+  Action.AddParameter('group');
+  FActions.Add(Action);
+
+  { ---- IDE: salvar, abrir, histórico, saídas, log ---- }
+  Action := TMNoteAIActionDescriptor.Create('SaveAll', aaeIDEState, 2000, False);
+  Action.Description := 'Salva todos os arquivos abertos no editor e o projeto ativo.';
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('SaveProject', aaeIDEState, 2000, False);
+  Action.Description := 'Salva o projeto MNote2 ativo (.mnoteproj.json: tarefas e metadados).';
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('OpenProject', aaeIDEState, 4000, True);
+  Action.Description := 'Abre/carrega um projeto no MNote2 e o torna ativo. project_path = .mnoteproj.json, .lpi, .lpr ou pasta.';
+  Action.AddParameter('project_path');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ReadHistory', aaeReadOnly, 20000, False);
+  Action.Description := 'Lê o histórico realizado: kind = questions (perguntas feitas à IA), chat (histórico de conversa do arquivo ativo) ou session (passos do último pedido da IA).';
+  Action.AddParameter('kind');
+  Action.AddParameter('max_chars');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ReadOutput', aaeReadOnly, 20000, False);
+  Action.Description := 'Lê um canal do painel Output: build (informações de compilação), ai, search, database, python, agent, log. tail = últimos caracteres (padrão 12000).';
+  Action.AddParameter('channel');
+  Action.AddParameter('tail');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ReadAILog', aaeReadOnly, 20000, False);
+  Action.Description := 'Lê o log interno da IA (aba Log): últimas entradas, com filtro opcional por texto.';
+  Action.AddParameter('max_entries');
+  Action.AddParameter('filter');
+  FActions.Add(Action);
+
+  { ---- Sistema operacional ---- }
+  Action := TMNoteAIActionDescriptor.Create('RunCommand', aaeSystemChange, 20000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := {$IFDEF WINDOWS}'Executa um comando no sistema operacional (cmd.exe /c) e devolve saída e código de retorno. working_dir padrão = raiz do projeto.'{$ELSE}'Executa um comando no sistema operacional (/bin/sh -c) e devolve saída e código de retorno. working_dir padrão = raiz do projeto.'{$ENDIF};
+  Action.AddParameter('command');
+  Action.AddParameter('working_dir');
+  Action.AddParameter('timeout_seconds');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('InstallProgram', aaeSystemChange, 16000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := 'Instala um programa/pacote. manager: winget (padrão no Windows; package = Id, ex. Git.Git), choco, scoop, pip, npm, apt, dnf. Use SearchProgram antes para achar o Id.';
+  Action.AddParameter('package');
+  Action.AddParameter('manager');
+  Action.AddParameter('version');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('UninstallProgram', aaeSystemChange, 16000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := 'Remove um programa/pacote instalado (mesmos gerenciadores de InstallProgram).';
+  Action.AddParameter('package');
+  Action.AddParameter('manager');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('UpgradeProgram', aaeSystemChange, 16000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := 'Atualiza/modifica a versão de um programa (package vazio = atualizar todos).';
+  Action.AddParameter('package');
+  Action.AddParameter('manager');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('SearchProgram', aaeReadOnly, 16000, False);
+  Action.Description := 'Pesquisa pacotes disponíveis no gerenciador (winget search etc.).';
+  Action.AddParameter('package');
+  Action.AddParameter('manager');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('ListInstalledPrograms', aaeReadOnly, 16000, False);
+  Action.Description := 'Lista programas instalados (package filtra opcionalmente).';
+  Action.AddParameter('package');
+  Action.AddParameter('manager');
+  FActions.Add(Action);
+
+  { ---- Banco de dados ---- }
+  Action := TMNoteAIActionDescriptor.Create('DBConnections', aaeReadOnly, 8000, False);
+  Action.Description := 'Lista os perfis de conexão de banco disponíveis para a IA (sem senhas).';
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBSaveConnection', aaeSystemChange, 4000, True);
+  Action.Description := 'Cria/atualiza um perfil de conexão (configuração de acesso). protocol: postgresql | mysql | sqlite | mssql | firebird | oracle. No SQLite, database = caminho do arquivo.';
+  Action.AddParameter('name');
+  Action.AddParameter('protocol');
+  Action.AddParameter('host');
+  Action.AddParameter('port');
+  Action.AddParameter('database');
+  Action.AddParameter('user');
+  Action.AddParameter('password');
+  Action.AddParameter('library_location');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBDeleteConnection', aaeSystemChange, 2000, True);
+  Action.Description := 'Remove um perfil de conexão.';
+  Action.AddParameter('name');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBTestConnection', aaeReadOnly, 4000, False);
+  Action.Description := 'Testa a conexão de um perfil.';
+  Action.AddParameter('connection');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBCreateDatabase', aaeSystemChange, 4000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := 'Cria um banco de dados no servidor do perfil (PostgreSQL, MySQL, SQL Server) ou um arquivo SQLite.';
+  Action.AddParameter('connection');
+  Action.AddParameter('database');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBListTables', aaeReadOnly, 16000, False);
+  Action.Description := 'Lista tabelas do banco do perfil (pattern opcional, ex. cli%).';
+  Action.AddParameter('connection');
+  Action.AddParameter('pattern');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBQuery', aaeReadOnly, 24000, False);
+  Action.Description := 'Busca dados: executa UMA consulta de leitura (SELECT/WITH/SHOW/EXPLAIN/PRAGMA) e devolve as linhas (max_rows padrão 100, máx. 1000).';
+  Action.AddParameter('connection');
+  Action.AddParameter('sql');
+  Action.AddParameter('max_rows');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBExecute', aaeSystemChange, 4000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := 'Executa SQL que altera o banco: CREATE/ALTER/DROP TABLE, INSERT, UPDATE, DELETE, CREATE USER/GRANT. script=true executa várias instruções separadas por ";".';
+  Action.AddParameter('connection');
+  Action.AddParameter('sql');
+  Action.AddParameter('script');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBExport', aaeSourceWrite, 4000, True);
+  Action.Description := 'Exporta o resultado de um SELECT para arquivo dentro do projeto. format: csv (separador ;) ou json.';
+  Action.AddParameter('connection');
+  Action.AddParameter('sql');
+  Action.AddParameter('path');
+  Action.AddParameter('format');
+  Action.AddParameter('max_rows');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('DBChart', aaeIDEState, 4000, False);
+  Action.Description := 'Gera um gráfico com a ferramenta de gráficos do MNote2 a partir de um SELECT e o mostra numa janela. chart_type: bar | horizontal_bar | line | pie | donut | area | scatter | map. category/value = colunas; aggregate: sum | count | avg | max | min. save_path (opcional) = PNG dentro do projeto.';
+  Action.AddParameter('connection');
+  Action.AddParameter('sql');
+  Action.AddParameter('chart_type');
+  Action.AddParameter('category');
+  Action.AddParameter('value');
+  Action.AddParameter('aggregate');
+  Action.AddParameter('title');
+  Action.AddParameter('save_path');
+  FActions.Add(Action);
+
+  { ---- Servidores remotos (perfis do Gerenciador SSH) ---- }
+  Action := TMNoteAIActionDescriptor.Create('RemoteServers', aaeReadOnly, 6000, False);
+  Action.Description := 'Lista os servidores remotos cadastrados no Gerenciador SSH do MNote2 (sem senhas).';
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('RemoteExec', aaeSystemChange, 20000, True);
+  Action.AlwaysConfirm := True;
+  Action.Description := 'Executa um comando no servidor remoto via SSH. server = nome do perfil.';
+  Action.AddParameter('server');
+  Action.AddParameter('command');
+  Action.AddParameter('working_dir');
+  Action.AddParameter('timeout_seconds');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('RemoteListDir', aaeReadOnly, 16000, False);
+  Action.Description := 'Lista uma pasta do servidor remoto (ls -la). Caminho relativo usa a pasta remota do perfil.';
+  Action.AddParameter('server');
+  Action.AddParameter('path');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('RemoteReadFile', aaeReadOnly, 20000, False);
+  Action.Description := 'Lê um arquivo do servidor remoto.';
+  Action.AddParameter('server');
+  Action.AddParameter('path');
+  Action.AddParameter('max_chars');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('RemoteWriteFile', aaeSystemChange, 4000, True);
+  Action.Description := 'Cria ou sobrescreve um arquivo no servidor remoto com o conteúdo COMPLETO (cria as pastas que faltarem).';
+  Action.AddParameter('server');
+  Action.AddParameter('path');
+  Action.AddParameter('content');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('RemoteReplaceInFile', aaeSystemChange, 4000, True);
+  Action.Description := 'Edita um arquivo remoto trocando old_text (trecho exato) por new_text.';
+  Action.AddParameter('server');
+  Action.AddParameter('path');
+  Action.AddParameter('old_text');
+  Action.AddParameter('new_text');
+  Action.AddParameter('expected_count');
+  FActions.Add(Action);
+
+  Action := TMNoteAIActionDescriptor.Create('RemoteCreateDirectory', aaeSystemChange, 2000, True);
+  Action.Description := 'Cria uma pasta (e subpastas) no servidor remoto.';
+  Action.AddParameter('server');
+  Action.AddParameter('path');
+  FActions.Add(Action);
+
+  { Catálogo de capacidades do módulo de segurança (fail-closed): toda ação
+    precisa estar registrada, senão é recusada. }
+  for I := 0 to FActions.Count - 1 do
+  begin
+    Action := TMNoteAIActionDescriptor(FActions[I]);
+    if (Pos('DB', Action.Name) = 1) then Action.Group := 'database'
+    else if Pos('Remote', Action.Name) = 1 then Action.Group := 'remote'
+    else if SameText(Action.Name, 'RunCommand') or
+      (Pos('Program', Action.Name) > 0) then Action.Group := 'system'
+    else Action.Group := 'core';
+  end;
+  RegisterActionCapability('ChooseFolder', [acStateMutation]);
+  RegisterActionCapability('AskUser', [acStateMutation]);
+  RegisterActionCapability('ListTools', [acFileRead]);
+  RegisterActionCapability('ReadFile', [acFileRead]);
+  RegisterActionCapability('FileOutline', [acFileRead]);
+  RegisterActionCapability('SearchProject', [acFileRead]);
+  RegisterActionCapability('ListSymbols', [acFileRead]);
+  RegisterActionCapability('FindDefinition', [acFileRead]);
+  RegisterActionCapability('DependencyGraph', [acFileRead]);
+  RegisterActionCapability('BuildDiagnostics', [acFileRead]);
+  RegisterActionCapability('ListProjectFiles', [acFileRead]);
+  RegisterActionCapability('GitLog', [acFileRead]);
+  RegisterActionCapability('GitDiff', [acFileRead]);
+  RegisterActionCapability('DBDictionary', [acFileRead]);
+  RegisterActionCapability('Compile', [acProcessExec]);
+  RegisterActionCapability('WriteFile', [acFileWrite]);
+  RegisterActionCapability('ReplaceInFile', [acFileRead, acFileWrite]);
+  RegisterActionCapability('CreateDirectory', [acFileWrite]);
+  RegisterActionCapability('OpenInEditor', [acStateMutation]);
+  RegisterActionCapability('ProjectInfo', [acFileRead]);
+  RegisterActionCapability('CreateProject', [acFileWrite, acStateMutation]);
+  RegisterActionCapability('ListTasks', [acFileRead]);
+  RegisterActionCapability('CreateTask', [acStateMutation]);
+  RegisterActionCapability('CreateSubtask', [acStateMutation]);
+  RegisterActionCapability('UpdateTask', [acStateMutation]);
+  RegisterActionCapability('SaveAll', [acFileWrite, acStateMutation]);
+  RegisterActionCapability('SaveProject', [acFileWrite, acStateMutation]);
+  RegisterActionCapability('OpenProject', [acFileRead, acStateMutation]);
+  RegisterActionCapability('ReadHistory', [acFileRead]);
+  RegisterActionCapability('ReadOutput', [acFileRead]);
+  RegisterActionCapability('ReadAILog', [acFileRead]);
+  RegisterActionCapability('RunCommand', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('InstallProgram', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('UninstallProgram', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('UpgradeProgram', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('SearchProgram', [acProcessExec]);
+  RegisterActionCapability('ListInstalledPrograms', [acProcessExec]);
+  RegisterActionCapability('DBConnections', [acFileRead]);
+  RegisterActionCapability('DBSaveConnection', [acFileWrite, acStateMutation]);
+  RegisterActionCapability('DBDeleteConnection', [acFileWrite, acStateMutation]);
+  RegisterActionCapability('DBTestConnection', [acFileRead]);
+  RegisterActionCapability('DBCreateDatabase', [acStateMutation]);
+  RegisterActionCapability('DBListTables', [acFileRead]);
+  RegisterActionCapability('DBQuery', [acFileRead]);
+  RegisterActionCapability('DBExecute', [acStateMutation]);
+  RegisterActionCapability('DBExport', [acFileRead, acFileWrite]);
+  RegisterActionCapability('DBChart', [acFileRead, acStateMutation]);
+  RegisterActionCapability('RemoteServers', [acFileRead]);
+  RegisterActionCapability('RemoteExec', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('RemoteListDir', [acProcessExec]);
+  RegisterActionCapability('RemoteReadFile', [acProcessExec]);
+  RegisterActionCapability('RemoteWriteFile', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('RemoteReplaceInFile', [acProcessExec, acStateMutation]);
+  RegisterActionCapability('RemoteCreateDirectory', [acProcessExec, acStateMutation]);
 
   FSafety.AllowedActions.Clear;
   for I := 0 to FActions.Count - 1 do
     FSafety.AllowedActions.Add(TMNoteAIActionDescriptor(FActions[I]).Name);
+end;
+
+procedure TMNoteAIActionExecutor.SetRootPath(const ARootPath: string);
+begin
+  FRootPath := ExcludeTrailingPathDelimiter(ExpandFileName(ARootPath));
+  FSafety.SafeBasePath := FRootPath;
+end;
+
+function TMNoteAIActionExecutor.ResolveWritablePath(const AValue: string;
+  out AFileName, AError: string): Boolean;
+var
+  RootWithDelimiter, Candidate: string;
+begin
+  Result := False;
+  AFileName := '';
+  AError := '';
+  if Trim(AValue) = '' then
+  begin
+    AError := 'O caminho é obrigatório.';
+    Exit;
+  end;
+  if (Trim(FRootPath) = '') or not DirectoryExists(FRootPath) then
+  begin
+    AError := 'Nenhum projeto ativo. Use CreateProject ou peça ao usuário para abrir um projeto.';
+    Exit;
+  end;
+  RootWithDelimiter := IncludeTrailingPathDelimiter(FRootPath);
+  if ExtractFileDrive(AValue) <> '' then Candidate := ExpandFileName(AValue)
+  else Candidate := ExpandFileName(RootWithDelimiter +
+    StringReplace(AValue, '/', PathDelim, [rfReplaceAll]));
+  {$IFDEF WINDOWS}
+  if not SameText(Copy(IncludeTrailingPathDelimiter(Candidate), 1,
+    Length(RootWithDelimiter)), RootWithDelimiter) then
+  {$ELSE}
+  if Copy(IncludeTrailingPathDelimiter(Candidate), 1,
+    Length(RootWithDelimiter)) <> RootWithDelimiter then
+  {$ENDIF}
+  begin
+    AError := 'Escrita fora da raiz do projeto não é permitida: ' + Candidate;
+    Exit;
+  end;
+  if not FSafety.ValidateFilePath(Candidate, AError) then
+  begin
+    AError := 'Agent Safety: ' + AError;
+    Exit;
+  end;
+  if HasSymbolicPathPart(FRootPath, Candidate) then
+  begin
+    AError := 'Links simbólicos não são permitidos em ações da IA.';
+    Exit;
+  end;
+  if IsSensitivePath(Candidate) then
+  begin
+    AError := 'Gravação em arquivos sensíveis (.git, .env, chaves, credenciais) não é permitida.';
+    Exit;
+  end;
+  AFileName := Candidate;
+  Result := True;
+end;
+
+function TextToFile(const AFileName, AText: string; out AError: string): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  AError := '';
+  { Cópia de segurança antes de gravar: permite "Desfazer alterações da IA". }
+  MNoteAIBackupFile(AFileName);
+  try
+    Stream := TFileStream.Create(AFileName, fmCreate);
+    try
+      if AText <> '' then Stream.WriteBuffer(AText[1], Length(AText));
+    finally
+      Stream.Free;
+    end;
+    Result := True;
+  except
+    on E: Exception do AError := 'Falha ao gravar ' + AFileName + ': ' + E.Message;
+  end;
+end;
+
+function FileToText(const AFileName: string; out AText, AError: string): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  AText := '';
+  AError := '';
+  try
+    Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(AText, Stream.Size);
+      if Stream.Size > 0 then Stream.ReadBuffer(AText[1], Stream.Size);
+    finally
+      Stream.Free;
+    end;
+    Result := True;
+  except
+    on E: Exception do AError := 'Falha ao ler ' + AFileName + ': ' + E.Message;
+  end;
+end;
+
+function CountOccurrences(const ASub, AText: string): Integer;
+var
+  P: Integer;
+begin
+  Result := 0;
+  if ASub = '' then Exit;
+  P := PosEx(ASub, AText, 1);
+  while P > 0 do
+  begin
+    Inc(Result);
+    P := PosEx(ASub, AText, P + Length(ASub));
+  end;
+end;
+
+function LineCount(const AText: string): Integer;
+var
+  I: Integer;
+begin
+  if AText = '' then Exit(0);
+  Result := 1;
+  for I := 1 to Length(AText) do
+    if AText[I] = #10 then Inc(Result);
+end;
+
+procedure TMNoteAIActionExecutor.NotifyIDE(const ACommand: string;
+  AParameters: TJSONObject);
+var
+  IDEResult, Error: string;
+begin
+  if not Assigned(FOnIDECommand) then Exit;
+  try
+    FOnIDECommand(Self, ACommand, AParameters.AsJSON, IDEResult, Error);
+  except
+    { Notificação visual: falhas da interface não desfazem a gravação. }
+  end;
+end;
+
+function TMNoteAIActionExecutor.ExecuteWriteFile(AParameters: TJSONObject;
+  out AData: TJSONData; out AError: string): Boolean;
+var
+  FileName, Content: string;
+  Existed: Boolean;
+  Output, Notice: TJSONObject;
+begin
+  Result := False;
+  AData := nil;
+  if not ResolveWritablePath(JSONString(AParameters, 'path', ''), FileName,
+    AError) then Exit;
+  if not IsAllowedExtension(FileName) then
+  begin
+    AError := 'Extensão não permitida para gravação pela IA: ' +
+      ExtractFileExt(FileName);
+    Exit;
+  end;
+  if (AParameters.Find('content') = nil) or
+    (AParameters.Find('content').JSONType <> jtString) then
+  begin
+    AError := 'O parâmetro content (texto) é obrigatório.';
+    Exit;
+  end;
+  Content := AParameters.Strings['content'];
+  Existed := FileExists(FileName);
+  if Existed and not JSONBoolean(AParameters, 'overwrite', False) then
+  begin
+    AError := 'O arquivo já existe. Use overwrite=true para substituí-lo ou ReplaceInFile para alterar um trecho: ' + FileName;
+    Exit;
+  end;
+  MNoteAIBackupDirectory(ExtractFileDir(FileName));
+  if not ForceDirectories(ExtractFileDir(FileName)) then
+  begin
+    AError := 'Não foi possível criar a pasta de ' + FileName;
+    Exit;
+  end;
+  if not TextToFile(FileName, Content, AError) then Exit;
+  Output := TJSONObject.Create;
+  Output.Add('path', FileName);
+  Output.Add('created', not Existed);
+  Output.Add('bytes', Length(Content));
+  Output.Add('lines', LineCount(Content));
+  AData := Output;
+  Notice := TJSONObject.Create;
+  try
+    Notice.Add('path', FileName);
+    Notice.Add('open', JSONBoolean(AParameters, 'open_in_editor', True));
+    NotifyIDE('FileChanged', Notice);
+  finally
+    Notice.Free;
+  end;
+  Result := True;
+end;
+
+function TMNoteAIActionExecutor.ExecuteReplaceInFile(
+  AParameters: TJSONObject; out AData: TJSONData;
+  out AError: string): Boolean;
+var
+  FileName, Text, OldText, NewText: string;
+  Expected, Found: Integer;
+  Output, Notice: TJSONObject;
+begin
+  Result := False;
+  AData := nil;
+  if not ResolveWritablePath(JSONString(AParameters, 'path', ''), FileName,
+    AError) then Exit;
+  if not FileExists(FileName) then
+  begin
+    AError := 'Arquivo inexistente (use WriteFile para criar): ' + FileName;
+    Exit;
+  end;
+  if not IsAllowedExtension(FileName) then
+  begin
+    AError := 'Extensão não permitida para gravação pela IA: ' +
+      ExtractFileExt(FileName);
+    Exit;
+  end;
+  OldText := JSONString(AParameters, 'old_text', '');
+  NewText := JSONString(AParameters, 'new_text', '');
+  if OldText = '' then
+  begin
+    AError := 'old_text é obrigatório e deve ser um trecho exato do arquivo.';
+    Exit;
+  end;
+  Expected := JSONInteger(AParameters, 'expected_count', 1);
+  if not FileToText(FileName, Text, AError) then Exit;
+  Found := CountOccurrences(OldText, Text);
+  if (Found = 0) and (Pos(#13#10, Text) > 0) and (Pos(#13#10, OldText) = 0) then
+  begin
+    { Arquivo CRLF e trecho enviado com LF: normaliza o trecho. }
+    OldText := StringReplace(OldText, #10, #13#10, [rfReplaceAll]);
+    NewText := StringReplace(NewText, #13#10, #10, [rfReplaceAll]);
+    NewText := StringReplace(NewText, #10, #13#10, [rfReplaceAll]);
+    Found := CountOccurrences(OldText, Text);
+  end;
+  if Found = 0 then
+  begin
+    AError := 'old_text não encontrado no arquivo. Leia o arquivo (ReadFile) e envie o trecho exato.';
+    Exit;
+  end;
+  if (Expected > 0) and (Found <> Expected) then
+  begin
+    AError := Format('old_text ocorre %d vez(es), mas expected_count = %d. Envie um trecho mais específico.',
+      [Found, Expected]);
+    Exit;
+  end;
+  Text := StringReplace(Text, OldText, NewText, [rfReplaceAll]);
+  if not TextToFile(FileName, Text, AError) then Exit;
+  Output := TJSONObject.Create;
+  Output.Add('path', FileName);
+  Output.Add('replacements', Found);
+  Output.Add('lines', LineCount(Text));
+  AData := Output;
+  Notice := TJSONObject.Create;
+  try
+    Notice.Add('path', FileName);
+    Notice.Add('open', False);
+    NotifyIDE('FileChanged', Notice);
+  finally
+    Notice.Free;
+  end;
+  Result := True;
+end;
+
+function TMNoteAIActionExecutor.ExecuteCreateDirectory(
+  AParameters: TJSONObject; out AData: TJSONData;
+  out AError: string): Boolean;
+var
+  DirName: string;
+  Output: TJSONObject;
+begin
+  Result := False;
+  AData := nil;
+  if not ResolveWritablePath(JSONString(AParameters, 'path', ''), DirName,
+    AError) then Exit;
+  MNoteAIBackupDirectory(DirName);
+  if not ForceDirectories(DirName) then
+  begin
+    AError := 'Não foi possível criar a pasta: ' + DirName;
+    Exit;
+  end;
+  Output := TJSONObject.Create;
+  Output.Add('path', DirName);
+  AData := Output;
+  Result := True;
+end;
+
+function TMNoteAIActionExecutor.ExecuteIDECommand(const ACommand: string;
+  AParameters: TJSONObject; out AData: TJSONData;
+  out AError: string): Boolean;
+var
+  Request: TJSONObject;
+  IDEResult, PathValue, FileName: string;
+begin
+  Result := False;
+  AData := nil;
+  AError := '';
+  if not Assigned(FOnIDECommand) then
+  begin
+    AError := 'A IDE não está disponível para o comando ' + ACommand + '.';
+    Exit;
+  end;
+  Request := TJSONObject(AParameters.Clone);
+  try
+    { Caminhos chegam à IDE já resolvidos e validados. }
+    PathValue := JSONString(Request, 'path', '');
+    if PathValue <> '' then
+    begin
+      if not ResolveProjectFile(PathValue, FileName, AError) then Exit;
+      Request.Strings['path'] := FileName;
+    end;
+    if not FOnIDECommand(Self, ACommand, Request.AsJSON, IDEResult,
+      AError) then Exit;
+  finally
+    Request.Free;
+  end;
+  if Trim(IDEResult) <> '' then
+    try
+      AData := GetJSON(IDEResult);
+    except
+      AData := TJSONString.Create(IDEResult);
+    end;
+  Result := True;
 end;
 
 function TMNoteAIActionExecutor.FindAction(
@@ -497,6 +1299,20 @@ begin
     Exit;
   end;
   Root := TJSONObject(AData);
+  { Modelos pequenos às vezes põem os parâmetros no nível de cima
+    ({"action":"X","path":"..."}): em vez de gastar uma rodada de correção,
+    eles são movidos para "parameters". }
+  if Root.Find('parameters') = nil then
+  begin
+    Value := TJSONObject.Create;
+    for I := Root.Count - 1 downto 0 do
+      if (Root.Names[I] <> 'action') and (Root.Names[I] <> 'name') then
+      begin
+        TJSONObject(Value).Add(Root.Names[I], Root.Items[I].Clone);
+        Root.Delete(I);
+      end;
+    Root.Add('parameters', Value);
+  end;
   for I := 0 to Root.Count - 1 do
     if (Root.Names[I] <> 'action') and (Root.Names[I] <> 'parameters') and (Root.Names[I] <> 'name') then
     begin
@@ -1462,10 +2278,12 @@ begin
   end;
 end;
 
-function TMNoteAIActionExecutor.ExecuteDictionary(out AData: TJSONData;
-  out ATruncated: Boolean; out AError: string): Boolean;
+function TMNoteAIActionExecutor.ExecuteDictionary(AParameters: TJSONObject;
+  out AData: TJSONData; out ATruncated: Boolean; out AError: string): Boolean;
 var
-  DictionaryJSON: string;
+  DictionaryJSON, DictionaryMarkdown: string;
+  IDEData: TJSONData;
+  Notify: TJSONObject;
   SourceData: TJSONData;
   SourceObject, OutputObject: TJSONObject;
   SourceTables, OutputTables: TJSONArray;
@@ -1476,12 +2294,53 @@ begin
   ATruncated := False;
   SourceData := nil;
   OutputObject := nil;
+  if Trim(JSONString(AParameters, 'connection', '')) <> '' then
+  begin
+    { Geração ao vivo pelo perfil de conexão; a IDE recebe o resultado para
+      atualizar o cache e, se pedido, abrir a aba do dicionário. }
+    Result := MNoteAIDBGenerateDictionary(AParameters, AData, ATruncated,
+      DictionaryJSON, DictionaryMarkdown, AError);
+    if Result and Assigned(FOnIDECommand) then
+    begin
+      Notify := TJSONObject.Create;
+      try
+        Notify.Add('json', DictionaryJSON);
+        Notify.Add('markdown', DictionaryMarkdown);
+        Notify.Add('open_in_editor', JSONBoolean(AParameters,
+          'open_in_editor', False));
+        NotifyIDE('DBDictionaryReady', Notify);
+      finally
+        Notify.Free;
+      end;
+    end;
+    Exit;
+  end;
   if not Assigned(FOnGetDictionary) then
   begin
     AError := 'Nenhum dicionário de banco foi gerado nesta sessão.';
     Exit;
   end;
-  if not FOnGetDictionary(Self, DictionaryJSON, AError) then Exit;
+  if (not FOnGetDictionary(Self, DictionaryJSON, AError)) or
+    (Trim(DictionaryJSON) = '') then
+  begin
+    { Sem cache: pede à IDE para gerar pela conexão ativa do MQuery2. }
+    IDEData := nil;
+    if Assigned(FOnIDECommand) and ExecuteIDECommand('GenerateDBDictionary',
+      AParameters, IDEData, AError) then
+    begin
+      IDEData.Free;
+      if not FOnGetDictionary(Self, DictionaryJSON, AError) then Exit;
+    end
+    else
+    begin
+      IDEData.Free;
+      AError := AError + ' Informe connection (perfil de DBConnections) para gerar o dicionário ao vivo.';
+      Exit;
+    end;
+  end
+  else if JSONBoolean(AParameters, 'open_in_editor', False) and
+    Assigned(FOnIDECommand) then
+    NotifyIDE('OpenDBDictionary', AParameters);
   if Trim(DictionaryJSON) = '' then
   begin
     AError := 'O cache do dicionário de banco está vazio.';
@@ -1604,6 +2463,17 @@ begin
     OutputObject.Add('total_errors', TotalErrors);
     OutputObject.Add('diagnostics', DiagnosticArray);
     MNoteRememberBuildDiagnostics(Diagnostics);
+    if Assigned(FOnIDECommand) then
+    begin
+      DiagnosticObject := TJSONObject.Create;
+      try
+        DiagnosticObject.Add('output', Output);
+        DiagnosticObject.Add('ok', FProcess.ExitCode = 0);
+        NotifyIDE('BuildFinished', DiagnosticObject);
+      finally
+        DiagnosticObject.Free;
+      end;
+    end;
     AData := OutputObject;
     Result := (FProcess.ExitCode = 0);
     if Result then AError := ''
@@ -1654,8 +2524,154 @@ begin
   end;
 end;
 
-function TMNoteAIActionExecutor.DescribeActions(
+function TMNoteAIActionExecutor.ExecuteReadAILog(AParameters: TJSONObject;
+  out AData: TJSONData; out ATruncated: Boolean; out AError: string): Boolean;
+var
+  Lines, Output: TStringList;
+  Filter: string;
+  MaxEntries, I: Integer;
+  Text: string;
+begin
+  AError := '';
+  ATruncated := False;
+  MaxEntries := JSONInteger(AParameters, 'max_entries', 80);
+  if (MaxEntries < 1) or (MaxEntries > 1000) then MaxEntries := 80;
+  Filter := LowerCase(Trim(JSONString(AParameters, 'filter', '')));
+  Lines := TStringList.Create;
+  Output := TStringList.Create;
+  try
+    Lines.Text := AITrace.AsText;
+    for I := Lines.Count - 1 downto 0 do
+    begin
+      if (Filter <> '') and (Pos(Filter, LowerCase(Lines[I])) = 0) then Continue;
+      Output.Insert(0, Lines[I]);
+      if Output.Count >= MaxEntries then
+      begin
+        ATruncated := True;
+        Break;
+      end;
+    end;
+    Text := LimitText(Output.Text, 20000, ATruncated);
+    AData := TJSONObject.Create(['lines', Output.Count, 'log', Text]);
+    Result := True;
+  finally
+    Output.Free;
+    Lines.Free;
+  end;
+end;
+
+function TMNoteAIActionExecutor.ExecuteSystemAction(const AName: string;
+  AParameters: TJSONObject; out AData: TJSONData; out ATruncated: Boolean;
+  out AError: string; out AHandled: Boolean): Boolean;
+var
+  FileName: string;
+  Request: TJSONObject;
+begin
+  Result := False;
+  AData := nil;
+  ATruncated := False;
+  AHandled := True;
+  if SameText(AName, 'RunCommand') then
+    Result := MNoteAIRunCommand(FProcess, AParameters, FRootPath, AData,
+      ATruncated, AError)
+  else if SameText(AName, 'InstallProgram') then
+    Result := MNoteAIPackageOperation(FProcess, 'install', AParameters, AData,
+      ATruncated, AError)
+  else if SameText(AName, 'UninstallProgram') then
+    Result := MNoteAIPackageOperation(FProcess, 'uninstall', AParameters, AData,
+      ATruncated, AError)
+  else if SameText(AName, 'UpgradeProgram') then
+    Result := MNoteAIPackageOperation(FProcess, 'upgrade', AParameters, AData,
+      ATruncated, AError)
+  else if SameText(AName, 'SearchProgram') then
+    Result := MNoteAIPackageOperation(FProcess, 'search', AParameters, AData,
+      ATruncated, AError)
+  else if SameText(AName, 'ListInstalledPrograms') then
+    Result := MNoteAIPackageOperation(FProcess, 'list', AParameters, AData,
+      ATruncated, AError)
+  else if SameText(AName, 'DBConnections') then
+    Result := MNoteAIDBListConnections(AData, AError)
+  else if SameText(AName, 'DBSaveConnection') then
+    Result := MNoteAIDBSaveConnection(AParameters, AData, AError)
+  else if SameText(AName, 'DBDeleteConnection') then
+    Result := MNoteAIDBDeleteConnection(AParameters, AData, AError)
+  else if SameText(AName, 'DBTestConnection') then
+    Result := MNoteAIDBTestConnection(AParameters, AData, AError)
+  else if SameText(AName, 'DBCreateDatabase') then
+    Result := MNoteAIDBCreateDatabase(AParameters, AData, AError)
+  else if SameText(AName, 'DBListTables') then
+    Result := MNoteAIDBListTables(AParameters, AData, ATruncated, AError)
+  else if SameText(AName, 'DBQuery') then
+    Result := MNoteAIDBQuery(AParameters, AData, ATruncated, AError)
+  else if SameText(AName, 'DBExecute') then
+    Result := MNoteAIDBExecute(AParameters, AData, AError)
+  else if SameText(AName, 'DBExport') then
+  begin
+    if not ResolveWritablePath(JSONString(AParameters, 'path', ''), FileName,
+      AError) then Exit;
+    MNoteAIBackupDirectory(ExtractFileDir(FileName));
+    MNoteAIBackupFile(FileName);
+    Result := MNoteAIDBExport(AParameters, FileName, AData, AError);
+    if Result then
+    begin
+      Request := TJSONObject.Create(['path', FileName]);
+      try
+        NotifyIDE('FileChanged', Request);
+      finally
+        Request.Free;
+      end;
+    end;
+  end
+  else if SameText(AName, 'DBChart') then
+  begin
+    Request := TJSONObject(AParameters.Clone);
+    try
+      if Trim(JSONString(Request, 'save_path', '')) <> '' then
+      begin
+        if not ResolveWritablePath(JSONString(Request, 'save_path', ''),
+          FileName, AError) then Exit;
+        Request.Strings['save_path'] := FileName;
+      end;
+      Result := ExecuteIDECommand('DBChart', Request, AData, AError);
+    finally
+      Request.Free;
+    end;
+  end
+  else if SameText(AName, 'RemoteServers') then
+    Result := MNoteAIRemoteProfiles(AData, AError)
+  else if SameText(AName, 'RemoteExec') then
+    Result := MNoteAIRemoteExec(AParameters, AData, ATruncated, AError)
+  else if SameText(AName, 'RemoteListDir') then
+    Result := MNoteAIRemoteListDir(AParameters, AData, ATruncated, AError)
+  else if SameText(AName, 'RemoteReadFile') then
+    Result := MNoteAIRemoteReadFile(AParameters, AData, ATruncated, AError)
+  else if SameText(AName, 'RemoteWriteFile') then
+    Result := MNoteAIRemoteWriteFile(AParameters, AData, AError)
+  else if SameText(AName, 'RemoteReplaceInFile') then
+    Result := MNoteAIRemoteReplaceInFile(AParameters, AData, AError)
+  else if SameText(AName, 'RemoteCreateDirectory') then
+    Result := MNoteAIRemoteCreateDirectory(AParameters, AData, AError)
+  else
+    AHandled := False;
+end;
+
+function TMNoteAIActionExecutor.DescribeActionsFor(const ARequest: string;
   AReadOnlyOnly: Boolean): string;
+var
+  Groups, Missing: string;
+begin
+  Groups := MNoteAISelectToolGroups(ARequest);
+  Result := DescribeActions(AReadOnlyOnly, Groups);
+  Missing := '';
+  if Pos('database', Groups) = 0 then Missing := Missing + ' database (bancos de dados, SQL, gráficos, exportação);';
+  if Pos('system', Groups) = 0 then Missing := Missing + ' system (comandos do sistema, instalar/remover programas);';
+  if Pos('remote', Groups) = 0 then Missing := Missing + ' remote (servidores SSH);';
+  if (Missing <> '') and not AReadOnlyOnly then
+    Result := Result + #10'Outros grupos, sob pedido com {"action":"ListTools","parameters":{"group":"nome"}}:' + Missing;
+end;
+
+function TMNoteAIActionExecutor.DescribeActions(
+  AReadOnlyOnly: Boolean; const AGroups: string): string;
 var
   Output: TJSONArray;
   ActionObject: TJSONObject;
@@ -1669,12 +2685,25 @@ begin
     begin
       Descriptor := TMNoteAIActionDescriptor(FActions[I]);
       if AReadOnlyOnly and (Descriptor.Effect <> aaeReadOnly) then Continue;
+      if (AGroups <> '*') and (AGroups <> '') then
+      begin
+        if Pos('only:', AGroups) = 1 then
+        begin
+          if not SameText(Descriptor.Group, Copy(AGroups, 6, MaxInt)) then
+            Continue;
+        end
+        else if Pos(Descriptor.Group, AGroups) = 0 then Continue;
+      end;
+      { Formato enxuto: o catálogo vai em todo prompt e modelos locais têm
+        orçamento curto. }
       ActionObject := TJSONObject.Create;
       ActionObject.Add('name', Descriptor.Name);
-      ActionObject.Add('effect', MNoteAIActionEffectName(Descriptor.Effect));
-      ActionObject.Add('requires_confirmation',
-        Descriptor.RequiresConfirmation);
-      ActionObject.Add('max_output_chars', Descriptor.MaxOutputChars);
+      if Descriptor.Description <> '' then
+        ActionObject.Add('description', Descriptor.Description);
+      if Descriptor.Effect <> aaeReadOnly then
+        ActionObject.Add('effect', MNoteAIActionEffectName(Descriptor.Effect));
+      if Descriptor.RequiresConfirmation then
+        ActionObject.Add('requires_confirmation', True);
       ParameterArray := TJSONArray.Create;
       for J := 0 to Descriptor.Parameters.Count - 1 do
         ParameterArray.Add(Descriptor.Parameters[J]);
@@ -1719,6 +2748,7 @@ var
   Truncated: Boolean;
   ConfirmationReason: string;
   SafetyParams: TStringList;
+  Handled: Boolean;
   I: Integer;
   PName, PVal: string;
 begin
@@ -1742,7 +2772,21 @@ begin
         for I := 0 to Parameters.Count - 1 do
         begin
           PName := Parameters.Names[I];
-          PVal := Parameters.Items[I].AsString;
+          if Parameters.Items[I].JSONType in [jtArray, jtObject, jtNull] then
+            PVal := Parameters.Items[I].AsJSON
+          else
+            PVal := Parameters.Items[I].AsString;
+          { Conteúdo de arquivo não é caminho nem URL. }
+          if SameText(PName, 'content') or SameText(PName, 'old_text') or
+            SameText(PName, 'new_text') or SameText(PName, 'description') or
+            SameText(PName, 'notes') or SameText(PName, 'acceptance_criteria') or
+            SameText(PName, 'files_affected') or SameText(PName, 'command') or
+            SameText(PName, 'sql') or SameText(PName, 'password') or
+            SameText(PName, 'host') or SameText(PName, 'title') then
+            Continue;
+          { Caminhos remotos não são caminhos locais. }
+          if (Pos('Remote', Descriptor.Name) = 1) and SameText(PName, 'path') then
+            Continue;
           if (SameText(PName, 'path') or SameText(PName, 'file')) and (Trim(PVal) <> '') then
           begin
             if ExtractFileDrive(PVal) <> '' then PVal := ExpandFileName(PVal)
@@ -1751,13 +2795,27 @@ begin
           SafetyParams.Add(PName + '=' + PVal);
         end;
 
-      if not RoleMayExecute(ARole, Descriptor) then
+      for I := 0 to Parameters.Count - 1 do
+        if ((Pos('path', LowerCase(Parameters.Names[I])) > 0) or
+          SameText(Parameters.Names[I], 'location') or
+          SameText(Parameters.Names[I], 'working_dir')) and
+          (Parameters.Items[I].JSONType = jtString) and
+          MNoteAIIsPlaceholderPath(Parameters.Items[I].AsString) then
+        begin
+          AError := 'O caminho "' + Parameters.Items[I].AsString +
+            '" é um exemplo inventado. Não invente caminhos: use ChooseFolder ' +
+            'para o usuário escolher a pasta, AskUser para perguntar, ou ' +
+            'ProjectInfo/ListProjectFiles para descobrir caminhos reais.';
+          Break;
+        end;
+      if AError <> '' then
+      else if not RoleMayExecute(ARole, Descriptor) then
         AError := 'O papel ' + MNoteAIRoleName(ARole) +
           ' não tem permissão para executar ' + Descriptor.Name + '.'
       else if not FSafety.ValidateAction(Descriptor.Name, SafetyParams, AError) then
         AError := 'Agent Safety: ' + AError
-      else if Descriptor.Effect in [aaeSourceWrite, aaeExternalWrite] then
-        AError := 'Alterações de fonte e efeitos externos só podem passar pela revisão de Changes.'
+      else if Descriptor.Effect = aaeExternalWrite then
+        AError := 'Efeitos externos não são permitidos para a IA.'
       else if Descriptor.RequiresConfirmation and
         ((not Assigned(FOnConfirm)) or
          (not FOnConfirm(Self, Descriptor, Parameters, ConfirmationReason))) then
@@ -1794,9 +2852,53 @@ begin
       else if SameText(Descriptor.Name, 'GitDiff') then
         Result := ExecuteGitDiff(Parameters, ResultData, Truncated, AError)
       else if SameText(Descriptor.Name, 'DBDictionary') then
-        Result := ExecuteDictionary(ResultData, Truncated, AError)
+        Result := ExecuteDictionary(Parameters, ResultData, Truncated, AError)
+      else if SameText(Descriptor.Name, 'ListTools') then
+      begin
+        ResultData := TJSONString.Create(DescribeActions(False,
+          'only:' + LowerCase(Trim(JSONString(Parameters, 'group', '')))));
+        Result := True;
+      end
+      else if SameText(Descriptor.Name, 'ReadAILog') then
+        Result := ExecuteReadAILog(Parameters, ResultData, Truncated, AError)
       else if SameText(Descriptor.Name, 'Compile') then
-        Result := ExecuteCompile(Parameters, ResultData, Truncated, AError);
+        Result := ExecuteCompile(Parameters, ResultData, Truncated, AError)
+      else if SameText(Descriptor.Name, 'WriteFile') then
+        Result := ExecuteWriteFile(Parameters, ResultData, AError)
+      else if SameText(Descriptor.Name, 'ReplaceInFile') then
+        Result := ExecuteReplaceInFile(Parameters, ResultData, AError)
+      else if SameText(Descriptor.Name, 'CreateDirectory') then
+        Result := ExecuteCreateDirectory(Parameters, ResultData, AError)
+      else if SameText(Descriptor.Name, 'CreateSubtask') then
+      begin
+        if JSONString(Parameters, 'parent_id', '') = '' then
+          AError := 'parent_id é obrigatório em CreateSubtask.'
+        else
+          Result := ExecuteIDECommand('CreateTask', Parameters, ResultData,
+            AError);
+      end
+      else if SameText(Descriptor.Name, 'OpenInEditor') or
+        SameText(Descriptor.Name, 'ProjectInfo') or
+        SameText(Descriptor.Name, 'CreateProject') or
+        SameText(Descriptor.Name, 'ListTasks') or
+        SameText(Descriptor.Name, 'CreateTask') or
+        SameText(Descriptor.Name, 'UpdateTask') or
+        SameText(Descriptor.Name, 'SaveAll') or
+        SameText(Descriptor.Name, 'SaveProject') or
+        SameText(Descriptor.Name, 'OpenProject') or
+        SameText(Descriptor.Name, 'ReadHistory') or
+        SameText(Descriptor.Name, 'ReadOutput') or
+        SameText(Descriptor.Name, 'ChooseFolder') or
+        SameText(Descriptor.Name, 'AskUser') then
+        Result := ExecuteIDECommand(Descriptor.Name, Parameters, ResultData,
+          AError)
+      else
+      begin
+        Result := ExecuteSystemAction(Descriptor.Name, Parameters, ResultData,
+          Truncated, AError, Handled);
+        if not Handled then
+          AError := 'Ação sem implementação: ' + Descriptor.Name;
+      end;
     end;
     AResultJSON := ResultJSON(Descriptor.Name, Result, Truncated,
       ResultData, AError);

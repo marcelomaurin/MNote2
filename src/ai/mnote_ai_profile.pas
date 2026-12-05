@@ -43,6 +43,10 @@ type
     FMaxCalls: Integer;
     FMaxEstimatedTokens: Integer;
     FMaxToolRounds: Integer;
+    FAgentMaxToolRounds: Integer;
+    FAgentMaxCalls: Integer;
+    FAgentMaxEstimatedTokens: Integer;
+    FAgentMaxDurationMinutes: Integer;
     function ContainsSensitiveConfiguration(const AText: string): Boolean;
   public
     constructor Create;
@@ -56,6 +60,16 @@ type
     property MaxEstimatedTokens: Integer read FMaxEstimatedTokens
       write FMaxEstimatedTokens;
     property MaxToolRounds: Integer read FMaxToolRounds write FMaxToolRounds;
+    { Limites quando a IA está AGINDO (pode alterar arquivos, compilar,
+      instalar...). Uma tarefa real leva várias rodadas: ler, alterar,
+      compilar, corrigir. Valem o maior entre estes e os limites gerais. }
+    property AgentMaxToolRounds: Integer read FAgentMaxToolRounds
+      write FAgentMaxToolRounds;
+    property AgentMaxCalls: Integer read FAgentMaxCalls write FAgentMaxCalls;
+    property AgentMaxEstimatedTokens: Integer read FAgentMaxEstimatedTokens
+      write FAgentMaxEstimatedTokens;
+    property AgentMaxDurationMinutes: Integer read FAgentMaxDurationMinutes
+      write FAgentMaxDurationMinutes;
   end;
 
 implementation
@@ -149,6 +163,10 @@ begin
   FMaxCalls := 16;
   FMaxEstimatedTokens := 80000;
   FMaxToolRounds := 8;
+  FAgentMaxToolRounds := 30;
+  FAgentMaxCalls := 60;
+  FAgentMaxEstimatedTokens := 400000;
+  FAgentMaxDurationMinutes := 60;
 end;
 
 destructor TMNoteAIProfiles.Destroy;
@@ -196,6 +214,10 @@ begin
     Root.Add('max_calls', FMaxCalls);
     Root.Add('max_estimated_tokens', FMaxEstimatedTokens);
     Root.Add('max_tool_rounds', FMaxToolRounds);
+    Root.Add('agent_max_tool_rounds', FAgentMaxToolRounds);
+    Root.Add('agent_max_calls', FAgentMaxCalls);
+    Root.Add('agent_max_estimated_tokens', FAgentMaxEstimatedTokens);
+    Root.Add('agent_max_duration_minutes', FAgentMaxDurationMinutes);
     ProfilesObject := TJSONObject.Create;
     Root.Add('profiles', ProfilesObject);
     for Role := Low(TMNoteAIRole) to High(TMNoteAIRole) do
@@ -255,6 +277,17 @@ begin
       FMaxToolRounds := Root.Integers['max_tool_rounds'];
     if FMaxToolRounds < 1 then FMaxToolRounds := 1;
     if FMaxToolRounds > 32 then FMaxToolRounds := 32;
+    if Root.Find('agent_max_tool_rounds') <> nil then
+      FAgentMaxToolRounds := Root.Integers['agent_max_tool_rounds'];
+    if Root.Find('agent_max_calls') <> nil then
+      FAgentMaxCalls := Root.Integers['agent_max_calls'];
+    if Root.Find('agent_max_estimated_tokens') <> nil then
+      FAgentMaxEstimatedTokens := Root.Integers['agent_max_estimated_tokens'];
+    if Root.Find('agent_max_duration_minutes') <> nil then
+      FAgentMaxDurationMinutes := Root.Integers['agent_max_duration_minutes'];
+    if FAgentMaxToolRounds < 1 then FAgentMaxToolRounds := 1;
+    if FAgentMaxToolRounds > 100 then FAgentMaxToolRounds := 100;
+    if FAgentMaxDurationMinutes < 1 then FAgentMaxDurationMinutes := 1;
     for Role := Low(TMNoteAIRole) to High(TMNoteAIRole) do
     begin
       if not (ProfilesObject.Find(MNoteAIRoleID(Role)) is TJSONObject) then

@@ -94,6 +94,12 @@ type
     destructor Destroy; override;
     procedure LoadFromDataSet(ADataSet: TDataSet; const ATitle: string = ''; const ASQL: string = '');
     procedure SetDashboardButtonsVisible(AVisible: Boolean);
+    { API usada pela IA: escolhe tipo/campos/agregação e exporta sem diálogos.
+      AType: bar | horizontal_bar | line | pie | donut | map | area | scatter.
+      AAggregate: sum | count | avg | max | min. Campos vazios = automático. }
+    function ConfigureChart(const AType, ACategory, AValue,
+      AAggregate: string; ATopAll: Boolean): Boolean;
+    function SaveToPNG(const AFileName: string): Boolean;
     property OnPinToDashboard: TQChartPinEvent read FOnPinToDashboard write FOnPinToDashboard;
   end;
 
@@ -1950,6 +1956,67 @@ begin
   end
   else if FHoverIndex >= 0 then
     FCanvas.Invalidate;
+end;
+
+function TQueryChartPanel.ConfigureChart(const AType, ACategory, AValue,
+  AAggregate: string; ATopAll: Boolean): Boolean;
+
+  function PickItem(ACombo: TComboBox; const AText: string): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := Trim(AText) = '';
+    if Result then Exit;
+    for I := 0 to ACombo.Items.Count - 1 do
+      if SameText(ACombo.Items[I], Trim(AText)) then
+      begin
+        ACombo.ItemIndex := I;
+        Exit(True);
+      end;
+  end;
+
+var
+  T, A: string;
+begin
+  Result := True;
+  T := LowerCase(Trim(AType));
+  if (T = 'bar') or (T = 'barras') or (T = 'column') then FCbType.ItemIndex := 0
+  else if (T = 'horizontal_bar') or (T = 'hbar') then FCbType.ItemIndex := 1
+  else if (T = 'line') or (T = 'linha') then FCbType.ItemIndex := 2
+  else if (T = 'pie') or (T = 'pizza') then FCbType.ItemIndex := 3
+  else if (T = 'donut') or (T = 'rosca') then FCbType.ItemIndex := 4
+  else if (T = 'map') or (T = 'mapa') then FCbType.ItemIndex := 5
+  else if (T = 'area') then FCbType.ItemIndex := 6
+  else if (T = 'scatter') or (T = 'dispersao') then FCbType.ItemIndex := 7;
+  A := LowerCase(Trim(AAggregate));
+  if A = 'sum' then FCbAgg.ItemIndex := 0
+  else if A = 'count' then FCbAgg.ItemIndex := 1
+  else if (A = 'avg') or (A = 'average') then FCbAgg.ItemIndex := 2
+  else if A = 'max' then FCbAgg.ItemIndex := 3
+  else if A = 'min' then FCbAgg.ItemIndex := 4;
+  if not PickItem(FCbCat, ACategory) then Result := False;
+  if not PickItem(FCbVal, AValue) then Result := False;
+  if ATopAll then FCbTop.ItemIndex := 2;
+  ControlsChange(Self);
+end;
+
+function TQueryChartPanel.SaveToPNG(const AFileName: string): Boolean;
+var
+  PNG: TPortableNetworkGraphic;
+begin
+  Result := False;
+  if (FPoints.Count = 0) or (FCanvas.Width <= 0) or (FCanvas.Height <= 0) then
+    Exit;
+  CanvasPaint(Self);
+  ForceDirectories(ExtractFileDir(ExpandFileName(AFileName)));
+  PNG := TPortableNetworkGraphic.Create;
+  try
+    PNG.Assign(FBuffer);
+    PNG.SaveToFile(AFileName);
+    Result := FileExists(AFileName);
+  finally
+    PNG.Free;
+  end;
 end;
 
 end.

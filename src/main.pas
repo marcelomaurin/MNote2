@@ -6,7 +6,7 @@ unit main;
 interface
 
 uses
-  Classes, SysUtils, FileUtil, fpjson, SynEdit, Forms, Controls, Graphics, Dialogs,
+  Classes, SysUtils, FileUtil, fpjson, jsonparser, SynEdit, Forms, Controls, Graphics, Dialogs,
   Menus, ExtCtrls, ComCtrls, StdCtrls, Grids, PopupNotifier, item, types,
   setmain, TypeDB, folders, funcoes, LCLType, ValEdit, PairSplitter, chgtext,
   hint, registro, splash, setFolders, scripts_config, database_config, SynEditKeyCmds, PythonEngine,
@@ -27,7 +27,9 @@ uses
   mnote_sql_validation_service, mnote_ai_plan_contract,
   mnote_git_read_service, mnote_files_panel, mnote_components_lab_panel,
   mnote_project_context, mnote_solution_explorer_panel,
-  mnote_neural_api_bootstrap, mnote_memory_map_panel,
+  mnote_neural_api_bootstrap, mnote_memory_map_panel, mnote_ai_log_panel,
+  mnote_ai_trace, IpHtml,
+  mnote_ai_dialog_renderer, mnote_ai_questions_tree,
   voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_cmd_window, mnote_ssh_window, mnote_hash_tools, mnote_i18n, Clipbrd;
 
 type
@@ -50,6 +52,7 @@ type
     MenuItem22: TMenuItem;
     MenuItem23: TMenuItem;
     MenuItem24: TMenuItem;
+    miRecentProjects: TMenuItem;
     MenuItem25: TMenuItem;
     MenuItem26: TMenuItem;
     btIA: TMenuItem;
@@ -325,12 +328,31 @@ type
     FFilesPanel: TMNoteFilesPanel;
     FComponentsLabPanel: TMNoteComponentsLabPanel;
     FProjectContext: TMNoteProjectContext;
+    FDialogHtml: TIpHtmlPanel;
+    FQuestionsTreePanel: TMNoteQuestionsTreePanel;
+    FQuestionsPanel: TPanel;
+    FQuestionsFilter: TEdit;
+    FQuestionsList: TListBox;
+    FQuestionsItems: TStringList;
+    FQuestionsDisplay: TStringList;
+    FRecentProjectPaths: TStringList;
     FSolutionExplorer: TMNoteSolutionExplorerPanel;
     FChatMemoryMapPanel: TMNoteMemoryMapPanel;
+    FChatLogPanel: TMNoteAILogPanel;
     FNeuralApiBootstrap: TMNoteNeuralApiBootstrap;
     FNeuralApiCheckStarted: Boolean;
     FPendingAIQuestion: string;
     FPendingAIInputWasVoice: Boolean;
+    FAIAutoApprove: Boolean;
+    { Ação de código em andamento e última sugestão da IA (para "Implementar"). }
+    FPendingCodeAction: TMNoteAICodeAction;
+    FPendingCodeActionActive: Boolean;
+    FPendingCodeFile: string;
+    FLastAISuggestion: string;
+    FLastAISuggestionKind: TMNoteAICodeAction;
+    FLastAISuggestionFile: string;
+    FAIStopButton: TButton;
+    FAIStopItem: TMenuItem;
     FPendingAIProposal: Boolean;
     FPendingSQLGeneration: Boolean;
     FPendingPlanGeneration: Boolean;
@@ -361,8 +383,17 @@ type
     procedure NavigateSearchResult(const AFileName: string;
       ALine, AColumn, ALength: Integer);
     function GetProjectSearchFolder(out AFolder: string): Boolean;
+    function EnsureScriptConfigured(AKind: TMNoteScriptKind;
+      const ALabel: string; var APath: string): Boolean;
     function ActivateProject(const APath: string; APersist: Boolean): Boolean;
     procedure RefreshProjectIntegration;
+    procedure RefreshRecentProjectsMenu;
+    procedure RecentProjectMenuClick(Sender: TObject);
+    procedure ClearRecentProjectsMenuClick(Sender: TObject);
+    procedure InitializeQuestionsUI;
+    procedure AddQuestionToHistory(const AQuestion: string);
+    procedure QuestionsTreeUse(Sender: TObject; const AQuestion: string);
+    procedure QuestionsTreeResend(Sender: TObject; const AQuestion: string);
     procedure CommandProjectNew(Sender: TObject);
     procedure OpenProjectTaskManager(Sender: TObject);
     procedure CommandProjectOpen(Sender: TObject);
@@ -423,11 +454,28 @@ type
     procedure RetryAIChangeContract(Data: PtrInt);
     procedure FocarSynEdit(Data: PtrInt);
     procedure StartCodeAction(AAction: TMNoteAICodeAction;
-      const ATitle: string);
+      const ATitle: string; const AExtraContext: string = '');
+    procedure CommandAIApplyImprovement(Sender: TObject);
+    procedure CommandAIUndoChanges(Sender: TObject);
+    procedure CommandAIRedoChanges(Sender: TObject);
+    procedure ApplyAIRestore(ARedo: Boolean);
+    function AIWorkFolder: string;
+    procedure CommandAIFixBugs(Sender: TObject);
+    procedure CommandAIImplementLastSuggestion(Sender: TObject);
+    procedure OfferImplementSuggestion(Data: PtrInt);
+    procedure AIChartFormClose(Sender: TObject; var CloseAction: TCloseAction);
+    function AIShowChart(AParams, AOutput: TJSONObject; out AError: string): Boolean;
+    function AIReadHistory(AParams, AOutput: TJSONObject; out AError: string): Boolean;
+    function AIReadOutput(AParams, AOutput: TJSONObject; out AError: string): Boolean;
     procedure AIStateChanged(Sender: TObject; AState: TMNoteAIState);
     procedure AISessionChanged(Sender: TObject);
     procedure AICompleted(Sender: TObject; ASuccess: Boolean;
       const AResponse, AError: string);
+    function AIIDECommand(Sender: TObject; const ACommand,
+      AParametersJSON: string; out AResultJSON, AError: string): Boolean;
+    function AICreateProject(AParams: TJSONObject; AResult: TJSONObject;
+      out AError: string): Boolean;
+    function AIProjectInfo: TJSONObject;
     function ConfirmAIAction(Sender: TObject;
       ADescriptor: TMNoteAIActionDescriptor; AParameters: TJSONObject;
       out AReason: string): Boolean;
@@ -509,7 +557,8 @@ implementation
 {$R *.lfm}
 
 uses
-  Sobre, base, ZDataset, DateUtils, aidb_types;
+  Sobre, base, ZDataset, DateUtils, aidb_types, ZConnection, uquerychart,
+  mnote_ai_system_actions, mnote_ai_backup;
 
 { -------------------------------------------------------------------- }
 {  Helper para extrair texto de DOC/DOCX/PDF                           }
@@ -1492,7 +1541,8 @@ end;
 procedure TfrmMNote.InitializeCommands;
 var
   NavigationMenu, GoDefinitionItem, FindReferencesItem: TMenuItem;
-  AIMenu, AICompletionItem, AIProposeItem, AILabItem: TMenuItem;
+  AIMenu, AICompletionItem, AIProposeItem, AILabItem, AIApplyItem,
+  AIFixItem, AIImplementItem, AIUndoItem, AIRedoItem: TMenuItem;
 begin
   FreeAndNil(FCommandRegistry);
   FCommandRegistry := TMNoteCommandRegistry.Create;
@@ -1570,6 +1620,19 @@ begin
     Menus.ShortCut(VK_SPACE, [ssCtrl, ssAlt]), @CommandAICompletion);
   FCommandRegistry.RegisterCommand('ai.propose_change',
     'Propor correção com IA', 'IA', 0, @CommandAIProposeChange);
+  FCommandRegistry.RegisterCommand('ai.apply_improvement',
+    'Implementar melhoria com IA (altera o fonte)', 'IA', 0,
+    @CommandAIApplyImprovement);
+  FCommandRegistry.RegisterCommand('ai.fix_bugs',
+    'Corrigir o fonte com IA (altera o fonte)', 'IA', 0, @CommandAIFixBugs);
+  FCommandRegistry.RegisterCommand('ai.undo_changes',
+    'Desfazer alterações da IA (último pedido)', 'IA', 0,
+    @CommandAIUndoChanges);
+  FCommandRegistry.RegisterCommand('ai.redo_changes',
+    'Refazer alterações da IA desfeitas', 'IA', 0, @CommandAIRedoChanges);
+  FCommandRegistry.RegisterCommand('ai.implement_last_suggestion',
+    'Implementar a última sugestão da IA', 'IA', 0,
+    @CommandAIImplementLastSuggestion);
   FCommandRegistry.RegisterCommand('ai.stop', 'Parar IA', 'IA', 0,
     @CommandAIStop);
   FCommandRegistry.RegisterCommand('ai.profiles', 'Configurar IAs',
@@ -1610,6 +1673,35 @@ begin
   AIProposeItem.ImageIndex := MNOTE_ICON_AI;
   AIProposeItem.OnClick := @CommandAIProposeChange;
   AIMenu.Add(AIProposeItem);
+  AIApplyItem := TMenuItem.Create(Self);
+  AIApplyItem.Caption := 'Implementar melhoria com IA';
+  AIApplyItem.ImageIndex := MNOTE_ICON_AI;
+  AIApplyItem.OnClick := @CommandAIApplyImprovement;
+  AIMenu.Add(AIApplyItem);
+  AIFixItem := TMenuItem.Create(Self);
+  AIFixItem.Caption := 'Corrigir o fonte com IA';
+  AIFixItem.ImageIndex := MNOTE_ICON_AI;
+  AIFixItem.OnClick := @CommandAIFixBugs;
+  AIMenu.Add(AIFixItem);
+  AIImplementItem := TMenuItem.Create(Self);
+  AIImplementItem.Caption := 'Implementar a última sugestão da IA';
+  AIImplementItem.ImageIndex := MNOTE_ICON_AI;
+  AIImplementItem.OnClick := @CommandAIImplementLastSuggestion;
+  AIMenu.Add(AIImplementItem);
+  AIUndoItem := TMenuItem.Create(Self);
+  AIUndoItem.Caption := 'Desfazer alterações da IA';
+  AIUndoItem.OnClick := @CommandAIUndoChanges;
+  AIMenu.Add(AIUndoItem);
+  AIRedoItem := TMenuItem.Create(Self);
+  AIRedoItem.Caption := 'Refazer alterações da IA';
+  AIRedoItem.OnClick := @CommandAIRedoChanges;
+  AIMenu.Add(AIRedoItem);
+  FAIStopItem := TMenuItem.Create(Self);
+  FAIStopItem.Caption := 'Parar IA';
+  FAIStopItem.ShortCut := Menus.ShortCut(VK_PAUSE, []);
+  FAIStopItem.Enabled := False;
+  FAIStopItem.OnClick := @CommandAIStop;
+  AIMenu.Add(FAIStopItem);
   AILabItem := TMenuItem.Create(Self);
   AILabItem.Caption := 'AI Components Lab';
   AILabItem.ImageIndex := MNOTE_ICON_LAB;
@@ -2276,17 +2368,29 @@ begin
 end;
 
 procedure TfrmMNote.StartCodeAction(AAction: TMNoteAICodeAction;
-  const ATitle: string);
+  const ATitle: string; const AExtraContext: string);
 var
   PageItem: TItem;
   CodeText, DeveloperMessage, ProjectRoot, FullName, RelativeName,
   LanguageName, OriginText: string;
   Estimate: TMNoteTokenEstimate;
   StartLine, EndLine: Integer;
-  HasSelection: Boolean;
+  HasSelection, Applying: Boolean;
 begin
   if (pgMain.ActivePage = nil) or (pgMain.ActivePage.Tag = 0) then Exit;
   PageItem := TItem(pgMain.ActivePage.Tag);
+  Applying := AAction in [aicaApplyImprovement, aicaFixBugs];
+  if Applying then
+  begin
+    { A IA altera o arquivo no disco: grava o editor antes, para que ela leia
+      o conteúdo atual e a aba seja recarregada sem conflito depois. }
+    if Trim(PageItem.FileName) = '' then
+    begin
+      MessageHint('Salve o arquivo antes de pedir para a IA alterá-lo.');
+      Exit;
+    end;
+    SalvarTab(pgMain.ActivePage);
+  end;
   CodeText := PageItem.syn.SelText;
   HasSelection := CodeText <> '';
   if HasSelection then
@@ -2328,6 +2432,13 @@ begin
       if Pos('../', RelativeName) = 1 then RelativeName := '(fora da raiz)';
     end;
   end;
+  if Applying and ((RelativeName = '(não salvo)') or
+    (RelativeName = '(fora da raiz)')) and FileExists(FullName) then
+  begin
+    { Arquivo fora de projeto: a pasta do arquivo vira a raiz de trabalho. }
+    MNoteAI.SetProjectRoot(ExcludeTrailingPathDelimiter(PageItem.DirName));
+    RelativeName := PageItem.FileName;
+  end;
   if HasSelection then OriginText := 'seleção do editor'
   else OriginText := 'buffer completo do editor';
   DeveloperMessage := 'titulo: ' + ATitle + LineEnding +
@@ -2335,11 +2446,99 @@ begin
     'linguagem: ' + LanguageName + LineEnding +
     Format('linhas: %d-%d', [StartLine, EndLine]) + LineEnding +
     'origem: ' + OriginText;
+  if Applying then
+    DeveloperMessage := DeveloperMessage + LineEnding +
+      'alterar_arquivo: ' + RelativeName + LineEnding +
+      'instrucao: aplique as alterações diretamente neste arquivo com ' +
+      'ReplaceInFile/WriteFile; o editor já foi salvo e será recarregado.';
+  if Trim(AExtraContext) <> '' then
+    DeveloperMessage := DeveloperMessage + LineEnding +
+      'sugestao_anterior (implementar exatamente isto):' + LineEnding +
+      AExtraContext;
+  FPendingCodeAction := AAction;
+  FPendingCodeActionActive := True;
+  FPendingCodeFile := FullName;
   FPendingAIQuestion := ATitle;
   FPendingAIInputWasVoice := False;
   if FIDEShell <> nil then FIDEShell.ShowToolWindow(twkAI);
+  AITraceLog(atlRequest, 'main.StartCodeAction', 'Ação de código',
+    ATitle, AITraceKV(['arquivo', RelativeName, 'linguagem', LanguageName,
+      'origem', OriginText, 'linhas', Format('%d-%d', [StartLine, EndLine]),
+      'tokens_estimados', IntToStr(Estimate.EstimatedTokens)]) +
+    AITraceBlock('CÓDIGO ENVIADO', CodeText) +
+    AITraceBlock('MENSAGEM DE DESENVOLVEDOR', DeveloperMessage));
   if not MNoteAI.SendCodeActionAsync(AAction, CodeText,
-    DeveloperMessage) then MessageHint(MNoteAI.LastError);
+    DeveloperMessage) then
+  begin
+    AITraceLog(atlError, 'main.StartCodeAction', 'Envio recusado',
+      MNoteAI.LastError);
+    FPendingCodeActionActive := False;
+    MessageHint(MNoteAI.LastError);
+  end;
+end;
+
+procedure TfrmMNote.CommandAIApplyImprovement(Sender: TObject);
+var
+  Request: string;
+begin
+  Request := '';
+  if not InputQuery('Implementar melhoria com IA',
+    'Descreva a melhoria (vazio = a IA escolhe as melhorias mais relevantes):',
+    Request) then Exit;
+  if Trim(Request) <> '' then
+    StartCodeAction(aicaApplyImprovement, 'Implementar melhoria: ' +
+      Trim(Request), 'pedido do usuário: ' + Trim(Request))
+  else
+    StartCodeAction(aicaApplyImprovement,
+      'Implementar as melhorias mais relevantes no código');
+end;
+
+procedure TfrmMNote.CommandAIFixBugs(Sender: TObject);
+begin
+  StartCodeAction(aicaFixBugs, 'Corrigir bugs e erros no código');
+end;
+
+procedure TfrmMNote.CommandAIImplementLastSuggestion(Sender: TObject);
+var
+  Suggestion: string;
+  Kind: TMNoteAICodeAction;
+begin
+  if Trim(FLastAISuggestion) = '' then
+  begin
+    MessageHint('Ainda não há sugestão da IA para implementar. Use "Sugerir melhoria" ou "Localizar bugs" antes.');
+    Exit;
+  end;
+  if (FLastAISuggestionFile <> '') and FileExists(FLastAISuggestionFile) then
+    OpenPaletteFile(FLastAISuggestionFile);
+  Suggestion := FLastAISuggestion;
+  if Length(Suggestion) > 12000 then
+    Suggestion := Copy(Suggestion, 1, 12000) + LineEnding + '...';
+  if FLastAISuggestionKind = aicaFindBugs then Kind := aicaFixBugs
+  else Kind := aicaApplyImprovement;
+  FLastAISuggestion := '';
+  if Kind = aicaFixBugs then
+    StartCodeAction(Kind, 'Corrigir os bugs apontados pela IA', Suggestion)
+  else
+    StartCodeAction(Kind, 'Implementar a melhoria sugerida pela IA', Suggestion);
+end;
+
+procedure TfrmMNote.OfferImplementSuggestion(Data: PtrInt);
+var
+  What: string;
+begin
+  if (Trim(FLastAISuggestion) = '') or MNoteAI.IsBusy then Exit;
+  if FLastAISuggestionKind = aicaFindBugs then
+    What := 'corrija esses bugs'
+  else
+    What := 'implemente essa melhoria';
+  if MessageDlg('IA', 'Deseja que a IA ' + What + ' agora, alterando o fonte?' +
+    LineEnding + LineEnding + 'Cada alteração em arquivo será confirmada.',
+    mtConfirmation, [mbYes, mbNo], 0) = mrYes then
+  begin
+    AITraceLog(atlDecision, 'main.OfferImplementSuggestion',
+      'Usuário pediu para implementar a sugestão', What);
+    CommandAIImplementLastSuggestion(nil);
+  end;
 end;
 
 procedure TfrmMNote.CommandAIExplain(Sender: TObject);
@@ -2393,6 +2592,9 @@ begin
   FPendingAIInputWasVoice := False;
   FPendingAIProposal := True;
   FAIProposalRetryCount := 0;
+  AITraceLog(atlRequest, 'main.CommandAIProposeChange', 'Proposta de alteração',
+    FPendingAIQuestion, AITraceBlock('MENSAGEM DE DESENVOLVEDOR (contrato)',
+      FAIProposalDeveloperMessage));
   if FIDEShell <> nil then FIDEShell.ShowToolWindow(twkAI);
   if not MNoteAI.SendAsync(FPendingAIQuestion, FAIProposalDeveloperMessage) then
   begin FPendingAIProposal := False; MessageHint(MNoteAI.LastError); end;
@@ -2403,6 +2605,10 @@ begin
   if not FPendingAIProposal then Exit;
   if MNoteAI.IsBusy then
   begin Application.QueueAsyncCall(@RetryAIChangeContract, Data); Exit; end;
+  AITraceLog(atlWarning, 'main.RetryAIChangeContract', 'Nova tentativa do contrato',
+    Format('Tentativa %d de correção do contrato de alteração.',
+      [FAIProposalRetryCount]), AITraceBlock('PEDIDO DE CORREÇÃO',
+      FAIProposalRetryQuestion));
   if not MNoteAI.SendAsync(FAIProposalRetryQuestion,
     FAIProposalDeveloperMessage) then
   begin
@@ -2413,7 +2619,94 @@ end;
 
 procedure TfrmMNote.CommandAIStop(Sender: TObject);
 begin
+  if not MNoteAI.IsBusy then Exit;
+  AITraceLog(atlWarning, 'main.CommandAIStop', 'Parar solicitado',
+    'O usuário clicou em Parar.');
   MNoteAI.Cancel;
+  if FAIStopButton <> nil then
+  begin
+    FAIStopButton.Enabled := False;
+    FAIStopButton.Caption := 'Parando...';
+  end;
+  MessageHint('IA interrompida. As alterações já feitas podem ser desfeitas em IA > Desfazer alterações da IA.');
+end;
+
+function TfrmMNote.AIWorkFolder: string;
+begin
+  { Pasta de trabalho quando não há projeto: nunca a pasta de instalação
+    (C:\Program Files...), onde não se deve gravar. }
+  if (FSetMain <> nil) and (Trim(FSetMain.Defaultfolder) <> '') and
+    DirectoryExists(FSetMain.Defaultfolder) then
+    Exit(ExcludeTrailingPathDelimiter(FSetMain.Defaultfolder));
+  Result := IncludeTrailingPathDelimiter(GetUserDir) + 'Documents' +
+    PathDelim + 'MNote2';
+  ForceDirectories(Result);
+end;
+
+procedure TfrmMNote.ApplyAIRestore(ARedo: Boolean);
+var
+  Files, Restored: TStringList;
+  LabelText, ErrorText, Listing, Verb: string;
+  I: Integer;
+  OK: Boolean;
+begin
+  if MNoteAI.IsBusy then
+  begin
+    MessageHint('Pare a IA antes de desfazer alterações.');
+    Exit;
+  end;
+  if ARedo then Verb := 'Refazer' else Verb := 'Desfazer';
+  Files := TStringList.Create;
+  Restored := TStringList.Create;
+  try
+    if not MNoteAIBackupPeek(ARedo, LabelText, Files) then
+    begin
+      if ARedo then MessageHint('Não há alterações desfeitas para refazer.')
+      else MessageHint('Não há alterações da IA para desfazer.');
+      Exit;
+    end;
+    { Grava as abas antes: o desfazer trabalha no disco. }
+    CommandSaveAll(nil);
+    Listing := '';
+    for I := 0 to Files.Count - 1 do
+      if I < 15 then Listing := Listing + LineEnding + '  ' + Files[I];
+    if Files.Count > 15 then
+      Listing := Listing + LineEnding + Format('  ... e mais %d arquivo(s)',
+        [Files.Count - 15]);
+    if MessageDlg(Verb + ' alterações da IA',
+      Verb + ' o pedido "' + LabelText + '"?' + LineEnding +
+      'Arquivos afetados:' + Listing + LineEnding + LineEnding +
+      'Arquivos criados pela IA serão apagados e os alterados voltam ao ' +
+      'conteúdo anterior. Alterações em bancos de dados, programas ' +
+      'instalados e servidores remotos não são desfeitas.',
+      mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+    if ARedo then OK := MNoteAIBackupRedoLast(Restored, LabelText, ErrorText)
+    else OK := MNoteAIBackupUndoLast(Restored, LabelText, ErrorText);
+    for I := 0 to Restored.Count - 1 do
+      ReloadReplacedSearchFile(Restored[I]);
+    if FSolutionExplorer <> nil then FSolutionExplorer.Refresh;
+    if FFilesPanel <> nil then FFilesPanel.Refresh;
+    AITraceLog(atlDecision, 'main.ApplyAIRestore', Verb + ' alterações da IA',
+      Format('%s • %d arquivo(s) • ok: %s', [LabelText, Restored.Count,
+        AITraceBool(OK)]), Restored.Text + ErrorText);
+    if OK then
+      MessageHint(Format('%s concluído: %d arquivo(s).', [Verb, Restored.Count]))
+    else
+      MessageDlg(Verb + ' alterações da IA', ErrorText, mtWarning, [mbOK], 0);
+  finally
+    Restored.Free;
+    Files.Free;
+  end;
+end;
+
+procedure TfrmMNote.CommandAIUndoChanges(Sender: TObject);
+begin
+  ApplyAIRestore(False);
+end;
+
+procedure TfrmMNote.CommandAIRedoChanges(Sender: TObject);
+begin
+  ApplyAIRestore(True);
 end;
 
 procedure TfrmMNote.CommandAIProfiles(Sender: TObject);
@@ -2433,8 +2726,705 @@ begin
 end;
 
 procedure TfrmMNote.AIStateChanged(Sender: TObject; AState: TMNoteAIState);
+var
+  Working: Boolean;
 begin
   if FIDEShell <> nil then FIDEShell.SetAIState(MNoteAIStateName(AState));
+  Working := AState in [aisPreparing, aisSending, aisReceiving];
+  if FAIStopButton <> nil then
+  begin
+    FAIStopButton.Enabled := Working;
+    if Working then FAIStopButton.Caption := '■ Parar'
+    else FAIStopButton.Caption := 'Parar';
+  end;
+  if FAIStopItem <> nil then FAIStopItem.Enabled := Working;
+end;
+
+function AIJSONString(AObject: TJSONObject; const AName,
+  ADefault: string): string;
+var
+  Value: TJSONData;
+begin
+  Result := ADefault;
+  if AObject = nil then Exit;
+  Value := AObject.Find(AName);
+  if (Value <> nil) and (Value.JSONType in [jtString, jtNumber]) then
+    Result := Value.AsString;
+end;
+
+function AIPascalIdentifier(const AName: string): string;
+var
+  C: Char;
+begin
+  Result := '';
+  for C in AName do
+    if C in ['a'..'z', 'A'..'Z', '0'..'9', '_'] then Result := Result + C
+    else if (C in [' ', '-', '.']) and (Result <> '') and
+      (Result[Length(Result)] <> '_') then Result := Result + '_';
+  if Result = '' then Result := 'Projeto';
+  if Result[1] in ['0'..'9'] then Result := 'P' + Result;
+end;
+
+function AIOptionsText(AParams: TJSONObject): string;
+var
+  Options: TJSONData;
+  I: Integer;
+begin
+  Result := '';
+  Options := AParams.Find('options');
+  if not (Options is TJSONArray) then Exit;
+  for I := 0 to TJSONArray(Options).Count - 1 do
+    Result := Result + LineEnding + Format('  %d) %s',
+      [I + 1, TJSONArray(Options).Items[I].AsString]);
+  if Result <> '' then
+    Result := LineEnding + 'Opções:' + Result;
+end;
+
+function AISaveText(const AFileName, AText: string): Boolean;
+var
+  Lines: TStringList;
+begin
+  Result := False;
+  MNoteAIBackupDirectory(ExtractFileDir(AFileName));
+  MNoteAIBackupFile(AFileName);
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AText;
+    try
+      Lines.SaveToFile(AFileName);
+      Result := True;
+    except
+      Result := False;
+    end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+function AILazarusProjectXML(const AName: string; AGui: Boolean): string;
+begin
+  Result :=
+    '<?xml version="1.0" encoding="UTF-8"?>' + LineEnding +
+    '<CONFIG>' + LineEnding +
+    '  <ProjectOptions>' + LineEnding +
+    '    <Version Value="11"/>' + LineEnding +
+    '    <General>' + LineEnding +
+    '      <SessionStorage Value="InProjectDir"/>' + LineEnding +
+    '      <Title Value="' + AName + '"/>' + LineEnding +
+    '      <UseAppBundle Value="False"/>' + LineEnding +
+    '    </General>' + LineEnding +
+    '    <BuildModes Count="1">' + LineEnding +
+    '      <Item1 Name="Default" Default="True"/>' + LineEnding +
+    '    </BuildModes>' + LineEnding +
+    '    <PublishOptions>' + LineEnding +
+    '      <Version Value="2"/>' + LineEnding +
+    '    </PublishOptions>' + LineEnding +
+    '    <RunParams>' + LineEnding +
+    '      <FormatVersion Value="2"/>' + LineEnding +
+    '    </RunParams>' + LineEnding;
+  if AGui then
+    Result := Result +
+      '    <RequiredPackages Count="1">' + LineEnding +
+      '      <Item1>' + LineEnding +
+      '        <PackageName Value="LCL"/>' + LineEnding +
+      '      </Item1>' + LineEnding +
+      '    </RequiredPackages>' + LineEnding +
+      '    <Units Count="2">' + LineEnding +
+      '      <Unit0>' + LineEnding +
+      '        <Filename Value="' + AName + '.lpr"/>' + LineEnding +
+      '        <IsPartOfProject Value="True"/>' + LineEnding +
+      '      </Unit0>' + LineEnding +
+      '      <Unit1>' + LineEnding +
+      '        <Filename Value="unit1.pas"/>' + LineEnding +
+      '        <IsPartOfProject Value="True"/>' + LineEnding +
+      '        <ComponentName Value="Form1"/>' + LineEnding +
+      '        <HasResources Value="True"/>' + LineEnding +
+      '        <ResourceBaseClass Value="Form"/>' + LineEnding +
+      '        <UnitName Value="Unit1"/>' + LineEnding +
+      '      </Unit1>' + LineEnding +
+      '    </Units>' + LineEnding
+  else
+    Result := Result +
+      '    <Units Count="1">' + LineEnding +
+      '      <Unit0>' + LineEnding +
+      '        <Filename Value="' + AName + '.lpr"/>' + LineEnding +
+      '        <IsPartOfProject Value="True"/>' + LineEnding +
+      '      </Unit0>' + LineEnding +
+      '    </Units>' + LineEnding;
+  Result := Result +
+    '  </ProjectOptions>' + LineEnding +
+    '  <CompilerOptions>' + LineEnding +
+    '    <Version Value="11"/>' + LineEnding +
+    '    <Target>' + LineEnding +
+    '      <Filename Value="' + AName + '"/>' + LineEnding +
+    '    </Target>' + LineEnding +
+    '    <SearchPaths>' + LineEnding +
+    '      <IncludeFiles Value="$(ProjOutDir)"/>' + LineEnding +
+    '      <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)"/>' + LineEnding +
+    '    </SearchPaths>' + LineEnding;
+  if AGui then
+    Result := Result +
+      '    <Linking>' + LineEnding +
+      '      <Options>' + LineEnding +
+      '        <Win32>' + LineEnding +
+      '          <GraphicApplication Value="True"/>' + LineEnding +
+      '        </Win32>' + LineEnding +
+      '      </Options>' + LineEnding +
+      '    </Linking>' + LineEnding;
+  Result := Result +
+    '  </CompilerOptions>' + LineEnding +
+    '</CONFIG>' + LineEnding;
+end;
+
+function TfrmMNote.AICreateProject(AParams: TJSONObject;
+  AResult: TJSONObject; out AError: string): Boolean;
+var
+  ProjectName, Location, Description, Template, Ident, Root: string;
+  Context: TMNoteProjectContext;
+  Files: TJSONArray;
+
+  procedure AddFile(const ARelative, AText: string);
+  begin
+    if AISaveText(IncludeTrailingPathDelimiter(Root) + ARelative, AText) then
+      Files.Add(ARelative);
+  end;
+
+begin
+  Result := False;
+  AError := '';
+  ProjectName := Trim(AIJSONString(AParams, 'name', ''));
+  if ProjectName = '' then
+  begin
+    AError := 'name é obrigatório.';
+    Exit;
+  end;
+  Location := Trim(AIJSONString(AParams, 'location', ''));
+  if (Location = '') or (not DirectoryExists(Location)) or
+    (AIJSONString(AParams, 'ask_location', '') = 'true') then
+  begin
+    { O usuário escolhe onde gravar quando a IA não informou uma pasta
+      válida (modelos pequenos costumam inventar caminhos). }
+    Location := AIWorkFolder;
+    if not SelectDirectory('Onde criar o projeto "' + ProjectName + '"?',
+      Location, Location) then
+    begin
+      AError := 'O usuário cancelou a escolha da pasta do projeto.';
+      Exit;
+    end;
+  end;
+  if Location = '' then
+  begin
+    if (FSetMain <> nil) and DirectoryExists(FSetMain.Defaultfolder) then
+      Location := FSetMain.Defaultfolder
+    else if (FProjectContext <> nil) and FProjectContext.IsOpen then
+      Location := ExtractFileDir(ExcludeTrailingPathDelimiter(
+        FProjectContext.RootPath))
+    else
+      Location := GetUserDir;
+  end;
+  if not DirectoryExists(Location) then
+  begin
+    AError := 'A pasta de localização não existe: ' + Location;
+    Exit;
+  end;
+  Description := AIJSONString(AParams, 'description', '');
+  Template := LowerCase(Trim(AIJSONString(AParams, 'template', 'empty')));
+  Context := TMNoteProjectContext.Create;
+  try
+    MNoteAIBackupDirectory(IncludeTrailingPathDelimiter(Location) + ProjectName);
+    if not Context.CreateNew(Location, ProjectName, Description, True) then
+    begin
+      AError := Context.LastError;
+      Exit;
+    end;
+    Root := Context.RootPath;
+    Files := TJSONArray.Create;
+    Files.Add(ExtractFileName(Context.ProjectFile));
+    Ident := AIPascalIdentifier(ProjectName);
+    if Template = 'lazarus_console' then
+    begin
+      AddFile(Ident + '.lpi', AILazarusProjectXML(Ident, False));
+      AddFile(Ident + '.lpr',
+        'program ' + Ident + ';' + LineEnding + LineEnding +
+        '{$mode objfpc}{$H+}' + LineEnding + LineEnding +
+        'uses' + LineEnding + '  {$IFDEF UNIX}cthreads,{$ENDIF}' + LineEnding +
+        '  Classes, SysUtils;' + LineEnding + LineEnding +
+        'begin' + LineEnding + '  WriteLn(''' + Ident + ''');' + LineEnding +
+        'end.' + LineEnding);
+    end
+    else if Template = 'lazarus_gui' then
+    begin
+      AddFile(Ident + '.lpi', AILazarusProjectXML(Ident, True));
+      AddFile(Ident + '.lpr',
+        'program ' + Ident + ';' + LineEnding + LineEnding +
+        '{$mode objfpc}{$H+}' + LineEnding + LineEnding +
+        'uses' + LineEnding + '  {$IFDEF UNIX}cthreads,{$ENDIF}' + LineEnding +
+        '  Interfaces, Forms, unit1;' + LineEnding + LineEnding +
+        'begin' + LineEnding +
+        '  RequireDerivedFormResource := True;' + LineEnding +
+        '  Application.Initialize;' + LineEnding +
+        '  Application.CreateForm(TForm1, Form1);' + LineEnding +
+        '  Application.Run;' + LineEnding + 'end.' + LineEnding);
+      AddFile('unit1.pas',
+        'unit Unit1;' + LineEnding + LineEnding +
+        '{$mode objfpc}{$H+}' + LineEnding + LineEnding +
+        'interface' + LineEnding + LineEnding +
+        'uses' + LineEnding +
+        '  Classes, SysUtils, Forms, Controls, Graphics, Dialogs;' + LineEnding +
+        LineEnding + 'type' + LineEnding +
+        '  TForm1 = class(TForm)' + LineEnding + '  private' + LineEnding +
+        '  public' + LineEnding + '  end;' + LineEnding + LineEnding +
+        'var' + LineEnding + '  Form1: TForm1;' + LineEnding + LineEnding +
+        'implementation' + LineEnding + LineEnding + '{$R *.lfm}' + LineEnding +
+        LineEnding + 'end.' + LineEnding);
+      AddFile('unit1.lfm',
+        'object Form1: TForm1' + LineEnding + '  Left = 300' + LineEnding +
+        '  Height = 400' + LineEnding + '  Top = 200' + LineEnding +
+        '  Width = 600' + LineEnding + '  Caption = ''' + Ident + '''' +
+        LineEnding + 'end' + LineEnding);
+    end
+    else if Template = 'python' then
+    begin
+      AddFile('main.py', 'def main():' + LineEnding + '    print("' + Ident +
+        '")' + LineEnding + LineEnding + LineEnding +
+        'if __name__ == "__main__":' + LineEnding + '    main()' + LineEnding);
+      ForceDirectories(IncludeTrailingPathDelimiter(Root) + '.mnote');
+      AddFile('.mnote' + PathDelim + 'build.json',
+        '{"active":"default","profiles":{"default":{"executable":"python",' +
+        '"working_directory":".","build_arguments":["-m","compileall","-q","."],' +
+        '"rebuild_arguments":["-m","compileall","-f","-q","."]}}}');
+    end
+    else if (Template <> '') and (Template <> 'empty') then
+    begin
+      AError := 'template desconhecido: ' + Template +
+        ' (use empty, lazarus_console, lazarus_gui ou python).';
+      Exit;
+    end;
+    if not ActivateProject(Context.ProjectFile, True) then
+    begin
+      AError := 'Projeto criado em ' + Root + ', mas não pôde ser ativado.';
+      Exit;
+    end;
+    AResult.Add('name', ProjectName);
+    AResult.Add('root', Root);
+    AResult.Add('project_file', Context.ProjectFile);
+    AResult.Add('template', Template);
+    AResult.Add('files', Files);
+    Result := True;
+  finally
+    Context.Free;
+  end;
+end;
+
+function TfrmMNote.AIProjectInfo: TJSONObject;
+var
+  OpenFiles: TJSONArray;
+  I: Integer;
+  PageItem: TItem;
+  FullName: string;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('open', (FProjectContext <> nil) and FProjectContext.IsOpen);
+  if (FProjectContext <> nil) and FProjectContext.IsOpen then
+  begin
+    Result.Add('name', FProjectContext.DisplayName);
+    Result.Add('root', FProjectContext.RootPath);
+    Result.Add('project_file', FProjectContext.ProjectFile);
+    Result.Add('kind', MNoteProjectKindName(FProjectContext.Kind));
+  end;
+  if (FSetMain <> nil) then Result.Add('default_folder', FSetMain.Defaultfolder);
+  OpenFiles := TJSONArray.Create;
+  for I := 0 to pgMain.PageCount - 1 do
+  begin
+    PageItem := TItem(pgMain.Pages[I].Tag);
+    if (PageItem = nil) or (Trim(PageItem.FileName) = '') then Continue;
+    FullName := IncludeTrailingPathDelimiter(PageItem.DirName) + PageItem.FileName;
+    OpenFiles.Add(FullName);
+    if pgMain.Pages[I] = pgMain.ActivePage then
+      Result.Add('active_file', FullName);
+  end;
+  Result.Add('open_files', OpenFiles);
+  if (FTasksPanel <> nil) and FTasksPanel.AIHasProject then
+    Result.Add('tasks_count', FTasksPanel.Service.Tasks.Count)
+  else
+    Result.Add('tasks_count', 0);
+end;
+
+function TfrmMNote.AIIDECommand(Sender: TObject; const ACommand,
+  AParametersJSON: string; out AResultJSON, AError: string): Boolean;
+var
+  Data: TJSONData;
+  Params, Output, Task: TJSONObject;
+  FileName: string;
+  Line: Integer;
+  Tasks: TJSONArray;
+begin
+  Result := False;
+  AResultJSON := '';
+  AError := '';
+  Data := nil;
+  Output := TJSONObject.Create;
+  try
+    try
+      if Trim(AParametersJSON) <> '' then Data := GetJSON(AParametersJSON);
+      if Data is TJSONObject then Params := TJSONObject(Data)
+      else Params := TJSONObject.Create;
+      try
+        FileName := AIJSONString(Params, 'path', '');
+        if SameText(ACommand, 'OpenFile') or SameText(ACommand, 'OpenInEditor') then
+        begin
+          if not FileExists(FileName) then
+          begin
+            AError := 'Arquivo não encontrado: ' + FileName;
+            Exit;
+          end;
+          OpenPaletteFile(FileName);
+          Line := StrToIntDef(AIJSONString(Params, 'line', '0'), 0);
+          if Line > 0 then NavigateSearchResult(FileName, Line, 1, 0);
+          Output.Add('opened', FileName);
+          Result := True;
+        end
+        else if SameText(ACommand, 'FileChanged') then
+        begin
+          ReloadReplacedSearchFile(FileName);
+          if (Params.Find('open') <> nil) and (Params.Find('open').JSONType = jtBoolean) and
+            Params.Booleans['open'] and FileExists(FileName) then
+            OpenPaletteFile(FileName);
+          if FSolutionExplorer <> nil then FSolutionExplorer.Refresh;
+          if FFilesPanel <> nil then FFilesPanel.Refresh;
+          Output.Add('path', FileName);
+          Result := True;
+        end
+        else if SameText(ACommand, 'BuildFinished') then
+        begin
+          if FOutputPanel <> nil then
+            FOutputPanel.Add(mocBuild, LineEnding + '[IA] ' +
+              AIJSONString(Params, 'output', '') + LineEnding);
+          if FProblemsPanel <> nil then
+            FProblemsPanel.ParseBuildOutput(AIJSONString(Params, 'output', ''),
+              'Build (IA)');
+          Result := True;
+        end
+        else if SameText(ACommand, 'ProjectInfo') then
+        begin
+          FreeAndNil(Output);
+          Output := AIProjectInfo;
+          Result := True;
+        end
+        else if SameText(ACommand, 'CreateProject') then
+          Result := AICreateProject(Params, Output, AError)
+        else if SameText(ACommand, 'ListTasks') then
+        begin
+          if (FTasksPanel = nil) or not FTasksPanel.AIHasProject then
+          begin
+            AError := 'Nenhum projeto MNote2 aberto.';
+            Exit;
+          end;
+          Tasks := FTasksPanel.AIListTasks(AIJSONString(Params, 'status', ''),
+            StrToIntDef(AIJSONString(Params, 'max_results', '200'), 200));
+          Output.Add('count', Tasks.Count);
+          Output.Add('tasks', Tasks);
+          Result := True;
+        end
+        else if SameText(ACommand, 'CreateTask') then
+        begin
+          if FTasksPanel = nil then
+          begin
+            AError := 'Painel de tarefas indisponível.';
+            Exit;
+          end;
+          Result := FTasksPanel.AICreateTask(Params, Task, AError);
+          if Result then
+          begin
+            Output.Add('id', Task.Get('id', ''));
+            Output.Add('wbs', Task.Get('wbs', ''));
+            Output.Add('level', Task.Get('level', 1));
+            Output.Add('title', Task.Get('title', ''));
+            if FIDEShell <> nil then FIDEShell.ShowToolWindow(twkTasks);
+          end;
+        end
+        else if SameText(ACommand, 'SaveAll') then
+        begin
+          CommandSaveAll(nil);
+          Output.Add('saved_tabs', pgMain.PageCount);
+          if (FTasksPanel <> nil) and FTasksPanel.AIHasProject then
+            Output.Add('project_saved', FTasksPanel.Service.Save);
+          Result := True;
+        end
+        else if SameText(ACommand, 'SaveProject') then
+        begin
+          if (FTasksPanel = nil) or (FProjectContext = nil) or
+            not FProjectContext.IsOpen then
+            AError := 'Nenhum projeto aberto.'
+          else if not FTasksPanel.Service.Save then
+            AError := FTasksPanel.Service.LastError
+          else
+          begin
+            Output.Add('saved', True);
+            Result := True;
+          end;
+        end
+        else if SameText(ACommand, 'OpenProject') then
+        begin
+          FileName := AIJSONString(Params, 'project_path', '');
+          if (FileName = '') or not (FileExists(FileName) or
+            DirectoryExists(FileName)) then
+            AError := 'Projeto não encontrado: ' + FileName
+          else if not ActivateProject(FileName, True) then
+            AError := 'Não foi possível abrir o projeto: ' + FileName
+          else
+          begin
+            FreeAndNil(Output);
+            Output := AIProjectInfo;
+            Result := True;
+          end;
+        end
+        else if SameText(ACommand, 'ChooseFolder') then
+        begin
+          FileName := AIJSONString(Params, 'initial_dir', '');
+          if (FileName = '') or not DirectoryExists(FileName) then
+            FileName := AIWorkFolder;
+          if SelectDirectory(AIJSONString(Params, 'title', 'Escolha uma pasta'),
+            FileName, FileName) then
+          begin
+            Output.Add('path', FileName);
+            Result := True;
+          end
+          else AError := 'O usuário cancelou a escolha da pasta.';
+        end
+        else if SameText(ACommand, 'AskUser') then
+        begin
+          FileName := AIJSONString(Params, 'default', '');
+          if InputQuery('Pergunta da IA', AIJSONString(Params, 'question',
+            'A IA precisa de uma informação:') + AIOptionsText(Params),
+            FileName) then
+          begin
+            Output.Add('answer', FileName);
+            Result := True;
+          end
+          else AError := 'O usuário não respondeu (cancelou).';
+        end
+        else if SameText(ACommand, 'ReadHistory') then
+          Result := AIReadHistory(Params, Output, AError)
+        else if SameText(ACommand, 'ReadOutput') then
+          Result := AIReadOutput(Params, Output, AError)
+        else if SameText(ACommand, 'DBChart') then
+          Result := AIShowChart(Params, Output, AError)
+        else if SameText(ACommand, 'GenerateDBDictionary') then
+        begin
+          if (frmmquery2 = nil) or not (frmmquery2.zconpost.Connected or
+            frmmquery2.zconsqlite.Connected) then
+            AError := 'Nenhuma conexão PostgreSQL/SQLite ativa no MQuery2.'
+          else
+          begin
+            GenerateDataDictionary(nil);
+            if (FDBDictionaryPanel <> nil) and
+              (Trim(FDBDictionaryPanel.Service.AsJSON) <> '') then
+            begin
+              MNoteAI.StoreDatabaseDictionaryFromAgent(
+                FDBDictionaryPanel.Service.AsJSON);
+              Output.Add('generated', True);
+              Result := True;
+            end
+            else AError := 'O dicionário não pôde ser gerado pela conexão do MQuery2.';
+          end;
+        end
+        else if SameText(ACommand, 'DBDictionaryReady') then
+        begin
+          MNoteAI.StoreDatabaseDictionaryFromAgent(AIJSONString(Params, 'json', ''));
+          if (Params.Find('open_in_editor') <> nil) and
+            (Params.Find('open_in_editor').JSONType = jtBoolean) and
+            Params.Booleans['open_in_editor'] then
+          begin
+            FileName := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) +
+              'dicionario_ia.md';
+            ForceDirectories(ExtractFileDir(FileName));
+            AISaveText(FileName, AIJSONString(Params, 'markdown', ''));
+            OpenGeneratedFile(FileName);
+          end;
+          Result := True;
+        end
+        else if SameText(ACommand, 'OpenDBDictionary') then
+        begin
+          OpenDatabaseDictionaryTab;
+          Result := True;
+        end
+        else if SameText(ACommand, 'UpdateTask') then
+        begin
+          if FTasksPanel = nil then
+          begin
+            AError := 'Painel de tarefas indisponível.';
+            Exit;
+          end;
+          Result := FTasksPanel.AIUpdateTask(Params, Task, AError);
+          if Result then
+          begin
+            Output.Add('id', Task.Get('id', ''));
+            Output.Add('status', Task.Get('status', ''));
+            Output.Add('progress_percent', Task.Get('progress_percent', 0));
+          end;
+        end
+        else
+          AError := 'Comando de IDE desconhecido: ' + ACommand;
+      finally
+        if Params <> Data then Params.Free;
+      end;
+    except
+      on E: Exception do
+      begin
+        Result := False;
+        AError := ACommand + ': ' + E.Message;
+      end;
+    end;
+    if Result and (Output <> nil) then AResultJSON := Output.AsJSON;
+  finally
+    Output.Free;
+    Data.Free;
+  end;
+end;
+
+procedure TfrmMNote.AIChartFormClose(Sender: TObject;
+  var CloseAction: TCloseAction);
+begin
+  CloseAction := caFree;
+end;
+
+function TfrmMNote.AIShowChart(AParams, AOutput: TJSONObject;
+  out AError: string): Boolean;
+var
+  Conn: TZConnection;
+  Query: TZQuery;
+  ChartForm: TForm;
+  Chart: TQueryChartPanel;
+  Profile, SQL, Title, SavePath: string;
+  FieldsOK: Boolean;
+begin
+  Result := False;
+  AError := '';
+  SQL := AIJSONString(AParams, 'sql', '');
+  if not MNoteAIDBIsReadOnlySQL(SQL) then
+  begin
+    AError := 'DBChart exige uma consulta de leitura (SELECT/WITH).';
+    Exit;
+  end;
+  Conn := TZConnection(MNoteAIDBOpenConnection(AParams, Profile, AError));
+  if Conn = nil then Exit;
+  Title := AIJSONString(AParams, 'title', '');
+  if Title = '' then Title := 'Gráfico da IA';
+  ChartForm := TForm.CreateNew(Self);
+  try
+    ChartForm.InsertComponent(Conn);
+    ChartForm.Caption := Title + ' — ' + Profile;
+    ChartForm.Width := 960;
+    ChartForm.Height := 620;
+    ChartForm.Position := poMainFormCenter;
+    ChartForm.OnClose := @AIChartFormClose;
+    Query := TZQuery.Create(ChartForm);
+    Query.Connection := Conn;
+    Query.SQL.Text := SQL;
+    Query.Open;
+    Chart := TQueryChartPanel.Create(ChartForm);
+    Chart.Parent := ChartForm;
+    Chart.Align := alClient;
+    ChartForm.Show;
+    Chart.LoadFromDataSet(Query, Title, SQL);
+    FieldsOK := Chart.ConfigureChart(AIJSONString(AParams, 'chart_type', ''),
+      AIJSONString(AParams, 'category', ''), AIJSONString(AParams, 'value', ''),
+      AIJSONString(AParams, 'aggregate', ''), False);
+    Application.ProcessMessages;
+    AOutput.Add('shown', True);
+    AOutput.Add('rows', Query.RecordCount);
+    if not FieldsOK then
+      AOutput.Add('warning', 'category/value não encontrados; o gráfico usou as colunas automáticas.');
+    SavePath := AIJSONString(AParams, 'save_path', '');
+    if SavePath <> '' then
+    begin
+      if Chart.SaveToPNG(SavePath) then AOutput.Add('saved_png', SavePath)
+      else AOutput.Add('saved_png', '');
+    end;
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      AError := 'Falha ao gerar o gráfico: ' + E.Message;
+      ChartForm.Free;
+    end;
+  end;
+end;
+
+function TfrmMNote.AIReadHistory(AParams, AOutput: TJSONObject;
+  out AError: string): Boolean;
+var
+  Kind, HistText: string;
+  MaxChars: Integer;
+
+  function Tail(const AText: string): string;
+  begin
+    if Length(AText) > MaxChars then
+      Result := Copy(AText, Length(AText) - MaxChars + 1, MaxChars)
+    else Result := AText;
+  end;
+begin
+  AError := '';
+  Kind := LowerCase(AIJSONString(AParams, 'kind', ''));
+  MaxChars := StrToIntDef(AIJSONString(AParams, 'max_chars', '12000'), 12000);
+  if (MaxChars < 200) or (MaxChars > 20000) then MaxChars := 12000;
+  if (Kind = '') or (Kind = 'questions') then
+  begin
+    if mequestion <> nil then HistText := mequestion.Lines.Text else HistText := '';
+    AOutput.Add('questions', Tail(HistText));
+  end;
+  if (Kind = '') or (Kind = 'chat') then
+  begin
+    if meChatHist <> nil then HistText := meChatHist.Lines.Text else HistText := '';
+    AOutput.Add('chat', Tail(HistText));
+  end;
+  if (Kind = '') or (Kind = 'session') then
+    AOutput.Add('session', Tail(MNoteAI.Session.AsJSON));
+  Result := True;
+end;
+
+function TfrmMNote.AIReadOutput(AParams, AOutput: TJSONObject;
+  out AError: string): Boolean;
+var
+  ChannelText, OutText: string;
+  Channel, Found: TMNoteOutputChannel;
+  Known: Boolean;
+  TailChars: Integer;
+begin
+  Result := False;
+  AError := '';
+  if FOutputPanel = nil then
+  begin
+    AError := 'Painel Output indisponível.';
+    Exit;
+  end;
+  ChannelText := LowerCase(Trim(AIJSONString(AParams, 'channel', 'build')));
+  if ChannelText = '' then ChannelText := 'build';
+  Known := False;
+  Found := mocBuild;
+  for Channel := Low(TMNoteOutputChannel) to High(TMNoteOutputChannel) do
+    if SameText(TMNoteOutputModel.ChannelName(Channel), ChannelText) then
+    begin
+      Found := Channel;
+      Known := True;
+    end;
+  if not Known then
+  begin
+    AError := 'Canal desconhecido: ' + ChannelText +
+      ' (use build, ai, search, database, python, agent ou log).';
+    Exit;
+  end;
+  TailChars := StrToIntDef(AIJSONString(AParams, 'tail', '12000'), 12000);
+  if (TailChars < 200) or (TailChars > 20000) then TailChars := 12000;
+  OutText := FOutputPanel.Model.TextOf(Found);
+  if Length(OutText) > TailChars then
+    OutText := Copy(OutText, Length(OutText) - TailChars + 1, TailChars);
+  AOutput.Add('channel', TMNoteOutputModel.ChannelName(Found));
+  AOutput.Add('text', OutText);
+  if (Found = mocBuild) and (FProblemsPanel <> nil) then
+    AOutput.Add('hint', 'Use BuildDiagnostics para erros estruturados (arquivo/linha).');
+  Result := True;
 end;
 
 function TfrmMNote.ConfirmAIAction(Sender: TObject;
@@ -2442,6 +3432,9 @@ function TfrmMNote.ConfirmAIAction(Sender: TObject;
   out AReason: string): Boolean;
 var
   Details: string;
+  Masked: TJSONObject;
+  Buttons: TMsgDlgButtons;
+  Warning: string;
 begin
   AReason := '';
   if ADescriptor = nil then
@@ -2449,14 +3442,61 @@ begin
     AReason := 'A ação solicitada não possui descritor válido.';
     Exit(False);
   end;
-  if AParameters <> nil then Details := AParameters.FormatJSON
+  if AParameters <> nil then
+  begin
+    Masked := TJSONObject(AParameters.Clone);
+    try
+      if Masked.IndexOfName('password') >= 0 then
+        Masked.Strings['password'] := '********';
+      Details := Masked.FormatJSON;
+    finally
+      Masked.Free;
+    end;
+  end
   else Details := '{}';
-  Result := MessageDlg('Confirmar ação da IA',
+  if FAIAutoApprove and not ADescriptor.AlwaysConfirm then
+  begin
+    AITraceLog(atlDecision, 'main.ConfirmAIAction', 'Aprovação automática',
+      ADescriptor.Name + ' aprovada por "Sim para todos" deste pedido.');
+    Exit(True);
+  end;
+  if Length(Details) > 1500 then
+    Details := Copy(Details, 1, 1500) + LineEnding + '... (conteúdo resumido)';
+  if ADescriptor.AlwaysConfirm then
+  begin
+    { Sistema operacional, servidores remotos e SQL que altera dados:
+      confirmação individual, sem "Sim para todos". }
+    Buttons := [mbYes, mbNo];
+    Warning := 'ATENÇÃO: esta ação altera o sistema, um servidor ou um banco ' +
+      'de dados e sempre pede confirmação.';
+  end
+  else
+  begin
+    Buttons := [mbYes, mbYesToAll, mbNo];
+    Warning := '("Sim para todos" aprova as próximas ações até o fim deste pedido.)';
+  end;
+  case MessageDlg('Confirmar ação da IA',
     'A IA solicitou a ação real "' + ADescriptor.Name + '".' +
     LineEnding + 'Efeito: ' + MNoteAIActionEffectName(ADescriptor.Effect) +
     LineEnding + 'Parâmetros:' + LineEnding + Details + LineEnding +
-    LineEnding + 'Deseja executar?', mtConfirmation, [mbYes, mbNo], 0) = mrYes;
+    LineEnding + 'Deseja executar?' + LineEnding + Warning,
+    mtConfirmation, Buttons, 0) of
+    mrYes: Result := True;
+    mrYesToAll:
+      begin
+        FAIAutoApprove := True;
+        Result := True;
+      end;
+  else
+    Result := False;
+  end;
   if not Result then AReason := 'A ação foi recusada pelo usuário.';
+  AITraceLog(atlDecision, 'main.ConfirmAIAction', 'Confirmação do usuário',
+    ADescriptor.Name + ' → aprovada: ' + AITraceBool(Result),
+    AITraceKV(['acao', ADescriptor.Name,
+      'efeito', MNoteAIActionEffectName(ADescriptor.Effect),
+      'aprovada', AITraceBool(Result)]) +
+    AITraceBlock('PARÂMETROS', Details));
 end;
 
 procedure TfrmMNote.AISessionChanged(Sender: TObject);
@@ -2486,7 +3526,23 @@ var
   GeneratedItem: TItem;
   PlanError, UnderstandingJSON, Questions: string;
   PlanReady: Boolean;
+  Destination: string;
+  TraceLevel: TMNoteAITraceLevel;
 begin
+  FAIAutoApprove := False;
+  if FPendingPlanGeneration then Destination := 'planejamento (Tasks)'
+  else if FPendingTaskExecution then Destination := 'execução de tarefa ' + FPendingTaskID
+  else if FPendingOrchestratorAction then Destination := 'orquestrador (' + FPendingOrchestratorKind + ')'
+  else if FPendingSQLGeneration then Destination := 'geração de SQL'
+  else if FPendingAIProposal then Destination := 'proposta de alteração (Changes)'
+  else Destination := 'diálogo';
+  if ASuccess then TraceLevel := atlResponse else TraceLevel := atlError;
+  AITraceLog(TraceLevel, 'main.AICompleted', 'Resposta entregue à interface',
+    'Sucesso: ' + AITraceBool(ASuccess) + ' • destino: ' + Destination +
+    ' • ' + AITraceShort(AResponse + AError, 120),
+    AITraceKV(['sucesso', AITraceBool(ASuccess), 'destino', Destination,
+      'pergunta', FPendingAIQuestion, 'erro', AError]) +
+    AITraceBlock('RESPOSTA FINAL', AResponse));
   ResponseText := AResponse;
   if (not ASuccess) and (Trim(ResponseText) = '') then ResponseText := AError;
   if Trim(ResponseText) = '' then
@@ -2632,6 +3688,23 @@ begin
       ASuccess := False;
     end;
   end;
+  if FPendingCodeActionActive then
+  begin
+    FPendingCodeActionActive := False;
+    if ASuccess and (FPendingCodeAction in [aicaSuggestImprovement,
+      aicaFindBugs]) and (Trim(AResponse) <> '') then
+    begin
+      FLastAISuggestion := AResponse;
+      FLastAISuggestionKind := FPendingCodeAction;
+      FLastAISuggestionFile := FPendingCodeFile;
+      PresentAIResponse(ResponseText, ASuccess);
+      Application.QueueAsyncCall(@OfferImplementSuggestion, 0);
+      Exit;
+    end;
+    if (FPendingCodeAction in [aicaApplyImprovement, aicaFixBugs]) and
+      (FPendingCodeFile <> '') and FileExists(FPendingCodeFile) then
+      ReloadReplacedSearchFile(FPendingCodeFile);
+  end;
   PresentAIResponse(ResponseText, ASuccess);
 end;
 
@@ -2641,21 +3714,32 @@ var
   CodeBlocks: TCodigo;
   CodeItem: TFonte;
   I: Integer;
+  CleanResponse: string;
+  IsDarkTheme: Boolean;
 begin
+  CleanResponse := UnwrapAIConversationalJSON(AResponse);
   if FOutputPanel <> nil then
-    FOutputPanel.SetText(mocAI, AResponse);
+    FOutputPanel.SetText(mocAI, CleanResponse);
   meChatHist.Lines.Add('');
   meChatHist.Lines.Add('Question: ' + FPendingAIQuestion);
-  meChatHist.Lines.Add('Response: ' + AResponse);
+  meChatHist.Lines.Add('Response: ' + CleanResponse);
   meDialog.Lines.Clear;
   meDialog.Lines.Add('Question: ' + FPendingAIQuestion);
-  meDialog.Lines.Add('Response: ' + AResponse);
+  meDialog.Lines.Add('Response: ' + CleanResponse);
+  if FDialogHtml <> nil then
+  begin
+    IsDarkTheme := (FSetMain <> nil) and
+      SameText(Trim(FSetMain.EditorTheme), 'Dark');
+    FDialogHtml.SetHtmlFromStr(
+      RenderAIDialogHTML(FPendingAIQuestion, CleanResponse, ASuccess, IsDarkTheme)
+    );
+  end;
   meCodes.Lines.Clear;
   if ASuccess then
   begin
     CodeBlocks := TCodigo.Create;
     try
-      CodeBlocks.AnalisaTexto(AResponse);
+      CodeBlocks.AnalisaTexto(CleanResponse);
       for I := 0 to CodeBlocks.Count - 1 do
       begin
         CodeItem := TFonte(CodeBlocks.Items[I]);
@@ -2666,7 +3750,7 @@ begin
       CodeBlocks.Free;
     end;
   end;
-  if FPendingAIInputWasVoice and ASuccess then SpeakAIResponse(AResponse);
+  if FPendingAIInputWasVoice and ASuccess then SpeakAIResponse(CleanResponse);
   edChat.Clear;
 end;
 
@@ -2867,6 +3951,78 @@ begin
   PageItem.syn.BlockEnd := Point(AColumn + ALength, ALine);
 end;
 
+function TfrmMNote.EnsureScriptConfigured(AKind: TMNoteScriptKind;
+  const ALabel: string; var APath: string): Boolean;
+var
+  ProjectRoot, OSName: string;
+  Target: TMNoteScriptTarget;
+  Detected: TMNoteDetectedScripts;
+begin
+  APath := Trim(APath);
+  if (APath <> '') and FileExists(APath) then
+    Exit(True);
+
+  if MessageDlg('Scripts',
+    Format('Script de %s não configurado.' + LineEnding +
+      'Deseja configurar automaticamente buscando no sistema operacional?', [ALabel]),
+    mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+    Exit(False);
+
+  ProjectRoot := '';
+  if not GetProjectSearchFolder(ProjectRoot) then
+  begin
+    if FSetMain <> nil then
+      ProjectRoot := FSetMain.Defaultfolder;
+  end;
+
+  if not PromptScriptTarget(Self, ProjectRoot, Target) then
+    Exit(False);
+
+  Detected := AutoDetectOSScripts(ProjectRoot, Target);
+  EnsureOpenSourceCompilerInstalled(Self, ProjectRoot, Target, Detected);
+
+  if FSetMain <> nil then
+  begin
+    if (Trim(FSetMain.Install) = '') and (Detected.InstallScript <> '') then
+      FSetMain.Install := Detected.InstallScript;
+    if (Trim(FSetMain.CleanScript) = '') and (Detected.CleanScript <> '') then
+      FSetMain.CleanScript := Detected.CleanScript;
+    if (Trim(FSetMain.RunScript) = '') and (Detected.RunScript <> '') then
+      FSetMain.RunScript := Detected.RunScript;
+    if (Trim(FSetMain.DebugScript) = '') and (Detected.DebugScript <> '') then
+      FSetMain.DebugScript := Detected.DebugScript;
+    if (Trim(FSetMain.Compile) = '') and (Detected.CompileScript <> '') then
+      FSetMain.Compile := Detected.CompileScript;
+    FSetMain.SalvaContexto(False);
+  end;
+
+  case AKind of
+    mskInstall: APath := Detected.InstallScript;
+    mskClean: APath := Detected.CleanScript;
+    mskRun: APath := Detected.RunScript;
+    mskDebug: APath := Detected.DebugScript;
+    mskCompile: APath := Detected.CompileScript;
+  end;
+
+  if (APath <> '') and FileExists(APath) then
+  begin
+    MessageHint(Format('Script de %s configurado: %s', [ALabel, APath]));
+    Exit(True);
+  end;
+
+  {$IFDEF WINDOWS}
+  OSName := 'Windows';
+  {$ELSE}
+  OSName := 'Linux';
+  {$ENDIF}
+  MessageDlg('Scripts',
+    Format('Não foi possível localizar automaticamente um script de %s para %s.' +
+      LineEnding + 'Selecione manualmente na tela de Scripts.', [ALabel, OSName]),
+    mtInformation, [mbOK], 0);
+  miScriptsConfigClick(Self);
+  Result := False;
+end;
+
 function TfrmMNote.GetProjectSearchFolder(out AFolder: string): Boolean;
 begin
   AFolder := '';
@@ -2903,7 +4059,9 @@ begin
   end;
   FSetMain.Project := FProjectContext.PreferredPath;
   FSetMain.Defaultfolder := FProjectContext.RootPath;
+  FSetMain.AddRecentProject(FProjectContext.PreferredPath);
   if APersist then FSetMain.SalvaContexto(False);
+  RefreshRecentProjectsMenu;
   RefreshProjectIntegration;
   Result := True;
 end;
@@ -3238,6 +4396,7 @@ var
    basePath : string;
    ProjectRoot, ProjectName: string;
    ChatMemoryTab: TTabSheet;
+   ChatLogTab: TTabSheet;
 begin
   LimpaEventosLog;
   RegistraEventosLog('========================================');
@@ -3275,6 +4434,8 @@ begin
   if (Trim(FSetMain.Project) <> '') and
     (not FProjectContext.Open(FSetMain.Project)) then
     FProjectContext.Close;
+  if FProjectContext.IsOpen then
+    FSetMain.AddRecentProject(FProjectContext.PreferredPath);
 
   FThemeService := TMNoteEditorThemeService.Create;
   InitializeCommands;
@@ -3288,6 +4449,15 @@ begin
   Splitter1.Visible := False;
   Splitter2.Visible := False;
   Splitter3.Visible := False;
+  if tsDialog <> nil then
+  begin
+    FDialogHtml := TIpHtmlPanel.Create(Self);
+    FDialogHtml.Parent := tsDialog;
+    FDialogHtml.Align := alClient;
+    FDialogHtml.DefaultFontSize := 10;
+    if meDialog <> nil then meDialog.Visible := False;
+  end;
+  InitializeQuestionsUI;
   FIDEShell := TMNoteIDEShell.Create(Self);
   FIDEShell.Initialize(Panel4, pnclient, pgMain, pnChatGPT2, pnInspector,
     lstFind, meResult, MainMenu1);
@@ -3321,12 +4491,36 @@ begin
   MNoteAI.OnCompleted := @AICompleted;
   MNoteAI.OnSessionChanged := @AISessionChanged;
   MNoteAI.OnActionConfirm := @ConfirmAIAction;
+  MNoteAI.OnIDECommand := @AIIDECommand;
+  FAIStopButton := TButton.Create(Self);
+  FAIStopButton.Parent := Panel3;
+  FAIStopButton.Align := alRight;
+  FAIStopButton.Width := 78;
+  FAIStopButton.Caption := 'Parar';
+  FAIStopButton.Hint := 'Interrompe o que a IA está fazendo (Pause)';
+  FAIStopButton.ShowHint := True;
+  FAIStopButton.Enabled := False;
+  FAIStopButton.OnClick := @CommandAIStop;
+  if FSetMain <> nil then
+  begin
+    MNoteAIDBSetDefaultLibrary('postgresql', FSetMain.DLLPostPath);
+    MNoteAIDBSetDefaultLibrary('mysql', FSetMain.DLLMyPath);
+    MNoteAIDBSetDefaultLibrary('mssql', FSetMain.DLLMSSQLPath);
+    MNoteAIDBSetDefaultLibrary('oracle', FSetMain.DLLOraclePath);
+  end;
   ChatMemoryTab := TTabSheet.Create(PageControl1);
   ChatMemoryTab.PageControl := PageControl1;
   ChatMemoryTab.Caption := 'Mapa de Memória';
   FChatMemoryMapPanel := TMNoteMemoryMapPanel.Create(Self);
   FChatMemoryMapPanel.Parent := ChatMemoryTab;
   FChatMemoryMapPanel.SetMemoryMap(MNoteAI.SessionMemory);
+  ChatLogTab := TTabSheet.Create(PageControl1);
+  ChatLogTab.PageControl := PageControl1;
+  ChatLogTab.Caption := 'Log';
+  FChatLogPanel := TMNoteAILogPanel.Create(Self);
+  FChatLogPanel.Parent := ChatLogTab;
+  AITraceLog(atlInfo, 'main.FormCreate', 'Log iniciado',
+    'Aba Log da IA criada; registrando o pipeline de IA desta sessão.');
   FCommandPalette := TMNoteCommandPalette.Create(Self);
   FCommandPalette.OnCollectFiles := @CollectPaletteFiles;
   FCommandPalette.OnOpenFile := @OpenPaletteFile;
@@ -3436,6 +4630,7 @@ begin
   ApplyThemeToAll;
   MNoteBuildProfessionalIcons(ImageList1);
   FIDEShell.ApplyIcons(ImageList1);
+  if FSolutionExplorer <> nil then FSolutionExplorer.ApplyIcons(ImageList1);
   if (MenuItem10 <> nil) and (MainMenu1 <> nil) and (MainMenu1.Items <> nil) then
   begin
     MainMenu1.Items.Remove(MenuItem10);
@@ -3775,6 +4970,7 @@ begin
 
   FreeAndNil(FPythonService);
   FreeAndNil(FChatMemoryMapPanel);
+  FreeAndNil(FChatLogPanel);
   FreeAndNil(FLanguageToolbar);
   FreeAndNil(FTasksPanel);
   FreeAndNil(FChangesPanel);
@@ -3791,6 +4987,8 @@ begin
   FreeAndNil(FComponentsLabPanel);
   FreeAndNil(FSolutionExplorer);
   FreeAndNil(FProjectContext);
+  FreeAndNil(FRecentProjectPaths);
+  FreeAndNil(FQuestionsTreePanel);
   FreeAndNil(FProblemsPanel);
   FreeAndNil(FOutputPanel);
   FreeAndNil(FAIMonitorPanel);
@@ -3968,6 +5166,116 @@ begin
   CommandProjectSave(Sender);
 end;
 
+procedure TfrmMNote.RefreshRecentProjectsMenu;
+var
+  I: Integer;
+  Item: TMenuItem;
+  ProjectPath: string;
+begin
+  if miRecentProjects = nil then Exit;
+
+  if FRecentProjectPaths = nil then
+    FRecentProjectPaths := TStringList.Create;
+
+  miRecentProjects.Clear;
+  FRecentProjectPaths.Clear;
+
+  if FSetMain <> nil then
+    FSetMain.GetRecentProjects(FRecentProjectPaths);
+
+  if FRecentProjectPaths.Count = 0 then
+  begin
+    Item := TMenuItem.Create(Self);
+    Item.Caption := MNoteTr('recent_projects_empty');
+    Item.Enabled := False;
+    miRecentProjects.Add(Item);
+    Exit;
+  end;
+
+  for I := 0 to FRecentProjectPaths.Count - 1 do
+  begin
+    ProjectPath := FRecentProjectPaths[I];
+    Item := TMenuItem.Create(Self);
+    Item.Caption := Format('&%d %s', [I + 1, ProjectPath]);
+    Item.Hint := ProjectPath;
+    Item.Tag := I;
+    Item.OnClick := @RecentProjectMenuClick;
+    miRecentProjects.Add(Item);
+  end;
+
+  Item := TMenuItem.Create(Self);
+  Item.Caption := '-';
+  miRecentProjects.Add(Item);
+
+  Item := TMenuItem.Create(Self);
+  Item.Caption := MNoteTr('clear_recent_projects');
+  Item.OnClick := @ClearRecentProjectsMenuClick;
+  miRecentProjects.Add(Item);
+end;
+
+procedure TfrmMNote.RecentProjectMenuClick(Sender: TObject);
+var
+  Idx: Integer;
+  TargetPath: string;
+begin
+  if not (Sender is TMenuItem) then Exit;
+  if FRecentProjectPaths = nil then Exit;
+  Idx := TMenuItem(Sender).Tag;
+  if (Idx < 0) or (Idx >= FRecentProjectPaths.Count) then Exit;
+  TargetPath := FRecentProjectPaths[Idx];
+  ActivateProject(TargetPath, True);
+end;
+
+procedure TfrmMNote.ClearRecentProjectsMenuClick(Sender: TObject);
+begin
+  if FSetMain <> nil then
+  begin
+    FSetMain.ClearRecentProjects;
+    FSetMain.SalvaContexto(False);
+  end;
+  RefreshRecentProjectsMenu;
+end;
+
+procedure TfrmMNote.InitializeQuestionsUI;
+begin
+  if tsQuestion = nil then Exit;
+  if mequestion <> nil then mequestion.Visible := False;
+  if FQuestionsTreePanel = nil then
+    FQuestionsTreePanel := TMNoteQuestionsTreePanel.Create(Self);
+  FQuestionsTreePanel.OnUseQuestion := @QuestionsTreeUse;
+  FQuestionsTreePanel.OnResendQuestion := @QuestionsTreeResend;
+  FQuestionsTreePanel.Initialize(tsQuestion);
+end;
+
+procedure TfrmMNote.AddQuestionToHistory(const AQuestion: string);
+var
+  ActiveFile: string;
+begin
+  ActiveFile := '';
+  if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+    ActiveFile := TItem(pgMain.ActivePage.Tag).FileName;
+  if FQuestionsTreePanel <> nil then
+  begin
+    FQuestionsTreePanel.AddQuestion(AQuestion, ActiveFile);
+    if mequestion <> nil then
+      FQuestionsTreePanel.GetFlatQuestions(mequestion.Lines);
+  end
+  else if mequestion <> nil then
+    mequestion.Lines.Add(AQuestion);
+end;
+
+procedure TfrmMNote.QuestionsTreeUse(Sender: TObject; const AQuestion: string);
+begin
+  edChat.Text := AQuestion;
+  if edChat.CanFocus then edChat.SetFocus;
+end;
+
+procedure TfrmMNote.QuestionsTreeResend(Sender: TObject; const AQuestion: string);
+begin
+  edChat.Text := AQuestion;
+  QuestionChat;
+end;
+
 procedure TfrmMNote.miIAThisSourceClick(Sender: TObject);
 begin
   AnalisaFonte();
@@ -4043,26 +5351,22 @@ var
 begin
      mnSalvarClick(self);
      filename := FSetMain.CleanScript;
-     if (filename <> '') then
+     if not EnsureScriptConfigured(mskClean, 'Limpeza (Clean)', filename) then
      begin
-       {$IFDEF WINDOWS}
-          if(Callprg(filename, '', Output)=true) then
-          begin
-               MessageHint('Clean script '+ filename);
-               meResult.Lines.Text:= Output;
-               pnResult.Visible:= true;
-          end
-          else
-          begin
-               MessageHint('fail clean script '+ filename);
-               pnResult.Visible:= false;
-          end;
-       {$ENDIF}
+       pnResult.Visible := false;
+       Exit;
+     end;
+
+     if(Callprg(filename, '', Output)=true) then
+     begin
+          MessageHint('Clean script '+ filename);
+          meResult.Lines.Text:= Output;
+          pnResult.Visible:= true;
      end
      else
      begin
-         MessageHint('Config clean need! '+ filename);
-         pnResult.Visible:= false;
+          MessageHint('fail clean script '+ filename);
+          pnResult.Visible:= false;
      end;
 end;
 
@@ -4092,15 +5396,23 @@ begin
     item := TItem(tb.Tag);
     IsPy := (item <> nil) and (
       (item.PythonCtrl <> nil) or
+      (item.ItemType = ti_PY) or
+      (LowerCase(ExtractFileExt(item.FileName)) = '.py') or
       (LowerCase(ExtractFileExt(item.Nome)) = '.py') or
       (LowerCase(ExtractFileExt(tb.Caption)) = '.py')
     );
     if IsPy then
     begin
-      if (Trim(item.Nome) <> '') and FileExists(item.Nome) then
+      if (Trim(item.FileName) <> '') and (Trim(item.DirName) <> '') then
+        ScriptPath := IncludeTrailingPathDelimiter(item.DirName) + item.FileName
+      else
+        ScriptPath := Trim(item.Nome);
+
+      if (ScriptPath <> '') and FileExists(ScriptPath) then
       begin
         mnSalvarClick(Self);
-        ScriptPath := item.Nome;
+        if (Trim(item.FileName) <> '') and (Trim(item.DirName) <> '') then
+          ScriptPath := IncludeTrailingPathDelimiter(item.DirName) + item.FileName;
       end
       else
       begin
@@ -4128,25 +5440,21 @@ begin
 
   mnSalvarClick(self);
   filename := FSetMain.DebugScript;
-  if (filename <> '') then
+  if not EnsureScriptConfigured(mskDebug, 'Depuração (Debug)', filename) then
   begin
-    {$IFDEF WINDOWS}
-    if (Callprg(filename, '', Output) = true) then
-    begin
-      MessageHint('Debug script ' + filename);
-      meResult.Lines.Text := Output;
-      pnResult.Visible := true;
-    end
-    else
-    begin
-      MessageHint('fail debug script ' + filename);
-      pnResult.Visible := false;
-    end;
-    {$ENDIF}
+    pnResult.Visible := false;
+    Exit;
+  end;
+
+  if (Callprg(filename, '', Output) = true) then
+  begin
+    MessageHint('Debug script ' + filename);
+    meResult.Lines.Text := Output;
+    pnResult.Visible := true;
   end
   else
   begin
-    MessageHint('Config Debug need! ' + filename);
+    MessageHint('fail debug script ' + filename);
     pnResult.Visible := false;
   end;
 end;
@@ -4192,26 +5500,22 @@ var
 begin
    mnSalvarClick(self);
    filename := FSetMain.Install;
-   if (filename <> '') then
+   if not EnsureScriptConfigured(mskInstall, 'Instalação (Install)', filename) then
    begin
-     {$IFDEF WINDOWS}
-        if(Callprg(filename, '', Output)=true) then
-        begin
-             MessageHint('Install script '+ filename);
-             meResult.Lines.Text:= Output;
-             pnResult.Visible:= true;
-        end
-        else
-        begin
-             MessageHint('fail Install script '+ filename);
-             pnResult.Visible:= false;
-        end;
-     {$ENDIF}
+     pnResult.Visible := false;
+     Exit;
+   end;
+
+   if(Callprg(filename, '', Output)=true) then
+   begin
+        MessageHint('Install script '+ filename);
+        meResult.Lines.Text:= Output;
+        pnResult.Visible:= true;
    end
    else
    begin
-       MessageHint('Config Install need! '+ filename);
-       pnResult.Visible:= false;
+        MessageHint('fail Install script '+ filename);
+        pnResult.Visible:= false;
    end;
 end;
 
@@ -4460,74 +5764,76 @@ var
   OtherFiles: string;
   SelectedSnippet: string;
   ProjectDir: string;
+  HistText: string;
 begin
-  if (pgMain = nil) or (pgMain.ActivePage = nil) or (pgMain.ActivePageIndex < 0) then
-  begin
-    MessageHint('Nenhuma aba ativa para analisar.');
-    Exit;
-  end;
+  ritem := nil;
+  syn := nil;
+  ActivePath := '';
+  SelectedSnippet := '';
+  fonte := '';
 
-  ritem := TItem(pgMain.Pages[pgMain.ActivePageIndex].Tag);
-  if ritem = nil then
+  if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePageIndex >= 0) then
   begin
-    MessageHint('Item da aba não encontrado.');
-    Exit;
+    if pgMain.Pages[pgMain.ActivePageIndex].Tag <> 0 then
+      ritem := TItem(pgMain.Pages[pgMain.ActivePageIndex].Tag);
+    if ritem <> nil then
+    begin
+      syn := ritem.syn;
+      ActivePath := ritem.Filename;
+    end;
+    if ActivePath = '' then
+      ActivePath := pgMain.Pages[pgMain.ActivePageIndex].Caption;
   end;
-
-  syn := ritem.syn;
-  if syn = nil then
-  begin
-    MessageHint('Editor da aba não encontrado.');
-    Exit;
-  end;
-
-  ActivePath := ritem.Filename;
-  if ActivePath = '' then
-    ActivePath := pgMain.Pages[pgMain.ActivePageIndex].Caption;
 
   ProjectDir := '';
   if GetProjectSearchFolder(ProjectDir) and (ProjectDir <> '') then
     MNoteAI.SetProjectRoot(ProjectDir)
-  else if (ritem.DirName <> '') and DirectoryExists(ritem.DirName) then
+  else if (ritem <> nil) and (ritem.DirName <> '') and DirectoryExists(ritem.DirName) then
     MNoteAI.SetProjectRoot(ritem.DirName)
-  else if FileExists(ActivePath) then
-    MNoteAI.SetProjectRoot(ExtractFileDir(ActivePath));
-
-  SelectedSnippet := syn.SelText;
-  if Length(syn.Lines.Text) <= 60000 then
-    fonte := syn.Lines.Text
+  else if (ActivePath <> '') and FileExists(ActivePath) then
+    MNoteAI.SetProjectRoot(ExtractFileDir(ActivePath))
   else
-  begin
-    ContextLines := TStringList.Create;
-    try
-      FirstLine := syn.CaretY - 120;
-      if FirstLine < 1 then FirstLine := 1;
-      LastLine := syn.CaretY + 120;
-      if LastLine > syn.Lines.Count then LastLine := syn.Lines.Count;
-      for i := FirstLine to LastLine do ContextLines.Add(syn.Lines[i - 1]);
-      fonte := Format('[Aviso: Arquivo extenso (%d linhas, %d caracteres). Exibindo linhas %d a %d. Para ler outras partes, use a ferramenta ReadFile.]'#10#10,
-        [syn.Lines.Count, Length(syn.Lines.Text), FirstLine, LastLine]) + ContextLines.Text;
-    finally
-      ContextLines.Free;
-    end;
-  end;
+    MNoteAI.SetProjectRoot(AIWorkFolder);
 
-  OtherFiles := '';
-  for i := 0 to pgMain.PageCount - 1 do
+  if syn <> nil then
   begin
-    if (i <> pgMain.ActivePageIndex) and (pgMain.Pages[i].Tag <> 0) then
+    SelectedSnippet := syn.SelText;
+    if Length(syn.Lines.Text) <= 60000 then
+      fonte := syn.Lines.Text
+    else
     begin
-      OtherItem := TItem(pgMain.Pages[i].Tag);
-      if (OtherItem <> nil) and (OtherItem.Filename <> '') then
-      begin
-        if OtherFiles <> '' then OtherFiles := OtherFiles + LineEnding;
-        OtherFiles := OtherFiles + '- ' + ExtractFileName(OtherItem.Filename) +
-          ' (caminho: ' + OtherItem.Filename + ')';
+      ContextLines := TStringList.Create;
+      try
+        FirstLine := syn.CaretY - 120;
+        if FirstLine < 1 then FirstLine := 1;
+        LastLine := syn.CaretY + 120;
+        if LastLine > syn.Lines.Count then LastLine := syn.Lines.Count;
+        for i := FirstLine to LastLine do ContextLines.Add(syn.Lines[i - 1]);
+        fonte := Format('[Aviso: Arquivo extenso (%d linhas, %d caracteres). Exibindo linhas %d a %d. Para ler outras partes, use a ferramenta ReadFile.]'#10#10,
+          [syn.Lines.Count, Length(syn.Lines.Text), FirstLine, LastLine]) + ContextLines.Text;
+      finally
+        ContextLines.Free;
       end;
     end;
   end;
 
-  mequestion.Lines.Add(edChat.Text);
+  OtherFiles := '';
+  if pgMain <> nil then
+    for i := 0 to pgMain.PageCount - 1 do
+    begin
+      if (i <> pgMain.ActivePageIndex) and (pgMain.Pages[i].Tag <> 0) then
+      begin
+        OtherItem := TItem(pgMain.Pages[i].Tag);
+        if (OtherItem <> nil) and (OtherItem.Filename <> '') then
+        begin
+          if OtherFiles <> '' then OtherFiles := OtherFiles + LineEnding;
+          OtherFiles := OtherFiles + '- ' + ExtractFileName(OtherItem.Filename) +
+            ' (caminho: ' + OtherItem.Filename + ')';
+        end;
+      end;
+    end;
+
+  AddQuestionToHistory(edChat.Text);
 
   if Assigned(frmIA) then
     mapa := frmIA.mePensamento.Lines.Text
@@ -4535,16 +5841,21 @@ begin
     mapa := '';
   if Length(mapa) > 6000 then mapa := Copy(mapa, Length(mapa) - 5999, 6000);
 
-  pergunta := 'PEDIDO DO USUÁRIO:'#10 + edChat.Text + #10#10 +
-    'ARQUIVO ATIVO NO EDITOR:'#10 +
-    'Nome: ' + ExtractFileName(ActivePath) + #10 +
-    'Caminho: ' + ActivePath + #10 +
-    'Total de linhas: ' + IntToStr(syn.Lines.Count) + ' | Linha do cursor: ' + IntToStr(syn.CaretY) + #10#10;
+  pergunta := 'PEDIDO DO USUÁRIO:'#10 + edChat.Text + #10#10;
 
-  if SelectedSnippet <> '' then
-    pergunta := pergunta + 'TRECHO SELECIONADO NO EDITOR:'#10 + SelectedSnippet + #10#10;
+  if syn <> nil then
+  begin
+    pergunta := pergunta +
+      'ARQUIVO ATIVO NO EDITOR:'#10 +
+      'Nome: ' + ExtractFileName(ActivePath) + #10 +
+      'Caminho: ' + ActivePath + #10 +
+      'Total de linhas: ' + IntToStr(syn.Lines.Count) + ' | Linha do cursor: ' + IntToStr(syn.CaretY) + #10#10;
 
-  pergunta := pergunta + 'CÓDIGO FONTE DO ARQUIVO ATIVO:'#10 + fonte + #10#10;
+    if SelectedSnippet <> '' then
+      pergunta := pergunta + 'TRECHO SELECIONADO NO EDITOR:'#10 + SelectedSnippet + #10#10;
+
+    pergunta := pergunta + 'CÓDIGO FONTE DO ARQUIVO ATIVO:'#10 + fonte + #10#10;
+  end;
 
   if OtherFiles <> '' then
     pergunta := pergunta +
@@ -4557,14 +5868,73 @@ begin
       'Caso necessite consultar outros arquivos do projeto, utilize a ferramenta ReadFile ou ListProjectFiles.'#10#10;
 
   if mapa <> '' then
-    pergunta := pergunta + 'MEMÓRIA RECENTE:'#10 + mapa;
+    pergunta := pergunta + 'MEMÓRIA RECENTE:'#10 + mapa + #10#10;
+
+  HistText := '';
+  if meChatHist <> nil then
+  begin
+    HistText := Trim(meChatHist.Lines.Text);
+    if Length(HistText) > 6000 then
+      HistText := Copy(HistText, Length(HistText) - 5999, 6000);
+  end;
+  if HistText <> '' then
+    pergunta := pergunta + 'HISTÓRICO DA CONVERSA ANTERIOR:'#10 + HistText + #10#10;
+  if (FQuestionsTreePanel <> nil) and
+     (FQuestionsTreePanel.GetSelectedDependencyContext <> '') then
+    pergunta := pergunta + 'CADEIA DE TÓPICO E INTERDEPENDÊNCIA DE QUESTÕES:'#10 +
+      FQuestionsTreePanel.GetSelectedDependencyContext + #10#10;
+
+  if (FTasksPanel <> nil) and
+     ((Pos('criar projeto', LowerCase(edChat.Text)) > 0) or
+      (Pos('gerar um projeto', LowerCase(edChat.Text)) > 0) or
+      (Pos('gerar projeto', LowerCase(edChat.Text)) > 0) or
+      (Pos('criar unit', LowerCase(edChat.Text)) > 0) or
+      (Pos('criar uma unit', LowerCase(edChat.Text)) > 0) or
+      (Pos('ajustar o programa', LowerCase(edChat.Text)) > 0) or
+      (Pos('ajustar programa', LowerCase(edChat.Text)) > 0) or
+      (Pos('criar tarefas', LowerCase(edChat.Text)) > 0)) and
+     (MessageDlg('Planejamento de Tarefas',
+       'Esta solicitação envolve criar ou ajustar projeto/units.' + LineEnding +
+       'Deseja criar tarefas e executá-las passo a passo no painel Tasks?',
+       mtConfirmation, [mbYes, mbNo], 0) = mrYes) then
+  begin
+    if (FProjectContext = nil) or (not FProjectContext.IsOpen) then
+    begin
+      MessageHint('Crie ou abra um projeto primeiro para vincular e executar as tarefas.');
+      CommandProjectNew(Self);
+      if (FProjectContext = nil) or (not FProjectContext.IsOpen) then
+        Exit;
+    end;
+    if GetProjectSearchFolder(ProjectDir) then
+      MNoteAI.SetProjectRoot(ProjectDir);
+    FPendingPlanGeneration := True;
+    FPendingPlanRevision := False;
+    FPendingPlanInput := edChat.Text;
+    FPendingAIQuestion := edChat.Text;
+    FPendingSQLGeneration := False;
+    FPendingAIProposal := False;
+    FTasksPanel.ShowTasksTab;
+    AITraceLog(atlDecision, 'main.QuestionChat', 'Desvio para planejamento',
+      'Pedido contém palavra-chave de projeto/unit e o usuário aceitou planejar tarefas.',
+      AITraceKV(['pergunta', edChat.Text, 'pasta_projeto', ProjectDir]));
+    if MNoteAI.SendRoutedAsync(aikPlanning, edChat.Text,
+      'Planeje as tarefas passo a passo (criar projeto/estrutura, criar units/arquivos, implementar e validar). Não persista nada; o usuário revisará e executará cada tarefa.') then
+      Exit
+    else
+      FPendingPlanGeneration := False;
+  end;
 
   DevMsg :=
     'Você é um assistente sênior de desenvolvimento de software integrado à IDE MNote2.' + LineEnding +
-    'O código fonte do arquivo ativo foi fornecido acima para sua análise direta.' + LineEnding +
+    'O código fonte do arquivo ativo (quando houver aba aberta) e o histórico da conversa anterior (quando houver) foram fornecidos acima para sua análise.' + LineEnding +
+    'Considere o histórico da conversa para responder perguntas de acompanhamento.' + LineEnding +
     'Responda em português com clareza, explicando o funcionamento, estrutura, boas práticas e pontos de atenção.' + LineEnding +
+    'Responda em texto legível (Markdown permitido), nunca envolva uma resposta conversacional em JSON.' + LineEnding +
     'Se precisar examinar outros arquivos abertos ou do projeto para responder, utilize a ferramenta ReadFile com o caminho do arquivo.' + LineEnding +
-    'Se sugerir alterações, forneça os códigos completos ou trechos corrigidos.';
+    'Você pode AGIR diretamente no MNote2 pelas ferramentas: ProjectInfo, CreateProject, OpenProject, SaveAll, SaveProject, CreateDirectory, WriteFile (criar/preencher fontes com conteúdo completo), ReplaceInFile (alterar trechos), OpenInEditor, Compile, ListTasks, CreateTask, CreateSubtask e UpdateTask.' + LineEnding +
+    'Também: sistema operacional (RunCommand, InstallProgram, UninstallProgram, UpgradeProgram, SearchProgram, ListInstalledPrograms); banco de dados (DBConnections, DBSaveConnection, DBTestConnection, DBCreateDatabase, DBListTables, DBQuery, DBExecute, DBDictionary, DBExport, DBChart); servidores remotos via SSH (RemoteServers, RemoteExec, RemoteListDir, RemoteReadFile, RemoteWriteFile, RemoteReplaceInFile, RemoteCreateDirectory); leitura de histórico, saídas de compilação e log (ReadHistory, ReadOutput, BuildDiagnostics, ReadAILog).' + LineEnding +
+    'Quando o usuário pedir para criar, preencher, alterar, corrigir, melhorar, compilar, instalar, consultar ou organizar, EXECUTE as ações (uma ação JSON por resposta) em vez de apenas mostrar código; ao propor uma melhoria ou correção num fonte, aplique-a com ReplaceInFile; depois de compilar, corrija os erros apontados e compile de novo.' + LineEnding +
+    'Ao terminar, responda com um resumo do que foi feito (arquivos, tarefas, resultado da compilação).';
 
   if Length(DevMsg) > 6000 then
     DevMsg := Copy(DevMsg, Length(DevMsg) - 5999, 6000);
@@ -4573,13 +5943,37 @@ begin
   meDialog.Lines.Text := Format('Contexto — estimativa: %d tokens + %d de margem; limite %d; %s',
     [Estimate.EstimatedTokens, Estimate.SafetyMargin, Estimate.ContextLimit,
      Estimate.Method]);
+  if FDialogHtml <> nil then
+    FDialogHtml.SetHtmlFromStr(
+      RenderAIStatusHTML('Processando...', meDialog.Lines.Text,
+        (FSetMain <> nil) and SameText(Trim(FSetMain.EditorTheme), 'Dark'))
+    );
   if Estimate.ExceedsLimit and
     (not ShowConfirm('O contexto estimado excede o limite configurado. Continuar?')) then
     Exit;
 
   FPendingAIQuestion := edChat.Text;
+  AITraceLog(atlRequest, 'main.QuestionChat', 'Pergunta do usuário',
+    AITraceShort(edChat.Text),
+    AITraceKV(['arquivo_ativo', ActivePath,
+      'trecho_selecionado', AITraceBool(SelectedSnippet <> ''),
+      'outros_arquivos_abertos', AITraceBool(OtherFiles <> ''),
+      'pasta_projeto', ProjectDir,
+      'historico_incluido', AITraceBool(HistText <> ''),
+      'tokens_estimados', IntToStr(Estimate.EstimatedTokens),
+      'margem', IntToStr(Estimate.SafetyMargin),
+      'limite_contexto', IntToStr(Estimate.ContextLimit),
+      'excede_limite', AITraceBool(Estimate.ExceedsLimit),
+      'metodo_estimativa', Estimate.Method]) +
+    AITraceBlock('PERGUNTA DIGITADA', edChat.Text) +
+    AITraceBlock('PROMPT MONTADO (contexto enviado)', UTF8Encode(pergunta)) +
+    AITraceBlock('MENSAGEM DE DESENVOLVEDOR', DevMsg));
   if not MNoteAI.SendRoutedAsync(aikConversation, pergunta, DevMsg) then
+  begin
+    AITraceLog(atlError, 'main.QuestionChat', 'Envio recusado',
+      MNoteAI.LastError);
     MessageHint(MNoteAI.LastError);
+  end;
 end;
 
 procedure TfrmMNote.miIAConfigClick(Sender: TObject);
@@ -4768,6 +6162,7 @@ begin
   end;
 
   MNoteTranslateMainMenu(MainMenu1);
+  RefreshRecentProjectsMenu;
 end;
 
 procedure TfrmMNote.UILanguageMenuClick(Sender: TObject);
@@ -4786,6 +6181,7 @@ begin
     MenuItem5.Items[I].Checked := (MenuItem5.Items[I].Tag = Ord(Lang));
 
   MNoteTranslateMainMenu(MainMenu1);
+  RefreshRecentProjectsMenu;
   MessageHint(MNoteUI('Interface em ') + MNoteUILanguageDisplayName(Lang));
 end;
 

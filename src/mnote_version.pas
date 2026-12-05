@@ -5,9 +5,9 @@ unit mnote_version;
 interface
 
 const
-  MNOTE_APP_VERSION = '2.81';
+  MNOTE_APP_VERSION = '2.82';
   MNOTE_APP_VERSION_MAJOR = 2;
-  MNOTE_APP_VERSION_MINOR = 81;
+  MNOTE_APP_VERSION_MINOR = 82;
 
 implementation
 
