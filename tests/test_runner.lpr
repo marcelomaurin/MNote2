@@ -2429,6 +2429,12 @@ begin
 
     SplitSQLStatements('select 1; insert into t values (''a;b''); update t set x = 1', L);
     Check(L.Count = 3, 'MQuery divisao de comandos');
+    SplitSQLStatements('DROP PROCEDURE IF EXISTS p;' + LineEnding + 'GO' + LineEnding +
+      'CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END', L);
+    Check((L.Count = 2) and (Pos('DROP', L[0]) = 1) and (Pos('SELECT 2', L[1]) > 0),
+      'MQuery GO separa lotes e mantem corpo da procedure inteiro');
+    SplitSQLStatements('select 1 as go_col; select 2', L);
+    Check(L.Count = 2, 'MQuery GO dentro de comando nao separa');
     Check(StatementReturnsRows('/* c */ with a as (select 1) select * from a'), 'MQuery WITH retorna dados');
     Check(not StatementReturnsRows('update t set a = 1'), 'MQuery UPDATE nao retorna dados');
 

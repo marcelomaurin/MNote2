@@ -483,7 +483,37 @@ end;
   Divide um script em comandos separados por ";" fora de textos, comentarios
   e blocos $$...$$. Blocos de procedimento (CREATE FUNCTION/PROCEDURE/
   TRIGGER/PACKAGE, BEGIN ... END, DECLARE) sao enviados inteiros. }
+procedure SplitSQLBloco(const ASQL: string; AList: TStrings); forward;
+
+{ Divide o texto em comandos. Uma linha com apenas "GO" separa lotes (como no
+  SQL Server): cada lote é dividido à parte. Assim um script pode apagar e
+  recriar uma procedure/trigger, cujo corpo é executado como um comando só. }
 procedure SplitSQLStatements(const ASQL: string; AList: TStrings);
+var
+  Linhas: TStringList;
+  Lote: string;
+  I: Integer;
+begin
+  AList.Clear;
+  Linhas := TStringList.Create;
+  try
+    Linhas.Text := ASQL;
+    Lote := '';
+    for I := 0 to Linhas.Count - 1 do
+      if SameText(Trim(Linhas[I]), 'GO') then
+      begin
+        SplitSQLBloco(Lote, AList);
+        Lote := '';
+      end
+      else
+        Lote := Lote + Linhas[I] + LineEnding;
+    SplitSQLBloco(Lote, AList);
+  finally
+    Linhas.Free;
+  end;
+end;
+
+procedure SplitSQLBloco(const ASQL: string; AList: TStrings);
 var
   I, N, Start: Integer;
   C: Char;
@@ -499,7 +529,6 @@ var
   end;
 
 begin
-  AList.Clear;
   U := UpperCase(ASQL);
   if (Pos('CREATE FUNCTION', U) > 0) or (Pos('CREATE OR REPLACE', U) > 0) or
      (Pos('CREATE PROCEDURE', U) > 0) or (Pos('CREATE TRIGGER', U) > 0) or

@@ -30,6 +30,10 @@ uses
   com 2), e o TFloatField mostrava 520 como "5,2E2". }
 procedure MQueryAjustarExibicaoCampos(ADataSet: TDataSet);
 
+{ Ajusta a largura de cada coluna da grade ao maior texto entre o título e os
+  primeiros registros do dataset, com limite para textos longos (MEMO). }
+procedure MQueryAutoAjustarColunas(AGrid: TDBGrid);
+
 type
 
   { TMQueryCompletionController }
@@ -168,6 +172,96 @@ begin
     if (F is TFloatField) and (TFloatField(F).DisplayFormat = '') and
        (TFloatField(F).Precision < 15) then
       TFloatField(F).Precision := 15;
+  end;
+end;
+
+type
+  TMQueryDBGridAcesso = class(TCustomDBGrid);
+
+procedure MQueryAutoAjustarColunas(AGrid: TDBGrid);
+const
+  LARGURA_MAX = 600;     // pixels a 96 dpi
+  MAX_REGISTROS = 200;
+  MAX_CARACTERES = 300;
+var
+  DS: TDataSet;
+  G: TMQueryDBGridAcesso;
+  Bmp: TBitmap;
+  BM: TBookmark;
+  Campos: array of TField;
+  Larg: array of Integer;
+  I, N, W, MaxW, Margem: Integer;
+  S: string;
+begin
+  if (AGrid = nil) or (AGrid.DataSource = nil) then
+    Exit;
+  DS := AGrid.DataSource.DataSet;
+  if (DS = nil) or not DS.Active or (DS.State <> dsBrowse) then
+    Exit;
+
+  G := TMQueryDBGridAcesso(AGrid);
+  N := G.ColCount - G.FixedCols;
+  if N <= 0 then
+    Exit;
+  SetLength(Campos, N);
+  SetLength(Larg, N);
+  MaxW := G.Scale96ToFont(LARGURA_MAX);
+  Margem := G.Scale96ToFont(14);
+
+  Bmp := TBitmap.Create;
+  try
+    // Títulos
+    Bmp.Canvas.Font.Assign(G.TitleFont);
+    for I := 0 to N - 1 do
+    begin
+      Campos[I] := G.GetFieldFromGridColumn(G.FixedCols + I);
+      if Campos[I] <> nil then
+        Larg[I] := Bmp.Canvas.TextWidth(Campos[I].DisplayLabel)
+      else
+        Larg[I] := 0;
+    end;
+
+    // Conteúdo dos primeiros registros
+    Bmp.Canvas.Font.Assign(G.Font);
+    DS.DisableControls;
+    BM := DS.GetBookmark;
+    try
+      DS.First;
+      W := 0;
+      while not DS.EOF and (W < MAX_REGISTROS) do
+      begin
+        for I := 0 to N - 1 do
+          if (Campos[I] <> nil) and (Larg[I] < MaxW) then
+          begin
+            if Campos[I].DataType in [ftBlob, ftGraphic, ftBytes, ftVarBytes] then
+              S := '(blob)'
+            else if Campos[I].IsBlob then
+              S := Copy(Campos[I].AsString, 1, MAX_CARACTERES)
+            else
+              S := Campos[I].DisplayText;
+            S := StringReplace(Trim(S), LineEnding, ' ', [rfReplaceAll]);
+            Larg[I] := Max(Larg[I], Bmp.Canvas.TextWidth(S));
+          end;
+        DS.Next;
+        Inc(W);
+      end;
+      if DS.BookmarkValid(BM) then
+        DS.GotoBookmark(BM);
+    finally
+      DS.FreeBookmark(BM);
+      DS.EnableControls;
+    end;
+  finally
+    Bmp.Free;
+  end;
+
+  G.BeginUpdate;
+  try
+    for I := 0 to N - 1 do
+      if Campos[I] <> nil then
+        G.ColWidths[G.FixedCols + I] := Min(Larg[I] + Margem, MaxW);
+  finally
+    G.EndUpdate;
   end;
 end;
 
@@ -579,6 +673,7 @@ begin
             FQuery.SQL.Text := Cmd;
             FQuery.Open;
             MQueryAjustarExibicaoCampos(FQuery);
+            MQueryAutoAjustarColunas(FGrid);
             Linhas := FQuery.RecordCount;
             AddMsg(Format('%d registro(s) retornado(s).', [Linhas]));
           end

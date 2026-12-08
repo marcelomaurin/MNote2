@@ -17,7 +17,7 @@ uses
   codigo, setmain, ZDbcIntfs, math, hint, Variants, LConvEncoding, base,
   mnote_ai_service, mnote_db_diagram_model, mnote_db_diagram_reader,
   mnote_db_diagram_form, fpjson, jsonparser,
-  mquery_sqlassist, mquery_querytabs, uqueryder, uimportcsvwizard;
+  mquery_sqlassist, mquery_querytabs, uqueryder, uimportcsvwizard, umigracaowizard, mquery_objetos;
 
 const
   sqltabela   = 'Você poderia me fornecer a consulta SQL que deseja analisar? Assim que eu receber o SQL, irei extrair os nomes das tabelas envolvidas e gerar um código em JSON com esses nomes. A resposta será apresentada dentro de uma caixa de texto apropriada para cópia, Desta forma refaça a pergunta mesmo nao havendo certeza da resposta,claramente formatada como um código JSON:';
@@ -534,6 +534,15 @@ type
     FDERTabs: array[0..4] of TTabSheet;
     FDERPanels: array[0..4] of TMQueryDERPanel;
     FGridStatusBars: array[0..4] of TStatusBar;
+    FColunasAjustadas: TFPList; // DataSources cujas grades já foram ajustadas desde a abertura
+    // Views, procedures e functions na árvore de cada motor (motTrigger não usado)
+    FObjPastas: array[0..4, TMQObjTipo] of TTreeNode;
+    FPmObjetos: TPopupMenu;
+    FObjEngine: Integer;
+    FObjTipo: TMQObjTipo;
+    FObjNome, FObjTabela: string;
+    FObjPasta: Boolean;
+    FObjNoPasta: TTreeNode;
     FGridEditChecks: array[0..4] of TCheckBox;
     FGridRefreshBtns: array[0..4] of TButton;
     FGridDERBtns: array[0..4] of TButton;
@@ -546,6 +555,8 @@ type
     procedure InicializarBotoesImportacaoCSV;
     procedure btImportCSVWizardClick(Sender: TObject);
     procedure AbrirWizardImportCSV(AEngineIndex: Integer);
+    procedure btMigracaoWizardClick(Sender: TObject);
+    procedure AbrirWizardMigracao(AEngineIndex: Integer);
     procedure WizardSendToDER(AEngineIndex: Integer; const ASQL: string);
     procedure WizardRefreshTables(AEngineIndex: Integer);
     procedure OcultarAbasSQL;
@@ -562,6 +573,18 @@ type
     procedure GridDataChange(Sender: TObject; Field: TField);
     procedure GridStateChange(Sender: TObject);
     procedure AjustarExibicaoGrades;
+    procedure AutoAjustarColunasAsync(Data: PtrInt);
+    function ObjArvore(AEngine: Integer): TTreeView;
+    function ObjRaizTabelas(AEngine: Integer): TTreeNode;
+    function ObjRaizBanco(AEngine: Integer): TTreeNode;
+    function ObjSchema(AEngine: Integer): string;
+    procedure ObjPreencherPasta(AEngine: Integer; ATipo: TMQObjTipo);
+    procedure CarregaObjetosBanco(AEngine: Integer);
+    function ClassificaNoObjeto(AEngine: Integer; ANode: TTreeNode): Boolean;
+    procedure TreeObjetosContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure ObjEditarClick(Sender: TObject);
+    procedure ObjNovoClick(Sender: TObject);
+    procedure ObjAtualizarClick(Sender: TObject);
     procedure AtualizarStatusGrid(AEngineIndex: Integer; const AStatusMsg: string = '');
     procedure miAdicionarDERClick(Sender: TObject);
     procedure TreeMouseDownDER(Sender: TObject; Button: TMouseButton;
@@ -678,6 +701,7 @@ type
 
     function ConectSQLite: Boolean;
   public
+    destructor Destroy; override;
     function DynGridDataSet(AEngine: Integer): TDataSet;
     function QueryBook(AEngine: Integer): TMQueryQueryBook;
     function NovaConsulta(AEngine: Integer; const ATexto: string = ''): TMQueryQueryTab;
@@ -1578,8 +1602,40 @@ var
   DS: TDataSource;
 begin
   DS := TDataSource(Sender);
-  if (DS.DataSet <> nil) and (DS.DataSet.State = dsBrowse) then
+  if FColunasAjustadas = nil then
+    FColunasAjustadas := TFPList.Create;
+  if (DS.DataSet = nil) or (DS.State = dsInactive) then
+    FColunasAjustadas.Remove(DS)
+  else if DS.DataSet.State = dsBrowse then
+  begin
     MQueryAjustarExibicaoCampos(DS.DataSet);
+    // Só na abertura (não depois de Post/Cancel); adiado para o Open terminar
+    if FColunasAjustadas.IndexOf(DS) < 0 then
+    begin
+      FColunasAjustadas.Add(DS);
+      Application.QueueAsyncCall(@AutoAjustarColunasAsync, PtrInt(DS));
+    end;
+  end;
+end;
+
+procedure Tfrmmquery2.AutoAjustarColunasAsync(Data: PtrInt);
+var
+  I: Integer;
+  DS: TDataSource;
+begin
+  DS := TDataSource(Data);
+  if (FColunasAjustadas = nil) or (FColunasAjustadas.IndexOf(DS) < 0) then
+    Exit;
+  for I := 0 to ComponentCount - 1 do
+    if (Components[I] is TDBGrid) and (TDBGrid(Components[I]).DataSource = DS) then
+      MQueryAutoAjustarColunas(TDBGrid(Components[I]));
+end;
+
+destructor Tfrmmquery2.Destroy;
+begin
+  Application.RemoveAsyncCalls(Self);
+  FreeAndNil(FColunasAjustadas);
+  inherited Destroy;
 end;
 
 procedure Tfrmmquery2.setSelLength(var textComponent:TSynEdit; newValue:integer);
@@ -2744,6 +2800,7 @@ begin
 
     ListarTabelasMy();
     ListarViewsMy();
+    CarregaObjetosBanco(0);
   except
     on E: Exception do
       MessageHint('Erro ao preparar estrutura do MySQL: ' + E.Message);
@@ -2788,6 +2845,7 @@ begin
     ListarTabelasPost();
     BuscaSequence(zpostqry, DBPostgres);
     ListarViewsPost();
+    CarregaObjetosBanco(1);
   except
     on E: Exception do
       MessageHint('Erro ao preparar estrutura do PostgreSQL: ' + E.Message);
@@ -2822,6 +2880,7 @@ begin
     posicaofieldslite.ImageIndex := 15;
 
     ListarTabelasSQLite;
+    CarregaObjetosBanco(2);
     tvsqlite.FullExpand;
     AtualizarAutocomplete(2);
   except
@@ -3711,7 +3770,11 @@ begin
   end;
 end;
 
-procedure Tfrmmquery2.Button3Click(Sender: TObject); begin end;
+procedure Tfrmmquery2.Button3Click(Sender: TObject);
+begin
+  AbrirWizardMigracao(0);
+end;
+
 procedure Tfrmmquery2.Button4Click(Sender: TObject); begin end;
 
 procedure Tfrmmquery2.OpenSelectPost();
@@ -5398,6 +5461,406 @@ begin
   end;
 end;
 
+{ ============================================================================
+  Views, procedures, functions e triggers na árvore de cada motor.
+  Pastas Views/Procedure/Functions no nó do banco; triggers (e, no SQL Server,
+  chave primária e estrangeiras) sob a própria tabela. Botão direito nesses
+  nós: editar o código (abre numa aba de consulta) ou criar um novo.
+  ============================================================================ }
+
+function Tfrmmquery2.ObjArvore(AEngine: Integer): TTreeView;
+begin
+  case AEngine of
+    0: Result := tvMysql;
+    1: Result := tvPost;
+    2: Result := tvsqlite;
+    3: Result := tvMSSQL;
+    4: Result := tvOracle;
+  else
+    Result := nil;
+  end;
+end;
+
+function Tfrmmquery2.ObjRaizTabelas(AEngine: Integer): TTreeNode;
+begin
+  case AEngine of
+    0: Result := posicaofieldsmy;
+    1: Result := posicaofieldspost;
+    2: Result := posicaofieldslite;
+    3: Result := posicaofieldsMSSQL;
+    4: Result := posicaofieldsOracle;
+  else
+    Result := nil;
+  end;
+end;
+
+function Tfrmmquery2.ObjRaizBanco(AEngine: Integer): TTreeNode;
+begin
+  Result := ObjRaizTabelas(AEngine);
+  if Result <> nil then
+    Result := Result.Parent;
+end;
+
+function Tfrmmquery2.ObjSchema(AEngine: Integer): string;
+begin
+  Result := CmpLadoPadrao(AEngine).Schema;
+end;
+
+procedure Tfrmmquery2.ObjPreencherPasta(AEngine: Integer; ATipo: TMQObjTipo);
+var
+  TV: TTreeView;
+  Pasta, N: TTreeNode;
+  Lista: TStringList;
+  I: Integer;
+begin
+  TV := ObjArvore(AEngine);
+  Pasta := FObjPastas[AEngine, ATipo];
+  if (TV = nil) or (Pasta = nil) then Exit;
+  Pasta.DeleteChildren;
+  Lista := TStringList.Create;
+  try
+    try
+      MQObjListar(CmpConexao(AEngine), AEngine, ObjSchema(AEngine), ATipo, Lista);
+    except
+      on E: Exception do
+        RegistraEventosLog(CmpNomeMotor(AEngine) + ': erro ao listar ' +
+          MQObjNomeTipo(ATipo) + 's: ' + E.Message);
+    end;
+    for I := 0 to Lista.Count - 1 do
+    begin
+      N := TV.Items.AddChildObject(Pasta, Lista[I], Pointer(0));
+      N.ImageIndex := 14;
+    end;
+  finally
+    Lista.Free;
+  end;
+end;
+
+procedure Tfrmmquery2.CarregaObjetosBanco(AEngine: Integer);
+var
+  TV: TTreeView;
+  Banco, Raiz, Tab, Filho, Pasta, N: TTreeNode;
+  Lista: TStringList;
+  I: Integer;
+  Schema: string;
+  TemTrigger, TemPK, TemFK: Boolean;
+  T: TMQObjTipo;
+
+  function NovaPasta(const ATitulo: string; ATipo: TEleTipoDB): TTreeNode;
+  begin
+    Result := TV.Items.AddChildObject(Banco, ATitulo, Pointer(ATipo));
+    Result.ImageIndex := 15;
+  end;
+
+begin
+  TV := ObjArvore(AEngine);
+  Raiz := ObjRaizTabelas(AEngine);
+  Banco := ObjRaizBanco(AEngine);
+  for T := Low(TMQObjTipo) to High(TMQObjTipo) do
+    FObjPastas[AEngine, T] := nil;
+  if (TV = nil) or (Raiz = nil) or (Banco = nil) then Exit;
+  if (CmpConexao(AEngine) = nil) or not CmpConexao(AEngine).Connected then Exit;
+  Schema := ObjSchema(AEngine);
+
+  TV.Items.BeginUpdate;
+  Lista := TStringList.Create;
+  try
+    // Pastas de objetos: MySQL e PostgreSQL já as criam (views já listadas)
+    case AEngine of
+      0:
+        begin
+          FObjPastas[0, motView] := posicaoViewmy;
+          FObjPastas[0, motProcedure] := posicaoProceduremy;
+          FObjPastas[0, motFunction] := posicaoFunctionmy;
+        end;
+      1:
+        begin
+          FObjPastas[1, motView] := posicaoViewPost;
+          FObjPastas[1, motProcedure] := posicaoProcedurePost;
+          FObjPastas[1, motFunction] := posicaoFunctionPost;
+        end;
+    else
+      begin
+        FObjPastas[AEngine, motView] := NovaPasta('Views', ETDViews);
+        if MQObjSuportado(AEngine, motProcedure) then
+        begin
+          FObjPastas[AEngine, motProcedure] := NovaPasta('Procedure', ETDProcedure);
+          FObjPastas[AEngine, motFunction] := NovaPasta('Functions', ETDFunctions);
+        end;
+      end;
+    end;
+    if not (AEngine in [0, 1]) then
+      ObjPreencherPasta(AEngine, motView);
+    ObjPreencherPasta(AEngine, motProcedure);
+    ObjPreencherPasta(AEngine, motFunction);
+
+    // Sob cada tabela: Triggers sempre (para permitir criar); no SQL Server
+    // também chave primária e estrangeiras, que a listagem dele não trazia.
+    Tab := Raiz.GetFirstChild;
+    while Tab <> nil do
+    begin
+      TemTrigger := False;
+      TemPK := False;
+      TemFK := False;
+      Filho := Tab.GetFirstChild;
+      while Filho <> nil do
+      begin
+        if SameText(Filho.Text, 'Triggers') then TemTrigger := True;
+        if Filho.Data = Pointer(ETDBPK) then TemPK := True;
+        if Filho.Data = Pointer(ETDBFK) then TemFK := True;
+        Filho := Filho.GetNextSibling;
+      end;
+
+      if (AEngine = 3) and not TemPK then
+      try
+        Lista.Clear;
+        MQObjListarPKMSSQL(CmpConexao(3), Schema, Tab.Text, Lista);
+        Pasta := TV.Items.AddChildObject(Tab, 'Primary Key', Pointer(ETDBPK));
+        Pasta.ImageIndex := 17;
+        for I := 0 to Lista.Count - 1 do
+          TV.Items.AddChildObject(Pasta, Lista[I], Pointer(0)).ImageIndex := 18;
+      except
+        on E: Exception do
+          RegistraEventosLog('SQL Server: chave primária de ' + Tab.Text + ': ' + E.Message);
+      end;
+
+      if (AEngine = 3) and not TemFK then
+      try
+        Lista.Clear;
+        MQObjListarFKMSSQL(CmpConexao(3), Schema, Tab.Text, Lista);
+        Pasta := TV.Items.AddChildObject(Tab, 'Chave Estrangeira', Pointer(ETDBFK));
+        Pasta.ImageIndex := 17;
+        for I := 0 to Lista.Count - 1 do
+          TV.Items.AddChildObject(Pasta, Lista[I], Pointer(0)).ImageIndex := 18;
+      except
+        on E: Exception do
+          RegistraEventosLog('SQL Server: chaves estrangeiras de ' + Tab.Text + ': ' + E.Message);
+      end;
+
+      if not TemTrigger then
+      begin
+        Pasta := TV.Items.AddChildObject(Tab, 'Triggers', Pointer(ETDTriggers));
+        Pasta.ImageIndex := 17;
+        // MySQL, PostgreSQL e Oracle já penduram as triggers existentes
+        if AEngine in [2, 3] then
+        try
+          Lista.Clear;
+          MQObjListarTriggers(CmpConexao(AEngine), AEngine, Schema, Tab.Text, Lista);
+          for I := 0 to Lista.Count - 1 do
+          begin
+            N := TV.Items.AddChildObject(Pasta, Lista[I], Pointer(0));
+            N.ImageIndex := 18;
+          end;
+        except
+          on E: Exception do
+            RegistraEventosLog(CmpNomeMotor(AEngine) + ': triggers de ' + Tab.Text + ': ' + E.Message);
+        end;
+      end;
+      Tab := Tab.GetNextSibling;
+    end;
+  finally
+    Lista.Free;
+    TV.Items.EndUpdate;
+  end;
+end;
+
+{ Identifica se ANode é uma pasta ou item de view/procedure/function/trigger e
+  guarda o resultado em FObj*. }
+function Tfrmmquery2.ClassificaNoObjeto(AEngine: Integer; ANode: TTreeNode): Boolean;
+var
+  T: TMQObjTipo;
+  Raiz, PastaTrg: TTreeNode;
+  P: Integer;
+
+  function EhPastaTriggers(N: TTreeNode): Boolean;
+  begin
+    Result := (N <> nil) and SameText(N.Text, 'Triggers') and (N.Parent <> nil) and
+      (N.Parent.Parent = Raiz);
+  end;
+
+begin
+  Result := False;
+  FObjEngine := AEngine;
+  FObjNome := '';
+  FObjTabela := '';
+  FObjPasta := False;
+  FObjNoPasta := nil;
+  if ANode = nil then Exit;
+
+  for T := motView to motFunction do
+    if FObjPastas[AEngine, T] <> nil then
+    begin
+      if ANode = FObjPastas[AEngine, T] then
+      begin
+        FObjTipo := T;
+        FObjPasta := True;
+        FObjNoPasta := ANode;
+        Exit(True);
+      end;
+      if ANode.Parent = FObjPastas[AEngine, T] then
+      begin
+        FObjTipo := T;
+        FObjNome := ANode.Text;
+        FObjNoPasta := ANode.Parent;
+        Exit(True);
+      end;
+    end;
+
+  Raiz := ObjRaizTabelas(AEngine);
+  if Raiz = nil then Exit;
+  PastaTrg := nil;
+  if EhPastaTriggers(ANode) then
+  begin
+    PastaTrg := ANode;
+    FObjPasta := True;
+  end
+  else if EhPastaTriggers(ANode.Parent) then
+  begin
+    PastaTrg := ANode.Parent;
+    FObjNome := ANode.Text;
+  end
+  else if (ANode.Parent <> nil) and EhPastaTriggers(ANode.Parent.Parent) then
+  begin
+    // PostgreSQL pendura a definição sob o nome da trigger
+    PastaTrg := ANode.Parent.Parent;
+    FObjNome := ANode.Parent.Text;
+  end;
+  if PastaTrg = nil then Exit;
+
+  FObjTipo := motTrigger;
+  FObjNoPasta := PastaTrg;
+  FObjTabela := PastaTrg.Parent.Text;
+  // Oracle mostra "NOME - EVENTO (STATUS)"
+  P := Pos(' - ', FObjNome);
+  if P > 0 then
+    FObjNome := Copy(FObjNome, 1, P - 1);
+  Result := True;
+end;
+
+procedure Tfrmmquery2.TreeObjetosContextPopup(Sender: TObject; MousePos: TPoint;
+  var Handled: Boolean);
+var
+  TV: TTreeView;
+  E: Integer;
+  Node: TTreeNode;
+  P: TPoint;
+  Item: TMenuItem;
+  Tipo: string;
+  I: Integer;
+begin
+  if not (Sender is TTreeView) then Exit;
+  TV := TTreeView(Sender);
+  E := -1;
+  for I := 0 to 4 do
+    if ObjArvore(I) = TV then
+      E := I;
+  if E < 0 then Exit;
+
+  if (MousePos.X < 0) or (MousePos.Y < 0) then
+    Node := TV.Selected
+  else
+    Node := TV.GetNodeAt(MousePos.X, MousePos.Y);
+  if not ClassificaNoObjeto(E, Node) then Exit;
+
+  TV.Selected := Node;
+  if FPmObjetos = nil then
+    FPmObjetos := TPopupMenu.Create(Self);
+  FPmObjetos.Items.Clear;
+  Tipo := MQObjNomeTipo(FObjTipo);
+
+  if not FObjPasta then
+  begin
+    Item := TMenuItem.Create(FPmObjetos);
+    Item.Caption := 'Editar ' + Tipo + ' ' + FObjNome;
+    Item.OnClick := @ObjEditarClick;
+    FPmObjetos.Items.Add(Item);
+  end;
+
+  Item := TMenuItem.Create(FPmObjetos);
+  if FObjTipo = motTrigger then
+    Item.Caption := 'Nova trigger na tabela ' + FObjTabela + '...'
+  else
+    Item.Caption := 'Nova ' + Tipo + '...';
+  Item.OnClick := @ObjNovoClick;
+  FPmObjetos.Items.Add(Item);
+
+  if FObjTipo <> motTrigger then
+  begin
+    Item := TMenuItem.Create(FPmObjetos);
+    Item.Caption := '-';
+    FPmObjetos.Items.Add(Item);
+    Item := TMenuItem.Create(FPmObjetos);
+    Item.Caption := 'Atualizar lista de ' + Tipo + 's';
+    Item.OnClick := @ObjAtualizarClick;
+    FPmObjetos.Items.Add(Item);
+  end;
+
+  if (MousePos.X < 0) or (MousePos.Y < 0) then
+    P := TV.ClientToScreen(Point(Node.DisplayRect(True).Left, Node.DisplayRect(True).Bottom))
+  else
+    P := TV.ClientToScreen(MousePos);
+  FPmObjetos.PopUp(P.X, P.Y);
+  Handled := True;
+end;
+
+procedure Tfrmmquery2.ObjEditarClick(Sender: TObject);
+var
+  Def: string;
+begin
+  if (CmpConexao(FObjEngine) = nil) or not CmpConexao(FObjEngine).Connected then
+  begin
+    ShowMessage(CmpNomeMotor(FObjEngine) + ' não conectado!');
+    Exit;
+  end;
+  Screen.Cursor := crHourGlass;
+  try
+    try
+      Def := MQObjDefinicao(CmpConexao(FObjEngine), FObjEngine, ObjSchema(FObjEngine),
+        FObjTipo, FObjNome, FObjTabela);
+    except
+      on E: Exception do
+      begin
+        Screen.Cursor := crDefault;
+        ShowMessage('Não foi possível ler o código de ' + FObjNome + ': ' + E.Message);
+        Exit;
+      end;
+    end;
+  finally
+    Screen.Cursor := crDefault;
+  end;
+  if NovaConsulta(FObjEngine, Def) = nil then
+    ShowMessage('Não foi possível abrir uma aba de consulta para ' + CmpNomeMotor(FObjEngine) + '.');
+end;
+
+procedure Tfrmmquery2.ObjNovoClick(Sender: TObject);
+var
+  Nome, Padrao: string;
+begin
+  case FObjTipo of
+    motView: Padrao := 'nova_view';
+    motProcedure: Padrao := 'nova_procedure';
+    motFunction: Padrao := 'nova_funcao';
+  else
+    Padrao := 'trg_' + FObjTabela;
+  end;
+  if FObjEngine = 4 then
+    Padrao := UpperCase(Padrao);
+  Nome := Trim(InputBox('Nova ' + MQObjNomeTipo(FObjTipo),
+    'Nome da ' + MQObjNomeTipo(FObjTipo) + ':', Padrao));
+  if Nome = '' then Exit;
+  if NovaConsulta(FObjEngine, MQObjModelo(FObjEngine, ObjSchema(FObjEngine), FObjTipo,
+    Nome, FObjTabela)) = nil then
+    ShowMessage('Não foi possível abrir uma aba de consulta para ' + CmpNomeMotor(FObjEngine) + '.');
+end;
+
+procedure Tfrmmquery2.ObjAtualizarClick(Sender: TObject);
+begin
+  if FObjTipo = motTrigger then Exit;
+  ObjPreencherPasta(FObjEngine, FObjTipo);
+  if FObjPastas[FObjEngine, FObjTipo] <> nil then
+    FObjPastas[FObjEngine, FObjTipo].Expanded := True;
+end;
+
 procedure Tfrmmquery2.InstallDiagramMenus;
   procedure Add(Menu: TPopupMenu; Index: Integer);
   var Item: TMenuItem;
@@ -5427,6 +5890,11 @@ begin
   tvsqlite.OnMouseDown := @TreeMouseDownDER;
   tvMSSQL.OnMouseDown := @TreeMouseDownDER;
   tvOracle.OnMouseDown := @TreeMouseDownDER;
+  tvMysql.OnContextPopup := @TreeObjetosContextPopup;
+  tvPost.OnContextPopup := @TreeObjetosContextPopup;
+  tvsqlite.OnContextPopup := @TreeObjetosContextPopup;
+  tvMSSQL.OnContextPopup := @TreeObjetosContextPopup;
+  tvOracle.OnContextPopup := @TreeObjetosContextPopup;
 end;
 
 function Tfrmmquery2.DiagramConnection(AIndex: Integer; out ASchema: string): TZConnection;
@@ -5949,6 +6417,7 @@ begin
   NewButton(U.TSTools, 15, 262, 186, 25, 'Dicionário de Dados', DicHandler);
   NewButton(U.TSTools, 15, 311, 186, 25, 'Diagrama ER do Banco', @DiagramMenuClick);
   NewButton(U.TSTools, 15, 360, 186, 25, 'Importar CSV (Wizard)...', @btImportCSVWizardClick).Tag := AEngine;
+  NewButton(U.TSTools, 15, 409, 186, 25, 'Migrar tabelas (Wizard)...', @btMigracaoWizardClick).Tag := AEngine;
 
   U.PC.ActivePage := U.TSConn;
   FDyn[AEngine] := U;
@@ -6785,6 +7254,7 @@ begin
     posicaofieldsMSSQL.ImageIndex := 15;
 
     ListarTabelasMSSQL();
+    CarregaObjetosBanco(3);
     DynLog(3, 'Conectado com sucesso ao SQL Server!');
     if (pcMSSQL <> nil) and (FDERTabs[3] <> nil) then pcMSSQL.ActivePage := FDERTabs[3];
   except
@@ -6823,6 +7293,7 @@ begin
     posicaofieldsOracle.ImageIndex := 15;
 
     ListarTabelasOracle();
+    CarregaObjetosBanco(4);
     DynLog(4, 'Conectado com sucesso ao Oracle!');
     if (pcOracle <> nil) and (FDERTabs[4] <> nil) then pcOracle.ActivePage := FDERTabs[4];
   except
@@ -9588,11 +10059,106 @@ procedure Tfrmmquery2.InicializarBotoesImportacaoCSV;
     B.Tag := AEngine;
     B.OnClick := @btImportCSVWizardClick;
   end;
+  procedure AddMigBtn(AParent: TWinControl; ALeft, ATop, AEngine: Integer);
+  var
+    B: TButton;
+  begin
+    if AParent = nil then Exit;
+    B := TButton.Create(Self);
+    B.Parent := AParent;
+    B.SetBounds(ALeft, ATop, 186, 25);
+    B.Caption := 'Migrar tabelas (Wizard)...';
+    B.Tag := AEngine;
+    B.OnClick := @btMigracaoWizardClick;
+  end;
 begin
   AddBtn(tbTools, 269, 80, 0);
   AddBtn(TabSheet3, 269, 40, 1);
   AddBtn(TabSheet4, 269, 40, 1);
   AddBtn(tbTools1, 269, 80, 2);
+
+  // Wizard de migração: MySQL reaproveita o botão Button3; demais abas Tools ganham botão
+  Button3.Caption := 'Migrar tabelas (Wizard)...';
+  AddMigBtn(TabSheet4, 269, 80, 1);
+  AddMigBtn(tbTools1, 269, 120, 2);
+end;
+
+procedure Tfrmmquery2.btMigracaoWizardClick(Sender: TObject);
+begin
+  if Sender is TComponent then
+    AbrirWizardMigracao(TComponent(Sender).Tag);
+end;
+
+{ Abre o wizard de migração com a conexão da aba como origem. Destinos: as
+  outras conexões abertas, outro banco/schema no mesmo servidor e um arquivo
+  SQLite (usando a configuração da conexão SQLite como modelo). }
+procedure Tfrmmquery2.AbrirWizardMigracao(AEngineIndex: Integer);
+var
+  Origem: TMigLado;
+  Destinos: TMigLados;
+  Lado: TCmpLado;
+  K: Integer;
+  Frm: TfrmMigracaoWizard;
+
+  procedure AddDestino(AEngine: Integer; AConn: TZConnection; const ABanco,
+    ASchema, ADescricao: string; AModo: Integer);
+  begin
+    SetLength(Destinos, Length(Destinos) + 1);
+    with Destinos[High(Destinos)] do
+    begin
+      Engine := AEngine;
+      Conn := AConn;
+      Banco := ABanco;
+      Schema := ASchema;
+      Descricao := ADescricao;
+      Modo := AModo;
+    end;
+  end;
+
+begin
+  if (CmpConexao(AEngineIndex) = nil) or not CmpConexao(AEngineIndex).Connected then
+  begin
+    ShowMessage(CmpNomeMotor(AEngineIndex) + ' não conectado! Conecte a origem antes de migrar.');
+    Exit;
+  end;
+
+  Lado := CmpLadoPadrao(AEngineIndex);
+  Origem.Engine := Lado.Engine;
+  Origem.Conn := Lado.Conn;
+  Origem.Banco := Lado.Banco;
+  Origem.Schema := Lado.Schema;
+  Origem.Descricao := CmpDescreve(Lado);
+  Origem.Modo := MIG_MODO_CONEXAO;
+
+  SetLength(Destinos, 0);
+  for K := 0 to 4 do
+    if (K <> AEngineIndex) and (CmpConexao(K) <> nil) and CmpConexao(K).Connected then
+    begin
+      Lado := CmpLadoPadrao(K);
+      AddDestino(K, Lado.Conn, Lado.Banco, Lado.Schema,
+        'Conexão aberta: ' + CmpDescreve(Lado), MIG_MODO_CONEXAO);
+    end;
+
+  case AEngineIndex of
+    1: AddDestino(1, Origem.Conn, Origem.Banco, Origem.Schema,
+         'Outro banco ou schema neste servidor PostgreSQL', MIG_MODO_MESMO_SERV);
+    3: AddDestino(3, Origem.Conn, Origem.Banco, Origem.Schema,
+         'Outro banco ou schema neste servidor SQL Server', MIG_MODO_MESMO_SERV);
+    4: AddDestino(4, Origem.Conn, '', '',
+         'Outro schema neste servidor Oracle', MIG_MODO_MESMO_SERV);
+    0: AddDestino(0, Origem.Conn, '', '',
+         'Outro banco neste servidor MySQL', MIG_MODO_MESMO_SERV);
+  end;
+
+  if zconsqlite.Protocol <> '' then
+    AddDestino(2, zconsqlite, '', '', 'Arquivo SQLite (novo ou outro arquivo)', MIG_MODO_SQLITE);
+
+  Frm := TfrmMigracaoWizard.CreateWizard(Self, Origem, Destinos);
+  try
+    Frm.ShowModal;
+  finally
+    Frm.Free;
+  end;
 end;
 
 procedure Tfrmmquery2.btImportCSVWizardClick(Sender: TObject);
