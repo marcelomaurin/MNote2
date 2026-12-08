@@ -1194,6 +1194,23 @@ begin
     Output.Add(mocAI, '-two');
     Check(Pos('-two', Output.TextOf(mocAI)) > 0,
       'Canal de saída não aceitou conteúdo incremental');
+
+    // Saída de processo em pedaços: linhas completas não podem grudar
+    Output.Clear(mocBuild);
+    Output.Add(mocBuild, 'linha 1'#13#10'linha 2'#13#10);
+    Output.Add(mocBuild, 'linha 3'#13#10'parcial');
+    Output.Add(mocBuild, ' fim'#10);
+    Output.AddLine(mocBuild, '[etapa] concluída');
+    Check((Output.LinesOf(mocBuild).Count = 5) and
+      (Output.LinesOf(mocBuild)[1] = 'linha 2') and
+      (Output.LinesOf(mocBuild)[2] = 'linha 3') and
+      (Output.LinesOf(mocBuild)[3] = 'parcial fim') and
+      (Output.LinesOf(mocBuild)[4] = '[etapa] concluída'),
+      'Saída em pedaços juntou ou separou linhas incorretamente');
+    Output.Add(mocBuild, 'sem quebra');
+    Output.AddLine(mocBuild, 'etapa nova');
+    Check(Output.LinesOf(mocBuild)[Output.LinesOf(mocBuild).Count - 1] = 'etapa nova',
+      'Linha de etapa não começou em linha nova');
   finally
     Output.Free;
     Diagnostics.Free;

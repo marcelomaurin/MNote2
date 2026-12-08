@@ -323,6 +323,9 @@ type
     FOutputPanel: TMNoteOutputPanel;
     FProblemsPanel: TMNoteProblemsPanel;
     FBuildService: TMNoteBuildService;
+    FBuildStartTick: QWord;
+    FRunCapture: TMemo;
+    FBuildRebuild: Boolean;
     FTerminalPanel: TMNoteTerminalPanel;
     FAIMonitorPanel: TMNoteAIMonitorPanel;
     FFilesPanel: TMNoteFilesPanel;
@@ -543,6 +546,7 @@ type
     function FileNewSave(const FullName: string; Texto : widestring): boolean;
     function FocusFile(const FullName: string): Boolean;
     function GetFile(const FullName: string): WideString;
+    function DuracaoDesde(AStartTick: QWord): string;
     procedure RodaScript();
     procedure RodaSQL();
     procedure MudaDoc();
@@ -684,6 +688,8 @@ var
 
   nameU, valU: UnicodeString;
   nameS, valS: String;
+  Canal: TMNoteOutputChannel;
+  StartTick: QWord;
 
   procedure AddRowSafe(AList: TValueListEditor; const AKey, AValue: String);
   begin
@@ -694,6 +700,37 @@ var
   function InRangeY(ASyn: TSynEdit; AY: Integer): Boolean;
   begin
     Result := (ASyn <> nil) and (AY >= 1) and (AY <= ASyn.Lines.Count);
+  end;
+
+  procedure FinalizaLog;
+  var
+    Saida: string;
+  begin
+    if FOutputPanel = nil then Exit;
+    Saida := TrimRight(FRunCapture.Text);
+    if Saida <> '' then
+      FOutputPanel.AddLine(Canal, Saida)
+    else
+      FOutputPanel.AddLine(Canal, '(o programa não escreveu nada)');
+    FOutputPanel.AddLine(Canal, '---------------------------------------');
+    if item.Error then
+    begin
+      if item.LinhaError > 0 then
+        FOutputPanel.AddStep(Canal, Format('Erro na linha %d. %s',
+          [item.LinhaError, item.FileError]))
+      else if item.FileError <> '' then
+        FOutputPanel.AddStep(Canal, 'Erro: ' + item.FileError);
+      FOutputPanel.AddStep(Canal, 'Execução interrompida após ' + DuracaoDesde(StartTick) + '.');
+      FOutputPanel.AddLine(Canal, '========== Execução falhou ==========');
+    end
+    else
+    begin
+      FOutputPanel.AddStep(Canal, 'Execução concluída em ' + DuracaoDesde(StartTick) + '.');
+      FOutputPanel.AddLine(Canal, '========== Execução concluída ==========');
+    end;
+    FOutputPanel.Select(Canal);
+    // o memo do Build também foi usado como saída antiga; redesenha do modelo
+    FOutputPanel.Refresh(mocBuild);
   end;
 
 begin
@@ -724,13 +761,61 @@ begin
     end;
   end;
 
-  meResult.Lines.Clear;
-  item.Resultado := meResult;
+  // a saída do programa é capturada num memo oculto e depois vai para o
+  // canal do Output junto com as etapas da execução
+  if FRunCapture = nil then
+  begin
+    FRunCapture := TMemo.Create(Self);
+    FRunCapture.Visible := False;
+  end;
+  FRunCapture.Lines.Clear;
+  item.Resultado := FRunCapture;
   pnInspector.Visible := False;
   if Assigned(vlGlobal) then vlGlobal.Strings.Clear;
   if Assigned(vlLocal)  then vlLocal.Strings.Clear;
 
-  item.Run;
+  if item.ItemType = ti_PY then Canal := mocPython else Canal := mocBuild;
+  if FOutputPanel <> nil then
+  begin
+    FOutputPanel.Clear(Canal);
+    FOutputPanel.AddLine(Canal, '========== Run iniciado em ' +
+      FormatDateTime('dd/mm/yyyy hh:nn:ss', Now) + ' ==========');
+    if item.DirName <> '' then
+      FOutputPanel.AddStep(Canal, 'Arquivo: ' +
+        IncludeTrailingPathDelimiter(item.DirName) + item.FileName)
+    else
+      FOutputPanel.AddStep(Canal, 'Arquivo: ' + tb.Caption);
+    FOutputPanel.AddStep(Canal, 'Arquivo salvo.');
+    if item.ItemType = ti_PY then
+    begin
+      if FSetMain.UsePythonConnector then
+        FOutputPanel.AddStep(Canal, 'Interpretador: Python embutido (PythonConnector)')
+      else if FSetMain.DLLPath <> '' then
+        FOutputPanel.AddStep(Canal, 'Interpretador: ' + FSetMain.DLLPath)
+      else
+        FOutputPanel.AddStep(Canal, 'Comando: ' + FSetMain.RunScript + ' ' + item.FileName);
+    end
+    else
+      FOutputPanel.AddStep(Canal, 'Comando: ' + FSetMain.RunScript);
+    FOutputPanel.AddStep(Canal, 'Executando...');
+    FOutputPanel.AddLine(Canal, '---------- saída do programa ----------');
+    FOutputPanel.Select(Canal);
+  end;
+  CommandShowOutput(Self);
+  Application.ProcessMessages;
+
+  StartTick := GetTickCount64;
+  try
+    item.Run;
+  except
+    on E: Exception do
+    begin
+      FRunCapture.Lines.Add('Exceção: ' + E.Message);
+      FinalizaLog;
+      Exit;
+    end;
+  end;
+  FinalizaLog;
 
   syn := item.syn;
   if item.Error then
@@ -1816,29 +1901,82 @@ end;
 
 procedure TfrmMNote.StartProjectBuild(ARebuild: Boolean);
 var
-  ProjectRoot, ErrorText: string;
+  ProjectRoot, ErrorText, Exe, WorkDir, Titulo, Origem: string;
+  Args: TStringList;
+  I: Integer;
 begin
   if (FBuildService = nil) or (not GetProjectSearchFolder(ProjectRoot)) then
   begin
     MessageHint('Abra um projeto antes de compilar.');
     Exit;
   end;
-  SalvarTudo;
+  if ARebuild then Titulo := 'Rebuild' else Titulo := 'Build';
+  FBuildRebuild := ARebuild;
   if FOutputPanel <> nil then
   begin
     FOutputPanel.Clear(mocBuild);
-    if ARebuild then FOutputPanel.Add(mocBuild,
-      'Rebuild iniciado...' + LineEnding)
-    else FOutputPanel.Add(mocBuild, 'Build iniciado...' + LineEnding);
+    FOutputPanel.AddLine(mocBuild, '========== ' + Titulo + ' iniciado em ' +
+      FormatDateTime('dd/mm/yyyy hh:nn:ss', Now) + ' ==========');
+    FOutputPanel.AddStep(mocBuild, 'Projeto: ' + ProjectRoot);
+    FOutputPanel.AddStep(mocBuild, 'Salvando os arquivos abertos...');
     FOutputPanel.Select(mocBuild);
   end;
   if FIDEShell <> nil then FIDEShell.ShowToolWindow(twkOutput);
+  SalvarTudo;
+
+  // Mostra o que será executado antes de iniciar
+  Args := TStringList.Create;
+  try
+    if FBuildService.Prepare(ProjectRoot, ARebuild, Exe, WorkDir, Args,
+      ErrorText) and (FOutputPanel <> nil) then
+    begin
+      if FileExists(IncludeTrailingPathDelimiter(ProjectRoot) + '.mnote' +
+        PathDelim + 'build.json') then
+        Origem := 'perfil .mnote' + PathDelim + 'build.json'
+      else
+        Origem := 'projeto Lazarus (.lpi)';
+      FOutputPanel.AddStep(mocBuild, 'Configuração de compilação: ' + Origem);
+      FOutputPanel.AddStep(mocBuild, 'Pasta de trabalho: ' + WorkDir);
+      Titulo := Exe;
+      for I := 0 to Args.Count - 1 do
+        if Pos(' ', Args[I]) > 0 then
+          Titulo := Titulo + ' "' + Args[I] + '"'
+        else
+          Titulo := Titulo + ' ' + Args[I];
+      FOutputPanel.AddStep(mocBuild, 'Comando: ' + Titulo);
+    end;
+  finally
+    Args.Free;
+  end;
+
+  if FOutputPanel <> nil then
+    FOutputPanel.AddStep(mocBuild, 'Compilando...');
+  FBuildStartTick := GetTickCount64;
   if not FBuildService.Start(ProjectRoot, ARebuild, ErrorText) then
   begin
+    FBuildStartTick := 0;
     if FOutputPanel <> nil then
-      FOutputPanel.Add(mocBuild, ErrorText + LineEnding);
+    begin
+      FOutputPanel.AddStep(mocBuild, 'Não foi possível iniciar: ' + ErrorText);
+      FOutputPanel.AddLine(mocBuild, '========== Build não executado ==========');
+    end;
     MessageHint(ErrorText);
   end;
+end;
+
+function TfrmMNote.DuracaoDesde(AStartTick: QWord): string;
+var
+  MS: QWord;
+begin
+  Result := '';
+  if AStartTick = 0 then Exit;
+  MS := GetTickCount64 - AStartTick;
+  if MS < 1000 then
+    Result := IntToStr(MS) + ' ms'
+  else if MS < 60000 then
+    Result := FormatFloat('0.0', MS / 1000) + ' s'
+  else
+    Result := Format('%d min %d s', [MS div 60000, (MS mod 60000) div 1000]);
 end;
 
 procedure TfrmMNote.BuildOutput(Sender: TObject; const AText: string;
@@ -1854,13 +1992,28 @@ begin
     FProblemsPanel.ParseBuildOutput(AOutput, 'Build');
   if FOutputPanel <> nil then
   begin
-    if ASuccess then
-      FOutputPanel.Add(mocBuild, LineEnding +
-        'Build concluído com sucesso.' + LineEnding)
+    if Trim(AOutput) = '' then
+      FOutputPanel.AddStep(mocBuild,
+        'O compilador não gerou mensagens (modo silencioso ou nada a relatar).');
+    if FBuildStartTick > 0 then
+      FOutputPanel.AddStep(mocBuild, Format('Processo finalizado com código %d em %s.',
+        [AExitCode, DuracaoDesde(FBuildStartTick)]))
     else
-      FOutputPanel.Add(mocBuild, LineEnding + 'Build falhou: ' + AError +
-        LineEnding);
+      FOutputPanel.AddStep(mocBuild, Format('Processo finalizado com código %d.', [AExitCode]));
+    if (FProblemsPanel <> nil) and (FProblemsPanel.Diagnostics.Count > 0) then
+      FOutputPanel.AddStep(mocBuild, Format('%d problema(s) listado(s) na aba Problems.',
+        [FProblemsPanel.Diagnostics.Count]));
+    if ASuccess then
+      FOutputPanel.AddLine(mocBuild, '========== Build concluído com sucesso ==========')
+    else
+    begin
+      if Trim(AError) <> '' then
+        FOutputPanel.AddStep(mocBuild, 'Erro: ' + AError);
+      FOutputPanel.AddLine(mocBuild, '========== Build falhou ==========');
+    end;
+    FOutputPanel.Select(mocBuild);
   end;
+  FBuildStartTick := 0;
   if not ASuccess then
   begin
     if FIDEShell <> nil then FIDEShell.ShowToolWindow(twkProblems);
@@ -1893,16 +2046,55 @@ end;
 procedure TfrmMNote.CommandPythonRun(Sender: TObject);
 var
   PageItem: TItem;
+  StartTick: QWord;
+  Ok: Boolean;
+  Nome: string;
 begin
   if (pgMain.ActivePage = nil) or (FPythonService = nil) then Exit;
   PageItem := TItem(pgMain.ActivePage.Tag);
-  if not FPythonService.ExecuteLines(PageItem.syn.Lines) then
-    meResult.Text := FPythonService.LastError
-  else
-    meResult.Text := FPythonService.LastOutput;
+  if PageItem = nil then Exit;
+  Nome := PageItem.FileName;
+  if Nome = '' then Nome := pgMain.ActivePage.Caption;
   if FOutputPanel <> nil then
-    FOutputPanel.SetText(mocPython, meResult.Text);
+  begin
+    FOutputPanel.Clear(mocPython);
+    FOutputPanel.AddLine(mocPython, '========== Run Python iniciado em ' +
+      FormatDateTime('dd/mm/yyyy hh:nn:ss', Now) + ' ==========');
+    FOutputPanel.AddStep(mocPython, 'Script: ' + Nome);
+    if FPythonService.Python <> nil then
+      FOutputPanel.AddStep(mocPython, 'Interpretador: ' + FPythonService.Python.DLLPath);
+    if not FPythonService.Python.IsInitialized then
+      FOutputPanel.AddStep(mocPython, 'Iniciando o interpretador Python...');
+    FOutputPanel.AddStep(mocPython, Format('Executando %d linha(s)...',
+      [PageItem.syn.Lines.Count]));
+    FOutputPanel.AddLine(mocPython, '---------- saída do programa ----------');
+    FOutputPanel.Select(mocPython);
+  end;
   CommandShowOutput(Sender);
+  Application.ProcessMessages;
+
+  StartTick := GetTickCount64;
+  Ok := FPythonService.ExecuteLines(PageItem.syn.Lines);
+  if FOutputPanel <> nil then
+  begin
+    if FPythonService.LastOutput <> '' then
+      FOutputPanel.AddLine(mocPython, TrimRight(FPythonService.LastOutput))
+    else
+      FOutputPanel.AddLine(mocPython, '(o programa não escreveu nada)');
+    FOutputPanel.AddLine(mocPython, '---------------------------------------');
+    if Ok then
+    begin
+      FOutputPanel.AddStep(mocPython, 'Execução concluída em ' + DuracaoDesde(StartTick) + '.');
+      FOutputPanel.AddLine(mocPython, '========== Run Python concluído ==========');
+    end
+    else
+    begin
+      FOutputPanel.AddStep(mocPython, 'Erro: ' + FPythonService.LastError);
+      FOutputPanel.AddStep(mocPython, 'Execução interrompida após ' + DuracaoDesde(StartTick) + '.');
+      FOutputPanel.AddLine(mocPython, '========== Run Python falhou ==========');
+    end;
+    FOutputPanel.Select(mocPython);
+  end;
 end;
 
 procedure TfrmMNote.CommandPythonStop(Sender: TObject);
@@ -2171,7 +2363,10 @@ begin
     Started := False;
   end
   else
+  begin
+    FBuildStartTick := GetTickCount64;
     Started := FBuildService.Start(ProjectRoot, False, ErrorText);
+  end;
   if not Started then
   begin
     FPendingChangeValidation := False;

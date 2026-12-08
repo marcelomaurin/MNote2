@@ -25,6 +25,11 @@ type
     destructor Destroy; override;
     procedure Initialize(AParent: TWinControl; AExistingBuildMemo: TMemo);
     procedure Add(AChannel: TMNoteOutputChannel; const AText: string);
+    procedure AddLine(AChannel: TMNoteOutputChannel; const AText: string);
+    { Linha de etapa com horário: "[hh:nn:ss] texto" }
+    procedure AddStep(AChannel: TMNoteOutputChannel; const AText: string);
+    { Redesenha o memo do canal a partir do modelo }
+    procedure Refresh(AChannel: TMNoteOutputChannel);
     procedure SetText(AChannel: TMNoteOutputChannel; const AText: string);
     procedure Clear(AChannel: TMNoteOutputChannel);
     procedure Select(AChannel: TMNoteOutputChannel);
@@ -115,6 +120,23 @@ procedure TMNoteOutputPanel.Add(AChannel: TMNoteOutputChannel;
   const AText: string);
 begin
   FModel.Add(AChannel, AText);
+end;
+
+procedure TMNoteOutputPanel.AddLine(AChannel: TMNoteOutputChannel;
+  const AText: string);
+begin
+  FModel.AddLine(AChannel, AText);
+end;
+
+procedure TMNoteOutputPanel.AddStep(AChannel: TMNoteOutputChannel;
+  const AText: string);
+begin
+  FModel.AddLine(AChannel, '[' + FormatDateTime('hh:nn:ss', Now) + '] ' + AText);
+end;
+
+procedure TMNoteOutputPanel.Refresh(AChannel: TMNoteOutputChannel);
+begin
+  ModelChanged(FModel, AChannel);
 end;
 
 procedure TMNoteOutputPanel.SetText(AChannel: TMNoteOutputChannel;

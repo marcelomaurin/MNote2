@@ -1107,7 +1107,7 @@ end;
 
 procedure TItem.Run();
 var
-  Output: string;
+  Output: string = '';
   filenamerun: string;
   PyMainModule: PPyObject;
 begin
@@ -1263,6 +1263,9 @@ begin
         MessageHint(Fsender, 'Config RUN need!' + filenamerun);
     end;
   end;
+  // saída de scripts externos (RunScript) vai para o log de execução
+  if (Output <> '') and (FResultado <> nil) then
+    FResultado.Lines.Add(TrimRight(Output));
 end;
 
 end.
