@@ -9,6 +9,8 @@
 #define ProjectRoot SourcePath + "\.."
 
 [Setup]
+; Instalador e aplicativo 32 bits (x86); roda em Windows x86 e x64 (WOW64)
+ArchitecturesAllowed=x86compatible
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=commandline
 
@@ -63,7 +65,8 @@ Source: "{#ProjectRoot}\src\libssl-1_1.dll"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#ProjectRoot}\src\libcrypto-1_1.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Database client DLLs
-Source: "{#ProjectRoot}\src\libmysql.dll"; DestDir: "{app}"; Flags: ignoreversion
+; libmysql.dll em src\ e 64 bits: instala a versao 32 bits com o nome que o programa carrega
+Source: "{#ProjectRoot}\src\libmysql32.dll"; DestDir: "{app}"; DestName: "libmysql.dll"; Flags: ignoreversion
 Source: "{#ProjectRoot}\src\libmysql32.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProjectRoot}\libs\mysql\win32\lib\libcrypto-1_1.dll"; DestDir: "{app}\libs\mysql\win32\lib"; Flags: ignoreversion
 Source: "{#ProjectRoot}\libs\mysql\win32\lib\libssl-1_1.dll"; DestDir: "{app}\libs\mysql\win32\lib"; Flags: ignoreversion
