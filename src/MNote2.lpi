@@ -23,7 +23,7 @@
     <VersionInfo>
       <UseVersionInfo Value="True"/>
       <MajorVersionNr Value="2"/>
-      <MinorVersionNr Value="82"/>
+      <MinorVersionNr Value="84"/>
       <Language Value="0416"/>
     </VersionInfo>
     <BuildModes Count="1">
