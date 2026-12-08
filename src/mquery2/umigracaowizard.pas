@@ -3,9 +3,11 @@ unit umigracaowizard;
 { Wizard de migração de tabelas (estrutura e dados) entre bancos do Query Tools.
   Motores: 0 MySQL, 1 PostgreSQL, 2 SQLite, 3 SQL Server, 4 Oracle.
 
-  A origem é a conexão da aba Tools que abriu o wizard. O destino pode ser
-  outra conexão aberta (inclusive de outro tipo de banco), outro banco/schema
-  no mesmo servidor da origem ou um arquivo SQLite (novo ou existente).
+  Qualquer banco para qualquer banco: o passo 1 escolhe o tipo e os acessos
+  (servidor, porta, usuário, senha, banco/arquivo, schema) da origem e do
+  destino. O wizard abre conexões próprias, sem mexer nas conexões das abas;
+  o formulário principal só informa como preparar a biblioteca cliente de
+  cada tipo de banco (TMigConfigurarConexao).
 
   Passos: 1 origem e destino, 2 tabelas, 3 opções, 4 revisão do script de
   estrutura (editável), 5 execução (estrutura e cópia dos dados). }
@@ -17,22 +19,28 @@ interface
 uses
   Classes, SysUtils, Math, StrUtils, LazUTF8, Forms, Controls, Graphics, Dialogs, StdCtrls,
   ExtCtrls, ComCtrls, CheckLst, DB, FmtBCD,
-  SynEdit, SynHighlighterSQL, ZConnection, ZDataset, ZDatasetParam, ZSqlMetadata;
-
-const
-  MIG_MODO_CONEXAO = 0;      // outra conexão aberta no Query Tools
-  MIG_MODO_MESMO_SERV = 1;   // outro banco/schema no servidor da origem
-  MIG_MODO_SQLITE = 2;       // arquivo SQLite (Conn serve de modelo)
+  SynEdit, SynHighlighterSQL, ZConnection, ZDataset, ZDatasetParam, ZSqlMetadata,
+  mquery_sqlassist;
 
 type
+  { Acessos de um tipo de banco (valores iniciais vindos do Query Tools) }
+  TMigAcesso = record
+    Host: string;
+    Porta: Integer;
+    Usuario, Senha, Banco, Schema: string;
+  end;
+  TMigAcessos = array[0..4] of TMigAcesso;
+
+  { Ajusta protocolo e biblioteca cliente de AConn para o tipo de banco }
+  TMigConfigurarConexao = function(AEngine: Integer; AConn: TZConnection;
+    out AErro: string): Boolean of object;
+
   TMigLado = record
     Engine: Integer;
     Conn: TZConnection;
     Banco, Schema: string;
     Descricao: string;
-    Modo: Integer;
   end;
-  TMigLados = array of TMigLado;
 
   TMigColuna = record
     Nome: string;
@@ -43,15 +51,25 @@ type
   end;
   TMigColunas = array of TMigColuna;
 
+  { Campos de conexão de um lado (0 origem, 1 destino) }
+  TMigPainel = record
+    GB: TGroupBox;
+    CbTipo: TComboBox;
+    LblHost, LblPorta, LblUsuario, LblSenha, LblBanco, LblSchema, LblStatus: TLabel;
+    EdHost, EdPorta, EdUsuario, EdSenha, EdBanco, EdSchema: TEdit;
+    BtnArquivo, BtnTestar: TButton;
+  end;
+
   { TfrmMigracaoWizard }
 
   TfrmMigracaoWizard = class(TForm)
   private
+    FAcessos: TMigAcessos;
+    FConfigurar: TMigConfigurarConexao;
+    FEngineOrigemInicial, FEngineDestinoInicial: Integer;
     FOrigem: TMigLado;
-    FDestinos: TMigLados;
     FDestino: TMigLado;
-    FDestinoTemp: Boolean;      // FDestino.Conn foi criada pelo wizard
-    FTabelasOrigemLidas: Boolean;
+    FAssinaturaOrigem: string;  // tabelas da origem já lidas para estes acessos
     FTabelasDestino: TStringList;
     FExecutando, FCancelar, FConcluido: Boolean;
 
@@ -63,12 +81,9 @@ type
     FTS1, FTS2, FTS3, FTS4, FTS5: TTabSheet;
 
     // Passo 1
-    FLblOrigem: TLabel;
-    FRgDestino: TRadioGroup;
-    FLblBanco, FLblSchema, FLblDestHint: TLabel;
-    FEdBanco, FEdSchema: TEdit;
-    FBtnArquivo: TButton;
-    FSaveSQLiteDlg: TSaveDialog;
+    FPainel: array[0..1] of TMigPainel;
+    FLblDestHint: TLabel;
+    FOpenSQLiteDlg, FSaveSQLiteDlg: TOpenDialog;
 
     // Passo 2
     FClbTabelas: TCheckListBox;
@@ -94,14 +109,19 @@ type
     FMemoLog: TMemo;
 
     procedure BuildUI;
+    procedure BuildPainel(ALado: Integer; ALeft: Integer; const ATitulo: string);
     procedure UpdateStepUI;
     function NomeMotor(AEngine: Integer): string;
     function QuoteId(AEngine: Integer; const AName: string): string;
     function Qualificado(const ALado: TMigLado; const ATabela: string): string;
     function NomeDestino(const AName: string): string;
-    function ClonarConexao(ABase: TZConnection; const ABanco: string): TZConnection;
-    procedure LiberarDestino;
-    function PrepararDestino: Boolean;
+    function PainelEngine(ALado: Integer): Integer;
+    procedure PreencherPainel(ALado: Integer);
+    procedure AjustarPainel(ALado: Integer);
+    procedure SugerirNomes;
+    function AbrirConexao(ALado: Integer; out AResultado: TMigLado; out AErro: string): Boolean;
+    procedure LiberarConexoes;
+    function PrepararConexoes: Boolean;
     procedure LerTabelas(const ALado: TMigLado; AList: TStrings);
     function LerColunas(const ALado: TMigLado; const ATabela: string): TMigColunas;
     function TipoDestino(const ACol: TMigColuna): string;
@@ -114,8 +134,9 @@ type
     function CopiarDados(const ATabela: string; out ALinhas: Int64): Boolean;
     procedure AtribuirParam(P: TZParam; F: TField);
 
-    procedure RgDestinoClick(Sender: TObject);
+    procedure CbTipoChange(Sender: TObject);
     procedure BtnArquivoClick(Sender: TObject);
+    procedure BtnTestarClick(Sender: TObject);
     procedure BtnMarcarClick(Sender: TObject);
     procedure BtnDesmarcarClick(Sender: TObject);
     procedure ClbTabelasClickCheck(Sender: TObject);
@@ -126,8 +147,10 @@ type
     procedure BtnCloseClick(Sender: TObject);
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
   public
-    constructor CreateWizard(AOwner: TComponent; const AOrigem: TMigLado;
-      const ADestinos: TMigLados);
+    { AEngineOrigem: tipo de banco da aba que abriu o wizard; AEngineDestino:
+      sugestão inicial para o destino. }
+    constructor CreateWizard(AOwner: TComponent; AEngineOrigem, AEngineDestino: Integer;
+      const AAcessos: TMigAcessos; AConfigurar: TMigConfigurarConexao);
     destructor Destroy; override;
   end;
 
@@ -137,19 +160,23 @@ const
   TIPOS_TEXTO = [ftString, ftFixedChar, ftWideString, ftFixedWideChar];
   TIPOS_MEMO = [ftMemo, ftWideMemo, ftFmtMemo, ftOraClob];
   TIPOS_BLOB = [ftBlob, ftGraphic, ftBytes, ftVarBytes, ftOraBlob, ftTypedBinary];
+  PORTA_PADRAO: array[0..4] of Integer = (3306, 5432, 0, 1433, 1521);
 
 { TfrmMigracaoWizard }
 
 constructor TfrmMigracaoWizard.CreateWizard(AOwner: TComponent;
-  const AOrigem: TMigLado; const ADestinos: TMigLados);
+  AEngineOrigem, AEngineDestino: Integer; const AAcessos: TMigAcessos;
+  AConfigurar: TMigConfigurarConexao);
 begin
   inherited CreateNew(AOwner);
-  FOrigem := AOrigem;
-  FDestinos := Copy(ADestinos);
+  FAcessos := AAcessos;
+  FConfigurar := AConfigurar;
+  FEngineOrigemInicial := EnsureRange(AEngineOrigem, 0, 4);
+  FEngineDestinoInicial := EnsureRange(AEngineDestino, 0, 4);
   FTabelasDestino := TStringList.Create;
   FTabelasDestino.CaseSensitive := False;
 
-  Caption := 'Wizard de Migração de Tabelas (' + NomeMotor(FOrigem.Engine) + ')';
+  Caption := 'Wizard de Migração de Tabelas';
   Width := 980;
   Height := 680;
   Position := poScreenCenter;
@@ -161,7 +188,7 @@ end;
 
 destructor TfrmMigracaoWizard.Destroy;
 begin
-  LiberarDestino;
+  LiberarConexoes;
   FTabelasDestino.Free;
   inherited Destroy;
 end;
@@ -232,69 +259,36 @@ begin
   FTS5 := TTabSheet.Create(FPC); FTS5.PageControl := FPC;
 
   // ==================== PASSO 1: origem e destino ====================
-  Lbl := TLabel.Create(FTS1);
-  Lbl.Parent := FTS1;
-  Lbl.Caption := 'Origem:';
-  Lbl.Font.Style := [fsBold];
-  Lbl.SetBounds(16, 16, 80, 18);
-
-  FLblOrigem := TLabel.Create(FTS1);
-  FLblOrigem.Parent := FTS1;
-  FLblOrigem.Caption := FOrigem.Descricao;
-  FLblOrigem.SetBounds(100, 16, 840, 18);
-
-  FRgDestino := TRadioGroup.Create(FTS1);
-  FRgDestino.Parent := FTS1;
-  FRgDestino.Caption := 'Destino';
-  FRgDestino.SetBounds(16, 46, 930, 40 + 24 * Max(1, Length(FDestinos)));
-  for I := 0 to High(FDestinos) do
-    FRgDestino.Items.Add(FDestinos[I].Descricao);
-  FRgDestino.OnClick := @RgDestinoClick;
-
-  FLblBanco := TLabel.Create(FTS1);
-  FLblBanco.Parent := FTS1;
-  FLblBanco.SetBounds(16, FRgDestino.Top + FRgDestino.Height + 18, 130, 18);
-
-  FEdBanco := TEdit.Create(FTS1);
-  FEdBanco.Parent := FTS1;
-  FEdBanco.SetBounds(150, FLblBanco.Top - 3, 560, 24);
-
-  FBtnArquivo := TButton.Create(FTS1);
-  FBtnArquivo.Parent := FTS1;
-  FBtnArquivo.Caption := 'Escolher...';
-  FBtnArquivo.SetBounds(718, FEdBanco.Top, 100, 24);
-  FBtnArquivo.OnClick := @BtnArquivoClick;
-
-  FLblSchema := TLabel.Create(FTS1);
-  FLblSchema.Parent := FTS1;
-  FLblSchema.Caption := 'Schema:';
-  FLblSchema.SetBounds(16, FLblBanco.Top + 34, 130, 18);
-
-  FEdSchema := TEdit.Create(FTS1);
-  FEdSchema.Parent := FTS1;
-  FEdSchema.SetBounds(150, FLblSchema.Top - 3, 260, 24);
+  BuildPainel(0, 12, 'Origem');
+  BuildPainel(1, 486, 'Destino');
 
   FLblDestHint := TLabel.Create(FTS1);
   FLblDestHint.Parent := FTS1;
   FLblDestHint.WordWrap := True;
   FLblDestHint.AutoSize := False;
   FLblDestHint.Font.Color := RGBToColor(71, 85, 105);
-  FLblDestHint.SetBounds(16, FLblSchema.Top + 40, 930, 60);
+  FLblDestHint.SetBounds(12, 386, 940, 90);
   FLblDestHint.Caption :=
-    'Para migrar para outro tipo de banco, conecte-o antes na aba dele no Query Tools; ' +
-    'a conexão aberta passa a aparecer nesta lista. O destino pode ser um banco/schema ' +
-    'diferente no mesmo servidor ou um arquivo SQLite (criado se não existir).';
+    'Escolha o tipo de banco e os acessos da origem e do destino: qualquer banco para ' +
+    'qualquer banco (ex.: PostgreSQL -> MySQL, MySQL -> Oracle, SQL Server -> PostgreSQL) ' +
+    'ou outro banco/schema do mesmo tipo. Os campos começam com os acessos configurados ' +
+    'no Query Tools. O wizard abre conexões próprias e não altera as conexões das abas. ' +
+    'No SQLite informe o arquivo (o de destino é criado se não existir). No Oracle, ' +
+    '"Banco" é o serviço (ou SID) e "Schema" o dono das tabelas.';
 
+  FOpenSQLiteDlg := TOpenDialog.Create(Self);
+  FOpenSQLiteDlg.Title := 'Arquivo SQLite de origem';
+  FOpenSQLiteDlg.Filter := 'Bancos SQLite (*.db;*.sqlite;*.sqlite3;*.db3)|*.db;*.sqlite;*.sqlite3;*.db3|Todos os arquivos (*.*)|*.*';
   FSaveSQLiteDlg := TSaveDialog.Create(Self);
   FSaveSQLiteDlg.Title := 'Arquivo SQLite de destino';
   FSaveSQLiteDlg.DefaultExt := 'db';
-  FSaveSQLiteDlg.Filter := 'Bancos SQLite (*.db;*.sqlite;*.sqlite3;*.db3)|*.db;*.sqlite;*.sqlite3;*.db3|Todos os arquivos (*.*)|*.*';
+  FSaveSQLiteDlg.Filter := FOpenSQLiteDlg.Filter;
   FSaveSQLiteDlg.Options := FSaveSQLiteDlg.Options - [ofOverwritePrompt];
 
-  if FRgDestino.Items.Count > 0 then
-    FRgDestino.ItemIndex := 0;
-  RgDestinoClick(nil);
-
+  FPainel[0].CbTipo.ItemIndex := FEngineOrigemInicial;
+  FPainel[1].CbTipo.ItemIndex := FEngineDestinoInicial;
+  PreencherPainel(0);
+  PreencherPainel(1);
   // ==================== PASSO 2: tabelas ====================
   Pnl := TPanel.Create(FTS2);
   Pnl.Parent := FTS2;
@@ -371,8 +365,8 @@ begin
   FCbNomes.Style := csDropDownList;
   FCbNomes.Items.Add('Manter como na origem');
   FCbNomes.Items.Add('Converter para MAIÚSCULAS');
-  FCbNomes.Items.Add('Converter para minúsculas');
   FCbNomes.ItemIndex := 0;
+  SugerirNomes;
   FCbNomes.SetBounds(270, 228, 260, 24);
 
   FChkPararErro := TCheckBox.Create(FTS3);
@@ -529,140 +523,359 @@ begin
   end;
 end;
 
-function TfrmMigracaoWizard.ClonarConexao(ABase: TZConnection; const ABanco: string): TZConnection;
-begin
-  Result := TZConnection.Create(nil);
-  try
-    Result.Protocol := ABase.Protocol;
-    Result.HostName := ABase.HostName;
-    Result.Port := ABase.Port;
-    Result.User := ABase.User;
-    Result.Password := ABase.Password;
-    Result.LibraryLocation := ABase.LibraryLocation;
-    {$IFDEF WINDOWS}
-    if (Result.LibraryLocation = '') and (Pos('sqlite', LowerCase(ABase.Protocol)) > 0) then
-    begin
-      if FileExists(ExtractFilePath(Application.ExeName) + 'libs\sqlite\win32\sqlite3.dll') then
-        Result.LibraryLocation := ExtractFilePath(Application.ExeName) + 'libs\sqlite\win32\sqlite3.dll'
-      else if FileExists(ExpandFileName(ExtractFilePath(Application.ExeName) + '..\libs\sqlite\win32\sqlite3.dll')) then
-        Result.LibraryLocation := ExpandFileName(ExtractFilePath(Application.ExeName) + '..\libs\sqlite\win32\sqlite3.dll');
-    end;
-    {$ENDIF}
-    Result.ClientCodepage := ABase.ClientCodepage;
-    Result.ControlsCodePage := ABase.ControlsCodePage;
-    Result.Properties.Assign(ABase.Properties);
-    Result.LoginPrompt := False;
-    Result.Database := ABanco;
-    Result.Connect;
-  except
-    Result.Free;
-    raise;
-  end;
-end;
-
-procedure TfrmMigracaoWizard.LiberarDestino;
-begin
-  if FDestinoTemp and (FDestino.Conn <> nil) then
-  begin
-    try
-      FDestino.Conn.Disconnect;
-    except
-    end;
-    FreeAndNil(FDestino.Conn);
-  end;
-  FDestinoTemp := False;
-  FDestino.Conn := nil;
-end;
-
-{ Monta FDestino a partir do passo 1 e conecta; lê as tabelas que já existem. }
-function TfrmMigracaoWizard.PrepararDestino: Boolean;
+procedure TfrmMigracaoWizard.BuildPainel(ALado: Integer; ALeft: Integer; const ATitulo: string);
 var
-  Sel: TMigLado;
-  Banco, Schema: string;
+  P: ^TMigPainel;
+  Y: Integer;
+
+  function NovoLabel(const ACaption: string; ATop: Integer): TLabel;
+  begin
+    Result := TLabel.Create(P^.GB);
+    Result.Parent := P^.GB;
+    Result.Caption := ACaption;
+    Result.SetBounds(12, ATop + 3, 110, 18);
+  end;
+
+  function NovoEdit(ATop, AWidth: Integer): TEdit;
+  begin
+    Result := TEdit.Create(P^.GB);
+    Result.Parent := P^.GB;
+    Result.SetBounds(126, ATop, AWidth, 24);
+  end;
+
+begin
+  P := @FPainel[ALado];
+  P^.GB := TGroupBox.Create(FTS1);
+  P^.GB.Parent := FTS1;
+  P^.GB.Caption := ATitulo;
+  P^.GB.SetBounds(ALeft, 8, 462, 370);
+
+  Y := 10;
+  NovoLabel('Tipo de banco:', Y);
+  P^.CbTipo := TComboBox.Create(P^.GB);
+  P^.CbTipo.Parent := P^.GB;
+  P^.CbTipo.Style := csDropDownList;
+  P^.CbTipo.Items.CommaText := 'MySQL,PostgreSQL,SQLite,"SQL Server",Oracle';
+  P^.CbTipo.SetBounds(126, Y, 200, 24);
+  P^.CbTipo.Tag := ALado;
+  P^.CbTipo.OnChange := @CbTipoChange;
+
+  Inc(Y, 36);
+  P^.LblHost := NovoLabel('Servidor:', Y);
+  P^.EdHost := NovoEdit(Y, 320);
+  Inc(Y, 32);
+  P^.LblPorta := NovoLabel('Porta:', Y);
+  P^.EdPorta := NovoEdit(Y, 90);
+  Inc(Y, 32);
+  P^.LblUsuario := NovoLabel('Usuário:', Y);
+  P^.EdUsuario := NovoEdit(Y, 200);
+  Inc(Y, 32);
+  P^.LblSenha := NovoLabel('Senha:', Y);
+  P^.EdSenha := NovoEdit(Y, 200);
+  P^.EdSenha.PasswordChar := '*';
+  Inc(Y, 32);
+  P^.LblBanco := NovoLabel('Banco:', Y);
+  P^.EdBanco := NovoEdit(Y, 250);
+  P^.BtnArquivo := TButton.Create(P^.GB);
+  P^.BtnArquivo.Parent := P^.GB;
+  P^.BtnArquivo.Caption := '...';
+  P^.BtnArquivo.SetBounds(382, Y, 64, 24);
+  P^.BtnArquivo.Tag := ALado;
+  P^.BtnArquivo.OnClick := @BtnArquivoClick;
+  Inc(Y, 32);
+  P^.LblSchema := NovoLabel('Schema:', Y);
+  P^.EdSchema := NovoEdit(Y, 200);
+
+  Inc(Y, 40);
+  P^.BtnTestar := TButton.Create(P^.GB);
+  P^.BtnTestar.Parent := P^.GB;
+  P^.BtnTestar.Caption := 'Testar conexão';
+  P^.BtnTestar.SetBounds(126, Y, 130, 28);
+  P^.BtnTestar.Tag := ALado;
+  P^.BtnTestar.OnClick := @BtnTestarClick;
+
+  P^.LblStatus := TLabel.Create(P^.GB);
+  P^.LblStatus.Parent := P^.GB;
+  P^.LblStatus.AutoSize := False;
+  P^.LblStatus.WordWrap := True;
+  P^.LblStatus.SetBounds(12, Y + 34, 436, 40);
+end;
+
+function TfrmMigracaoWizard.PainelEngine(ALado: Integer): Integer;
+begin
+  Result := FPainel[ALado].CbTipo.ItemIndex;
+end;
+
+procedure TfrmMigracaoWizard.PreencherPainel(ALado: Integer);
+var
+  E: Integer;
+  A: TMigAcesso;
+begin
+  E := PainelEngine(ALado);
+  if E < 0 then Exit;
+  A := FAcessos[E];
+  with FPainel[ALado] do
+  begin
+    EdHost.Text := A.Host;
+    if A.Porta > 0 then
+      EdPorta.Text := IntToStr(A.Porta)
+    else if PORTA_PADRAO[E] > 0 then
+      EdPorta.Text := IntToStr(PORTA_PADRAO[E])
+    else
+      EdPorta.Text := '';
+    EdUsuario.Text := A.Usuario;
+    EdSenha.Text := A.Senha;
+    EdBanco.Text := A.Banco;
+    EdSchema.Text := A.Schema;
+    if (EdSchema.Text = '') then
+      case E of
+        1: EdSchema.Text := 'public';
+        3: EdSchema.Text := 'dbo';
+        4: EdSchema.Text := UpperCase(A.Usuario);
+      end;
+    LblStatus.Caption := '';
+  end;
+  AjustarPainel(ALado);
+  SugerirNomes;
+end;
+
+procedure TfrmMigracaoWizard.AjustarPainel(ALado: Integer);
+var
+  E: Integer;
+  Servidor: Boolean;
+begin
+  E := PainelEngine(ALado);
+  Servidor := E <> 2;
+  with FPainel[ALado] do
+  begin
+    EdHost.Enabled := Servidor;      LblHost.Enabled := Servidor;
+    EdPorta.Enabled := Servidor;     LblPorta.Enabled := Servidor;
+    EdUsuario.Enabled := Servidor;   LblUsuario.Enabled := Servidor;
+    EdSenha.Enabled := Servidor;     LblSenha.Enabled := Servidor;
+    EdSchema.Enabled := E in [1, 3, 4];
+    LblSchema.Enabled := EdSchema.Enabled;
+    BtnArquivo.Visible := E = 2;
+    case E of
+      2: LblBanco.Caption := 'Arquivo:';
+      4: LblBanco.Caption := 'Serviço/SID:';
+    else
+      LblBanco.Caption := 'Banco:';
+    end;
+    if E = 4 then
+      LblSchema.Caption := 'Schema (dono):'
+    else
+      LblSchema.Caption := 'Schema:';
+  end;
+end;
+
+procedure TfrmMigracaoWizard.SugerirNomes;
+var
+  O, D: Integer;
+begin
+  if FCbNomes = nil then Exit;
+  O := PainelEngine(0);
+  D := PainelEngine(1);
+  if (D = 4) and (O <> 4) then
+    FCbNomes.ItemIndex := 1
+  else if (O = 4) and (D <> 4) then
+    FCbNomes.ItemIndex := 2
+  else
+    FCbNomes.ItemIndex := 0;
+end;
+
+{ Abre uma conexão nova com os acessos do painel ALado. }
+function TfrmMigracaoWizard.AbrirConexao(ALado: Integer; out AResultado: TMigLado;
+  out AErro: string): Boolean;
+var
+  E, Porta, P: Integer;
+  Host, Banco, Schema, ConnStr, SIDStr: string;
+  C: TZConnection;
 begin
   Result := False;
-  if FRgDestino.ItemIndex < 0 then
+  AErro := '';
+  AResultado.Conn := nil;
+  E := PainelEngine(ALado);
+  AResultado.Engine := E;
+  if E < 0 then
   begin
-    ShowMessage('Escolha um destino.');
+    AErro := 'Escolha o tipo de banco.';
     Exit;
   end;
-  LiberarDestino;
-  Sel := FDestinos[FRgDestino.ItemIndex];
-  Banco := Trim(FEdBanco.Text);
-  Schema := Trim(FEdSchema.Text);
-  FDestino := Sel;
-  FDestino.Conn := nil;
+
+  with FPainel[ALado] do
+  begin
+    Host := Trim(EdHost.Text);
+    Porta := StrToIntDef(Trim(EdPorta.Text), 0);
+    Banco := Trim(EdBanco.Text);
+    Schema := Trim(EdSchema.Text);
+  end;
+  if (E = 2) and (Banco = '') then
+  begin
+    AErro := 'Informe o arquivo SQLite.';
+    Exit;
+  end;
+  if (E = 2) and (ALado = 0) and not FileExists(Banco) then
+  begin
+    AErro := 'Arquivo SQLite não encontrado: ' + Banco;
+    Exit;
+  end;
+  if (E <> 2) and (Host = '') and (E <> 4) then
+  begin
+    AErro := 'Informe o servidor.';
+    Exit;
+  end;
+  // host:porta no campo servidor (exceto Oracle, que monta a string própria)
+  if (E in [0, 1, 3]) then
+  begin
+    P := LastDelimiter(':', Host);
+    if (P > 1) and (Pos(':', Copy(Host, 1, P - 1)) = 0) then
+    begin
+      Porta := StrToIntDef(Copy(Host, P + 1, MaxInt), Porta);
+      Host := Copy(Host, 1, P - 1);
+    end;
+  end;
+
+  C := TZConnection.Create(nil);
+  try
+    C.LoginPrompt := False;
+    if Assigned(FConfigurar) and not FConfigurar(E, C, AErro) then
+      raise Exception.Create(AErro);
+    if E = 2 then
+      C.Database := Banco
+    else
+    begin
+      C.User := FPainel[ALado].EdUsuario.Text;
+      C.Password := FPainel[ALado].EdSenha.Text;
+      if E = 4 then
+      begin
+        C.HostName := Host;
+        if Porta > 0 then C.Port := Porta;
+        ConnStr := BuildOracleConnectString(Host, Banco, Porta, False);
+        C.Database := ConnStr;
+      end
+      else
+      begin
+        C.HostName := Host;
+        if Porta > 0 then C.Port := Porta;
+        C.Database := Banco;
+      end;
+    end;
+
+    try
+      C.Connect;
+    except
+      on Ex: Exception do
+      begin
+        // Oracle: serviço desconhecido -> tenta o mesmo nome como SID
+        SIDStr := '';
+        if E = 4 then
+          SIDStr := BuildOracleConnectString(Host, Banco, Porta, True);
+        if (E = 4) and (Pos('ORA-12514', Ex.Message) > 0) and (SIDStr <> ConnStr) then
+        begin
+          C.Database := SIDStr;
+          C.Connect;
+        end
+        else
+          raise;
+      end;
+    end;
+
+    case E of
+      1: if Schema = '' then Schema := 'public';
+      3: if Schema = '' then Schema := 'dbo';
+      4: if Schema = '' then Schema := UpperCase(C.User) else Schema := UpperCase(Schema);
+    else
+      Schema := '';
+    end;
+    AResultado.Conn := C;
+    AResultado.Banco := Banco;
+    AResultado.Schema := Schema;
+    if E = 2 then
+      AResultado.Descricao := 'SQLite - arquivo ' + Banco
+    else
+      AResultado.Descricao := NomeMotor(E) + ' - ' + Host +
+        IfThen(Porta > 0, ':' + IntToStr(Porta), '') +
+        IfThen(Banco <> '', ' / banco ' + Banco, '') +
+        IfThen(Schema <> '', ' / schema ' + Schema, '');
+    Result := True;
+  except
+    on Ex: Exception do
+    begin
+      if AErro = '' then
+        AErro := Ex.Message;
+      C.Free;
+      AResultado.Conn := nil;
+    end;
+  end;
+end;
+
+procedure TfrmMigracaoWizard.LiberarConexoes;
+
+  procedure Libera(var ALado: TMigLado);
+  begin
+    if ALado.Conn <> nil then
+    begin
+      try
+        ALado.Conn.Disconnect;
+      except
+      end;
+      FreeAndNil(ALado.Conn);
+    end;
+  end;
+
+begin
+  Libera(FOrigem);
+  Libera(FDestino);
+end;
+
+{ Conecta origem e destino com os acessos do passo 1 e lê as tabelas que já
+  existem no destino. }
+function TfrmMigracaoWizard.PrepararConexoes: Boolean;
+var
+  Erro: string;
+begin
+  Result := False;
+  LiberarConexoes;
+  if not AbrirConexao(0, FOrigem, Erro) then
+  begin
+    FPainel[0].LblStatus.Font.Color := clRed;
+    FPainel[0].LblStatus.Caption := 'Falha: ' + Erro;
+    ShowMessage('Não foi possível conectar na origem:' + LineEnding + Erro);
+    Exit;
+  end;
+  FPainel[0].LblStatus.Font.Color := clGreen;
+  FPainel[0].LblStatus.Caption := 'Conectado.';
+  if not AbrirConexao(1, FDestino, Erro) then
+  begin
+    FPainel[1].LblStatus.Font.Color := clRed;
+    FPainel[1].LblStatus.Caption := 'Falha: ' + Erro;
+    ShowMessage('Não foi possível conectar no destino:' + LineEnding + Erro);
+    LiberarConexoes;
+    Exit;
+  end;
+  FPainel[1].LblStatus.Font.Color := clGreen;
+  FPainel[1].LblStatus.Caption := 'Conectado.';
+
+  if (FOrigem.Engine = FDestino.Engine) and
+     SameText(FOrigem.Descricao, FDestino.Descricao) then
+  begin
+    ShowMessage('Origem e destino são o mesmo banco/schema. Escolha outro destino.');
+    LiberarConexoes;
+    Exit;
+  end;
 
   try
-    case Sel.Modo of
-      MIG_MODO_CONEXAO:
-        begin
-          FDestino.Conn := Sel.Conn;
-          FDestino.Banco := Sel.Conn.Database;
-          FDestino.Schema := Schema;
-        end;
-      MIG_MODO_MESMO_SERV:
-        begin
-          FDestino.Schema := Schema;
-          if Sel.Engine = 4 then
-          begin
-            // Oracle: mesma conexão, outro schema (dono)
-            FDestino.Conn := Sel.Conn;
-            FDestino.Schema := UpperCase(Schema);
-          end
-          else if (Banco = '') or SameText(Banco, Sel.Conn.Database) then
-          begin
-            FDestino.Conn := Sel.Conn;
-            FDestino.Banco := Sel.Conn.Database;
-          end
-          else
-          begin
-            FDestino.Conn := ClonarConexao(Sel.Conn, Banco);
-            FDestinoTemp := True;
-            FDestino.Banco := Banco;
-          end;
-        end;
-      MIG_MODO_SQLITE:
-        begin
-          if Banco = '' then
-          begin
-            ShowMessage('Informe o arquivo SQLite de destino.');
-            Exit;
-          end;
-          FDestino.Conn := ClonarConexao(Sel.Conn, Banco);
-          FDestinoTemp := True;
-          FDestino.Banco := Banco;
-          FDestino.Schema := '';
-        end;
-    end;
-
-    if (FDestino.Engine in [1, 3, 4]) and (FDestino.Schema = '') then
-    begin
-      ShowMessage('Informe o schema de destino.');
-      LiberarDestino;
-      Exit;
-    end;
-    if (FDestino.Conn = FOrigem.Conn) and SameText(FDestino.Schema, FOrigem.Schema) then
-    begin
-      ShowMessage('Origem e destino são o mesmo banco/schema. Escolha outro destino.');
-      LiberarDestino;
-      Exit;
-    end;
-    if not FDestino.Conn.Connected then
-      FDestino.Conn.Connect;
-
     FTabelasDestino.Clear;
     LerTabelas(FDestino, FTabelasDestino);
     Result := True;
   except
     on E: Exception do
     begin
-      LiberarDestino;
-      ShowMessage('Não foi possível usar o destino: ' + E.Message);
+      ShowMessage('Erro ao ler as tabelas do destino: ' + E.Message);
+      LiberarConexoes;
     end;
   end;
 end;
-
 procedure TfrmMigracaoWizard.LerTabelas(const ALado: TMigLado; AList: TStrings);
 var
   Q: TZQuery;
@@ -1336,49 +1549,50 @@ begin
   end;
 end;
 
-procedure TfrmMigracaoWizard.RgDestinoClick(Sender: TObject);
-var
-  D: TMigLado;
+procedure TfrmMigracaoWizard.CbTipoChange(Sender: TObject);
 begin
-  if FRgDestino.ItemIndex < 0 then Exit;
-  D := FDestinos[FRgDestino.ItemIndex];
-  FBtnArquivo.Visible := D.Modo = MIG_MODO_SQLITE;
-  FLblBanco.Caption := IfThen(D.Modo = MIG_MODO_SQLITE, 'Arquivo SQLite:', 'Banco:');
-  FEdBanco.Text := D.Banco;
-  FEdSchema.Text := D.Schema;
-
-  case D.Modo of
-    MIG_MODO_CONEXAO:
-      FEdBanco.Enabled := False;
-    MIG_MODO_MESMO_SERV:
-      FEdBanco.Enabled := D.Engine in [0, 1, 3];
-    MIG_MODO_SQLITE:
-      FEdBanco.Enabled := True;
-  end;
-  FEdSchema.Enabled := (D.Engine in [1, 3, 4]) and (D.Modo <> MIG_MODO_SQLITE);
-  FLblSchema.Enabled := FEdSchema.Enabled;
-  if not FEdSchema.Enabled then
-    FEdSchema.Text := '';
-
-  // Sugestão de conversão de nomes conforme o destino
-  if FCbNomes <> nil then
-  begin
-    if (D.Engine = 4) and (FOrigem.Engine <> 4) then
-      FCbNomes.ItemIndex := 1
-    else if (FOrigem.Engine = 4) and (D.Engine <> 4) then
-      FCbNomes.ItemIndex := 2
-    else
-      FCbNomes.ItemIndex := 0;
-  end;
+  PreencherPainel(TComponent(Sender).Tag);
 end;
 
 procedure TfrmMigracaoWizard.BtnArquivoClick(Sender: TObject);
+var
+  Lado: Integer;
+  Dlg: TOpenDialog;
 begin
-  FSaveSQLiteDlg.FileName := FEdBanco.Text;
-  if FSaveSQLiteDlg.Execute then
-    FEdBanco.Text := FSaveSQLiteDlg.FileName;
+  Lado := TComponent(Sender).Tag;
+  if Lado = 0 then Dlg := FOpenSQLiteDlg else Dlg := FSaveSQLiteDlg;
+  Dlg.FileName := FPainel[Lado].EdBanco.Text;
+  if Dlg.Execute then
+    FPainel[Lado].EdBanco.Text := Dlg.FileName;
 end;
 
+procedure TfrmMigracaoWizard.BtnTestarClick(Sender: TObject);
+var
+  Lado: Integer;
+  L: TMigLado;
+  Erro: string;
+begin
+  Lado := TComponent(Sender).Tag;
+  FPainel[Lado].LblStatus.Font.Color := clDefault;
+  FPainel[Lado].LblStatus.Caption := 'Conectando...';
+  Application.ProcessMessages;
+  Screen.Cursor := crHourGlass;
+  try
+    if AbrirConexao(Lado, L, Erro) then
+    begin
+      FPainel[Lado].LblStatus.Font.Color := clGreen;
+      FPainel[Lado].LblStatus.Caption := 'Conexão OK: ' + L.Descricao;
+      L.Conn.Free;
+    end
+    else
+    begin
+      FPainel[Lado].LblStatus.Font.Color := clRed;
+      FPainel[Lado].LblStatus.Caption := 'Falha: ' + Erro;
+    end;
+  finally
+    Screen.Cursor := crDefault;
+  end;
+end;
 procedure TfrmMigracaoWizard.BtnMarcarClick(Sender: TObject);
 begin
   FClbTabelas.CheckAll(cbChecked);
@@ -1436,15 +1650,20 @@ begin
       begin
         Screen.Cursor := crHourGlass;
         try
-          if not PrepararDestino then Exit;
-          if not FTabelasOrigemLidas then
+          if not PrepararConexoes then
+          begin
+            Screen.Cursor := crDefault;
+            Exit;
+          end;
+          // relê as tabelas quando os acessos da origem mudaram
+          if FAssinaturaOrigem <> FOrigem.Descricao then
           begin
             Tabs := TStringList.Create;
             try
               LerTabelas(FOrigem, Tabs);
               FClbTabelas.Items.Assign(Tabs);
               FClbTabelas.CheckAll(cbChecked);
-              FTabelasOrigemLidas := True;
+              FAssinaturaOrigem := FOrigem.Descricao;
             finally
               Tabs.Free;
             end;

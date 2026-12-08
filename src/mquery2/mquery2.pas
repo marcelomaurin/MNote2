@@ -557,6 +557,7 @@ type
     procedure AbrirWizardImportCSV(AEngineIndex: Integer);
     procedure btMigracaoWizardClick(Sender: TObject);
     procedure AbrirWizardMigracao(AEngineIndex: Integer);
+    function MigConfigurarConexao(AEngine: Integer; AConn: TZConnection; out AErro: string): Boolean;
     procedure WizardSendToDER(AEngineIndex: Integer; const ASQL: string);
     procedure WizardRefreshTables(AEngineIndex: Integer);
     procedure OcultarAbasSQL;
@@ -10089,71 +10090,165 @@ begin
     AbrirWizardMigracao(TComponent(Sender).Tag);
 end;
 
-{ Abre o wizard de migração com a conexão da aba como origem. Destinos: as
-  outras conexões abertas, outro banco/schema no mesmo servidor e um arquivo
-  SQLite (usando a configuração da conexão SQLite como modelo). }
+{ Prepara uma conexão nova do wizard de migração para o tipo de banco AEngine:
+  protocolo e biblioteca cliente iguais aos das conexões das abas. }
+function Tfrmmquery2.MigConfigurarConexao(AEngine: Integer; AConn: TZConnection;
+  out AErro: string): Boolean;
+var
+  Base: TZConnection;
+  Biblioteca, ExeDir: string;
+begin
+  Result := False;
+  AErro := '';
+  ExeDir := ExtractFilePath(Application.ExeName);
+  Base := CmpConexao(AEngine);
+  if Base <> nil then
+  begin
+    AConn.ClientCodepage := Base.ClientCodepage;
+    AConn.ControlsCodePage := Base.ControlsCodePage;
+    AConn.Properties.Assign(Base.Properties);
+  end;
+  case AEngine of
+    0:
+      begin
+        AConn.Protocol := 'mysql';
+        {$IFDEF WINDOWS}
+        if (FSetMain <> nil) and (FSetMain.DLLMyPath <> '') then
+          AConn.LibraryLocation := FSetMain.DLLMyPath
+        else
+          AConn.LibraryLocation := ExeDir + 'libmysql.dll';
+        {$ELSE}
+        AConn.LibraryLocation := ExeDir + 'libs/linux64/libmysqlclient.so.21';
+        {$ENDIF}
+      end;
+    1:
+      begin
+        AConn.Protocol := 'postgresql';
+        {$IFDEF WINDOWS}
+        if FSetMain <> nil then
+          AConn.LibraryLocation := ResolvePostgresLibPath(FSetMain.DLLPostPath)
+        else
+          AConn.LibraryLocation := ResolvePostgresLibPath('');
+        if not FileExists(AConn.LibraryLocation) then
+        begin
+          AErro := 'Biblioteca libpq.dll não encontrada em: ' + AConn.LibraryLocation;
+          Exit;
+        end;
+        {$ELSE}
+        AConn.LibraryLocation := ExeDir + 'libs/linux64/libpq74.so';
+        {$ENDIF}
+      end;
+    2:
+      begin
+        AConn.Protocol := 'sqlite';
+        AConn.LibraryLocation := zconsqlite.LibraryLocation;
+        {$IFDEF WINDOWS}
+        if AConn.LibraryLocation = '' then
+        begin
+          if FileExists(ExeDir + 'libs\sqlite\win32\sqlite3.dll') then
+            AConn.LibraryLocation := ExeDir + 'libs\sqlite\win32\sqlite3.dll'
+          else if FileExists(ExpandFileName(ExeDir + '..\libs\sqlite\win32\sqlite3.dll')) then
+            AConn.LibraryLocation := ExpandFileName(ExeDir + '..\libs\sqlite\win32\sqlite3.dll');
+        end;
+        {$ENDIF}
+      end;
+    3:
+      begin
+        Biblioteca := '';
+        if FSetMain <> nil then Biblioteca := FSetMain.DLLMSSQLPath;
+        {$IFDEF WINDOWS}
+        Biblioteca := LocalizaBibliotecaBanco('mssql', ['sybdb.dll', 'libsybdb-5.dll', 'ntwdblib.dll'], Biblioteca);
+        {$ELSE}
+        Biblioteca := LocalizaBibliotecaBanco('mssql', ['libsybdb.so.5', 'libsybdb.so'], Biblioteca);
+        {$ENDIF}
+        if Biblioteca = '' then
+        begin
+          AErro := 'Cliente SQL Server não encontrado (sybdb.dll ou ntwdblib.dll em libs\mssql\win32).';
+          Exit;
+        end;
+        PreparaPastaBiblioteca(Biblioteca);
+        AConn.LibraryLocation := Biblioteca;
+        if Pos('sybdb', LowerCase(ExtractFileName(Biblioteca))) > 0 then
+          AConn.Protocol := 'FreeTDS_MsSQL>=2005'
+        else
+          AConn.Protocol := 'mssql';
+      end;
+    4:
+      begin
+        Biblioteca := '';
+        if FSetMain <> nil then Biblioteca := FSetMain.DLLOraclePath;
+        {$IFDEF WINDOWS}
+        Biblioteca := LocalizaBibliotecaBanco('oracle', ['oci.dll'], Biblioteca);
+        {$ELSE}
+        Biblioteca := LocalizaBibliotecaBanco('oracle', ['libclntsh.so'], Biblioteca);
+        {$ENDIF}
+        if Biblioteca = '' then
+        begin
+          AErro := 'Cliente Oracle não encontrado (oci.dll em libs\oracle\win32).';
+          Exit;
+        end;
+        PreparaPastaBiblioteca(Biblioteca);
+        AConn.Protocol := 'oracle';
+        AConn.LibraryLocation := Biblioteca;
+      end;
+  else
+    begin
+      AErro := 'Tipo de banco inválido.';
+      Exit;
+    end;
+  end;
+  Result := True;
+end;
+
+{ Abre o wizard de migração. Origem e destino podem ser qualquer tipo de banco:
+  os campos do wizard começam com os acessos configurados nas abas. A origem
+  sugerida é a da aba; o destino sugerido é outra conexão aberta. }
 procedure Tfrmmquery2.AbrirWizardMigracao(AEngineIndex: Integer);
 var
-  Origem: TMigLado;
-  Destinos: TMigLados;
-  Lado: TCmpLado;
-  K: Integer;
+  Acessos: TMigAcessos;
+  K, Destino: Integer;
   Frm: TfrmMigracaoWizard;
 
-  procedure AddDestino(AEngine: Integer; AConn: TZConnection; const ABanco,
-    ASchema, ADescricao: string; AModo: Integer);
+  procedure SetAcesso(AEngine: Integer; const AHost: string; APorta: Integer;
+    const AUsuario, ASenha, ABanco, ASchema: string);
   begin
-    SetLength(Destinos, Length(Destinos) + 1);
-    with Destinos[High(Destinos)] do
-    begin
-      Engine := AEngine;
-      Conn := AConn;
-      Banco := ABanco;
-      Schema := ASchema;
-      Descricao := ADescricao;
-      Modo := AModo;
-    end;
+    Acessos[AEngine].Host := Trim(AHost);
+    Acessos[AEngine].Porta := APorta;
+    Acessos[AEngine].Usuario := AUsuario;
+    Acessos[AEngine].Senha := ASenha;
+    Acessos[AEngine].Banco := Trim(ABanco);
+    Acessos[AEngine].Schema := Trim(ASchema);
   end;
 
 begin
-  if (CmpConexao(AEngineIndex) = nil) or not CmpConexao(AEngineIndex).Connected then
-  begin
-    ShowMessage(CmpNomeMotor(AEngineIndex) + ' não conectado! Conecte a origem antes de migrar.');
-    Exit;
-  end;
+  SetAcesso(0, edHostName.Text, zconmysql.Port, edusuario.Text, edPasswrd.Text, edBanco.Text, '');
+  if Assigned(edPortaPost) then
+    K := StrToIntDef(Trim(edPortaPost.Text), 5432)
+  else
+    K := 5432;
+  SetAcesso(1, edHostNamePost.Text, K, edusuarioPost.Text, edPasswrdPost.Text,
+    edBancoPost.Text, edSchemaPost.Text);
+  SetAcesso(2, '', 0, '', '', edDatabase.Text, '');
+  SetAcesso(3, edHostMSSQL.Text, zconMSSQL.Port, edUserMSSQL.Text, edPassMSSQL.Text,
+    edBancoMSSQL.Text, edSchemaMSSQL.Text);
+  SetAcesso(4, edHostOracle.Text, zconOracle.Port, edUserOracle.Text, edPassOracle.Text,
+    edBancoOracle.Text, edSchemaOracle.Text);
+  // SQLite: tira aspas do caminho
+  if (Length(Acessos[2].Banco) >= 2) and (Acessos[2].Banco[1] = '"') and
+     (Acessos[2].Banco[Length(Acessos[2].Banco)] = '"') then
+    Acessos[2].Banco := Copy(Acessos[2].Banco, 2, Length(Acessos[2].Banco) - 2);
 
-  Lado := CmpLadoPadrao(AEngineIndex);
-  Origem.Engine := Lado.Engine;
-  Origem.Conn := Lado.Conn;
-  Origem.Banco := Lado.Banco;
-  Origem.Schema := Lado.Schema;
-  Origem.Descricao := CmpDescreve(Lado);
-  Origem.Modo := MIG_MODO_CONEXAO;
-
-  SetLength(Destinos, 0);
+  AEngineIndex := EnsureRange(AEngineIndex, 0, 4);
+  Destino := AEngineIndex;
   for K := 0 to 4 do
     if (K <> AEngineIndex) and (CmpConexao(K) <> nil) and CmpConexao(K).Connected then
     begin
-      Lado := CmpLadoPadrao(K);
-      AddDestino(K, Lado.Conn, Lado.Banco, Lado.Schema,
-        'Conexão aberta: ' + CmpDescreve(Lado), MIG_MODO_CONEXAO);
+      Destino := K;
+      Break;
     end;
 
-  case AEngineIndex of
-    1: AddDestino(1, Origem.Conn, Origem.Banco, Origem.Schema,
-         'Outro banco ou schema neste servidor PostgreSQL', MIG_MODO_MESMO_SERV);
-    3: AddDestino(3, Origem.Conn, Origem.Banco, Origem.Schema,
-         'Outro banco ou schema neste servidor SQL Server', MIG_MODO_MESMO_SERV);
-    4: AddDestino(4, Origem.Conn, '', '',
-         'Outro schema neste servidor Oracle', MIG_MODO_MESMO_SERV);
-    0: AddDestino(0, Origem.Conn, '', '',
-         'Outro banco neste servidor MySQL', MIG_MODO_MESMO_SERV);
-  end;
-
-  if zconsqlite.Protocol <> '' then
-    AddDestino(2, zconsqlite, '', '', 'Arquivo SQLite (novo ou outro arquivo)', MIG_MODO_SQLITE);
-
-  Frm := TfrmMigracaoWizard.CreateWizard(Self, Origem, Destinos);
+  Frm := TfrmMigracaoWizard.CreateWizard(Self, AEngineIndex, Destino, Acessos,
+    @MigConfigurarConexao);
   try
     Frm.ShowModal;
   finally

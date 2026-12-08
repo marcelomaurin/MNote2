@@ -28,7 +28,9 @@ type
     procedure btIniciarClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
   private
-
+    FLblAviso: TLabel;
+    function TextoAviso: string;
+    function ConfirmaCriacaoTabelas: Boolean;
   public
     sistema : string;
     tempoinicio : TDatetime;
@@ -69,6 +71,15 @@ begin
   SISTEMA := 'LINUX';
   {$ENDIF}
 
+  // Aviso fixo: o teste altera os bancos conectados
+  FLblAviso := TLabel.Create(Self);
+  FLblAviso.Parent := tsOperacoes;
+  FLblAviso.AutoSize := False;
+  FLblAviso.WordWrap := True;
+  FLblAviso.SetBounds(32, 284, tsOperacoes.ClientWidth - 64, 140);
+  FLblAviso.Anchors := [akLeft, akTop, akRight];
+  FLblAviso.Font.Color := clMaroon;
+  FLblAviso.Caption := 'ATENÇÃO: ' + TextoAviso;
 
 end;
 
@@ -344,8 +355,39 @@ begin
   end;
 end;
 
+function TfrmBenchmark.TextoAviso: string;
+begin
+  Result :=
+    'o benchmark cria a tabela de teste tmp_teste01 nos bancos PostgreSQL e MySQL ' +
+    'configurados no Query Tools, grava 10.000 registros nela, faz as leituras e ' +
+    'apaga a tabela ao final. Se o banco ainda não estiver conectado, ele será ' +
+    'conectado. Use um banco de teste: se já existir uma tabela tmp_teste01, ' +
+    'o teste falha (e, se a criação passar, a tabela é apagada no fim).';
+end;
+
+function TfrmBenchmark.ConfirmaCriacaoTabelas: Boolean;
+var
+  Bancos: string;
+begin
+  Bancos := '';
+  if frmmquery2 <> nil then
+    Bancos := sLineBreak + sLineBreak +
+      'PostgreSQL: banco "' + Trim(frmmquery2.edBancoPost.Text) + '"' + sLineBreak +
+      'MySQL: banco "' + Trim(frmmquery2.edBanco.Text) + '"';
+  Result := MessageDlg('Benchmark - criação de tabelas de teste',
+    'O benchmark vai criar tabelas no banco de dados para teste.' + sLineBreak + sLineBreak +
+    UpperCase(Copy(TextoAviso, 1, 1)) + Copy(TextoAviso, 2, MaxInt) + Bancos +
+    sLineBreak + sLineBreak + 'Deseja continuar?',
+    mtWarning, [mbYes, mbNo], 0) = mrYes;
+end;
+
 procedure TfrmBenchmark.btIniciarClick(Sender: TObject);
 begin
+  if not ConfirmaCriacaoTabelas then
+  begin
+    lbOperacao.Caption := 'Cancelado: nenhuma tabela foi criada';
+    Exit;
+  end;
   pbTestes.Max:=4;
 
   pbTestes.Min:=0;
@@ -354,6 +396,7 @@ begin
   edRelatorio.Append('Relatorio de Benchmark');
   edRelatorio.Append('======================');
   edRelatorio.Append('Sistema Operacional '+ SISTEMA);
+  edRelatorio.Append('Aviso: tabela de teste tmp_teste01 criada e apagada em cada banco testado.');
   edRelatorio.Append(' ');
   lbOperacao.Caption:= 'Carregando Estrutura do Banco Postgres';
   Application.ProcessMessages;
