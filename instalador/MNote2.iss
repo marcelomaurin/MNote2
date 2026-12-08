@@ -47,6 +47,11 @@ Name: "{app}\libs\oracle\win32"
 Name: "{app}\libs\mssql\win32"
 Name: "{app}\runtime\python\libs\windows\x86"
 
+[InstallDelete]
+; libpq.dll antigo de versoes anteriores na raiz: o programa o carrega antes de
+; libs\postgres\win32 e ele falha (erro 126) por falta de libintl-8/MSVCR120
+Type: files; Name: "{app}\libpq.dll"
+
 [Files]
 ; Main executable
 Source: "{#ProjectRoot}\src\MNote2.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -75,6 +80,10 @@ Source: "{#ProjectRoot}\libs\mysql\win32\lib\mysqlcppconn8-2-vs14.dll"; DestDir:
 
 ; PostgreSQL 32-bit runtime
 Source: "{#ProjectRoot}\libs\postgres\win32\*.dll"; DestDir: "{app}\libs\postgres\win32"; Flags: ignoreversion
+; Dependencias do libpq.dll (OpenSSL 3 e VC++ 2015+ 32 bits), ignoradas pelo .gitignore nessa pasta
+Source: "{#ProjectRoot}\runtime\python\libs\windows\x86\libcrypto-3.dll"; DestDir: "{app}\libs\postgres\win32"; Flags: ignoreversion
+Source: "{#ProjectRoot}\runtime\python\libs\windows\x86\libssl-3.dll"; DestDir: "{app}\libs\postgres\win32"; Flags: ignoreversion
+Source: "{#ProjectRoot}\runtime\python\libs\windows\x86\vcruntime140.dll"; DestDir: "{app}\libs\postgres\win32"; Flags: ignoreversion
 
 ; Oracle 32-bit runtime (Oracle Instant Client completo, inclusive subpastas)
 Source: "{#ProjectRoot}\libs\oracle\win32\*"; DestDir: "{app}\libs\oracle\win32"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
