@@ -4,7 +4,7 @@ program mnote_tests;
 {$codepage utf8}
 
 uses
-  Classes, SysUtils, fpjson, mnote_service_base, mnote_tool_windows, mnote_commands,
+  Classes, SysUtils, Process, fpjson, mnote_console_runner, mnote_service_base, mnote_tool_windows, mnote_commands,
   mnote_fuzzy_matcher, mnote_search_types, mnote_text_search_service,
   mnote_file_search_service, mnote_file_replace_service,
   mnote_language_profile, mnote_language_registry, mnote_editor_options,
@@ -1156,6 +1156,53 @@ begin
     DeleteFile(FileName);
     RemoveDir(Root);
   end;
+end;
+
+procedure TestConsoleRunnerScript;
+var
+  Dir, Script, Saida: string;
+  L: TStringList;
+  P: TProcess;
+  Code: Integer;
+begin
+  Script := MNoteConsoleScript('Teste & título', 'echo ola& exit /b 3', 'C:\pasta com espaço');
+  Check(Pos('title Teste   título', Script) > 0,
+    'Título do console não teve os caracteres especiais removidos');
+  Check(Pos('cd /d "C:\pasta com espaço"', Script) > 0,
+    'Script do console não entra na pasta de trabalho');
+  Check((Pos('pause', Script) > 0) and (Pos('exit /b %MNOTE_RC%', Script) > 0),
+    'Script do console não espera tecla ou não devolve o código do programa');
+  {$IFDEF WINDOWS}
+  // roda o script sem janela, com entrada vazia (pause não trava)
+  Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'mnote console ção';
+  ForceDirectories(Dir);
+  L := TStringList.Create;
+  P := TProcess.Create(nil);
+  try
+    L.Text := MNoteConsoleScript('t', 'cd', Dir) ;
+    L.Text := StringReplace(L.Text, #13#10'cd'#13#10, #13#10'cd'#13#10'cmd /c exit 7'#13#10, []);
+    L.SaveToFile(Dir + PathDelim + 'run.cmd');
+    P.Executable := GetEnvironmentVariable('COMSPEC');
+    P.Parameters.Add('/c');
+    P.Parameters.Add(Dir + PathDelim + 'run.cmd');
+    P.Options := [poUsePipes, poNoConsole, poStderrToOutPut];
+    P.Execute;
+    P.CloseInput;
+    L.LoadFromStream(P.Output);
+    Saida := L.Text;
+    P.WaitOnExit;
+    Code := P.ExitStatus;
+    Check(Code = 7, 'Console não devolveu o código de saída do programa: ' + IntToStr(Code));
+    Check(Pos('mnote console ção', Saida) > 0,
+      'Console não entrou na pasta com acentos: ' + Saida);
+    Check(Pos('codigo 7', Saida) > 0, 'Console não mostrou o código final');
+  finally
+    P.Free;
+    L.Free;
+    DeleteFile(Dir + PathDelim + 'run.cmd');
+    RemoveDir(Dir);
+  end;
+  {$ENDIF}
 end;
 
 procedure TestDiagnosticsAndOutput;
@@ -2629,6 +2676,7 @@ begin
     TestTaskCommentIndex;
     Writeln('OK: índice TODO/FIXME/HACK/NOTE configurável');
     TestDiagnosticsAndOutput;
+    TestConsoleRunnerScript;
     Writeln('OK: diagnósticos e canais independentes de saída');
     TestProcessService;
     Writeln('OK: processo, stdout/stderr e timeout');

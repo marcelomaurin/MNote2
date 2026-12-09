@@ -21,7 +21,7 @@ uses
   aiproject_core, mnote_tasks_panel, mnote_changes_panel, mnote_ai_change_contract,
   mnote_source_change_types, mnote_db_dictionary_panel, mnote_task_list_panel,
   mnote_output_panel, mnote_output_model, mnote_problems_panel,
-  mnote_build_service, mnote_terminal_panel, mnote_ai_types,
+  mnote_build_service, mnote_console_runner, mnote_terminal_panel, mnote_ai_types,
   mnote_ai_session, mnote_ai_monitor_panel, ia_config, LCLIntf,
   mnote_ai_actions, mnote_database_completion_provider,
   mnote_sql_validation_service, mnote_ai_plan_contract,
@@ -325,6 +325,8 @@ type
     FBuildService: TMNoteBuildService;
     FBuildStartTick: QWord;
     FRunCapture: TMemo;
+    FConsoleRunner: TMNoteConsoleRunner;
+    FConsoleCanal: TMNoteOutputChannel;
     FBuildRebuild: Boolean;
     FTerminalPanel: TMNoteTerminalPanel;
     FAIMonitorPanel: TMNoteAIMonitorPanel;
@@ -547,6 +549,11 @@ type
     function FocusFile(const FullName: string): Boolean;
     function GetFile(const FullName: string): WideString;
     function DuracaoDesde(AStartTick: QWord): string;
+    function PythonExecutavel: string;
+    function IniciarRunConsole(AItem: TItem; const AArquivo: string;
+      AForcarPython: Boolean): Boolean;
+    procedure ConsoleFinished(Sender: TObject; AExitCode: Integer;
+      ADurationMS: QWord; const AError: string);
     procedure RodaScript();
     procedure RodaSQL();
     procedure MudaDoc();
@@ -761,8 +768,13 @@ begin
     end;
   end;
 
-  // a saída do programa é capturada num memo oculto e depois vai para o
-  // canal do Output junto com as etapas da execução
+  // programa roda numa janela de console própria (permite digitar)
+  if item.DirName <> '' then
+    if IniciarRunConsole(item, IncludeTrailingPathDelimiter(item.DirName) +
+      item.FileName, False) then Exit;
+
+  // sem console: a saída do programa é capturada num memo oculto e depois vai
+  // para o canal do Output junto com as etapas da execução
   if FRunCapture = nil then
   begin
     FRunCapture := TMemo.Create(Self);
@@ -904,6 +916,141 @@ begin
 
     pnInspector.Visible := True;
   end;
+end;
+
+{ Python usado no Run: primeiro o runtime instalado com o MNote2
+  (runtime\python\libs\windows\x86\python.exe), depois o configurado. }
+function TfrmMNote.PythonExecutavel: string;
+var
+  Bundled: string;
+begin
+  Result := '';
+  Bundled := ResolveBundledPythonPath(1);
+  if (Bundled <> '') and FileExists(Bundled) then
+    Exit(Bundled);
+  if FSetMain <> nil then
+    Result := ResolvePythonExecutable(FSetMain.DLLPath);
+end;
+
+{ O Python embutido (com arquivo ._pth) não põe a pasta do script no
+  sys.path; um inicializador faz isso e roda o script como __main__. }
+function PythonComandoRun(const AExe, AArquivo: string): string;
+var
+  SR: TSearchRec;
+  Isolado: Boolean;
+  Boot: string;
+  L: TStringList;
+begin
+  Result := '"' + AExe + '" -u "' + AArquivo + '"';
+  Isolado := FindFirst(IncludeTrailingPathDelimiter(ExtractFileDir(AExe)) + '*._pth',
+    faAnyFile, SR) = 0;
+  if Isolado then FindClose(SR) else Exit;
+  Boot := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'mnote_run_boot.py';
+  L := TStringList.Create;
+  try
+    L.Add('import os, sys, runpy');
+    L.Add('_f = os.path.abspath(sys.argv[1])');
+    L.Add('sys.argv = sys.argv[1:]');
+    L.Add('sys.path.insert(0, os.path.dirname(_f))');
+    L.Add('runpy.run_path(_f, run_name="__main__")');
+    try
+      L.SaveToFile(Boot);
+    except
+      Exit;
+    end;
+  finally
+    L.Free;
+  end;
+  Result := '"' + AExe + '" -u "' + Boot + '" "' + AArquivo + '"';
+end;
+
+{ Abre uma janela de console rodando o arquivo. Retorna False quando não há
+  como rodar em console (o chamador usa a execução antiga). }
+function TfrmMNote.IniciarRunConsole(AItem: TItem; const AArquivo: string;
+  AForcarPython: Boolean): Boolean;
+var
+  Exe, Cmd, Erro, Pasta: string;
+  Python: Boolean;
+begin
+  Result := False;
+  if (FConsoleRunner = nil) or (AItem = nil) or (AArquivo = '') then Exit;
+  Python := AForcarPython or (AItem.ItemType = ti_PY);
+  if Python then
+  begin
+    Exe := PythonExecutavel;
+    if Exe = '' then
+    begin
+      if FOutputPanel <> nil then
+        FOutputPanel.AddStep(mocPython, 'python.exe não encontrado; usando o Python embutido (sem console).');
+      Exit;
+    end;
+    Cmd := PythonComandoRun(Exe, AArquivo);
+    FConsoleCanal := mocPython;
+  end
+  else
+  begin
+    if (FSetMain = nil) or (Trim(FSetMain.RunScript) = '') then Exit;
+    Cmd := FSetMain.RunScript;
+    FConsoleCanal := mocBuild;
+  end;
+  Pasta := ExtractFileDir(AArquivo);
+
+  Result := True;  // daqui em diante o resultado é registrado no log
+  if FOutputPanel <> nil then
+  begin
+    FOutputPanel.Clear(FConsoleCanal);
+    FOutputPanel.AddLine(FConsoleCanal, '========== Run iniciado em ' +
+      FormatDateTime('dd/mm/yyyy hh:nn:ss', Now) + ' ==========');
+    FOutputPanel.AddStep(FConsoleCanal, 'Arquivo: ' + AArquivo);
+    if Python then
+      FOutputPanel.AddStep(FConsoleCanal, 'Interpretador: ' + Exe);
+    FOutputPanel.AddStep(FConsoleCanal, 'Pasta de trabalho: ' + Pasta);
+    FOutputPanel.AddStep(FConsoleCanal, 'Comando: ' + Cmd);
+    FOutputPanel.AddStep(FConsoleCanal, 'Abrindo a janela de console...');
+    FOutputPanel.Select(FConsoleCanal);
+  end;
+  CommandShowOutput(Self);
+
+  if not FConsoleRunner.Start('MNote2 - ' + ExtractFileName(AArquivo), Cmd,
+    Pasta, Erro) then
+  begin
+    if FOutputPanel <> nil then
+    begin
+      FOutputPanel.AddStep(FConsoleCanal, 'Erro: ' + Erro);
+      FOutputPanel.AddLine(FConsoleCanal, '========== Run não executado ==========');
+    end;
+    MessageHint(Erro);
+    Exit;
+  end;
+  if FOutputPanel <> nil then
+  begin
+    FOutputPanel.AddStep(FConsoleCanal, Format('Programa rodando no console (PID %d). ' +
+      'A entrada e a saída do programa ficam na janela; Stop encerra.',
+      [FConsoleRunner.ProcessId]));
+  end;
+end;
+
+procedure TfrmMNote.ConsoleFinished(Sender: TObject; AExitCode: Integer;
+  ADurationMS: QWord; const AError: string);
+var
+  Duracao: string;
+begin
+  if FOutputPanel = nil then Exit;
+  if ADurationMS < 1000 then
+    Duracao := IntToStr(ADurationMS) + ' ms'
+  else if ADurationMS < 60000 then
+    Duracao := FormatFloat('0.0', ADurationMS / 1000) + ' s'
+  else
+    Duracao := Format('%d min %d s', [ADurationMS div 60000, (ADurationMS mod 60000) div 1000]);
+  if AError <> '' then
+    FOutputPanel.AddStep(FConsoleCanal, 'Erro ao acompanhar o processo: ' + AError);
+  FOutputPanel.AddStep(FConsoleCanal, Format('Console fechado. Programa finalizado com código %d; ' +
+    'janela aberta por %s.', [AExitCode, Duracao]));
+  if AExitCode = 0 then
+    FOutputPanel.AddLine(FConsoleCanal, '========== Execução concluída ==========')
+  else
+    FOutputPanel.AddLine(FConsoleCanal, '========== Execução terminou com erro ==========');
+  FOutputPanel.Select(FConsoleCanal);
 end;
 
 procedure TfrmMNote.RodaSQL();
@@ -2055,6 +2202,30 @@ begin
   if PageItem = nil then Exit;
   Nome := PageItem.FileName;
   if Nome = '' then Nome := pgMain.ActivePage.Caption;
+
+  // Roda numa janela de console (permite input()); sem arquivo salvo usa
+  // um .py temporário com o texto do editor
+  if PageItem.DirName <> '' then
+  begin
+    try
+      mnSalvarClick(Self);
+    except
+    end;
+    Nome := IncludeTrailingPathDelimiter(PageItem.DirName) + PageItem.FileName;
+  end
+  else
+  begin
+    Nome := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'mnote_run.py';
+    try
+      PageItem.syn.Lines.SaveToFile(Nome);
+    except
+      Nome := '';
+    end;
+  end;
+  if (Nome <> '') and IniciarRunConsole(PageItem, Nome, True) then Exit;
+  Nome := PageItem.FileName;
+  if Nome = '' then Nome := pgMain.ActivePage.Caption;
+
   if FOutputPanel <> nil then
   begin
     FOutputPanel.Clear(mocPython);
@@ -2099,6 +2270,12 @@ end;
 
 procedure TfrmMNote.CommandPythonStop(Sender: TObject);
 begin
+  if (FConsoleRunner <> nil) and FConsoleRunner.Running then
+  begin
+    FConsoleRunner.Stop;
+    if FOutputPanel <> nil then
+      FOutputPanel.AddStep(FConsoleCanal, 'Stop: encerrando o programa e a janela do console...');
+  end;
   if FPythonService <> nil then
     FPythonService.Stop;
   MessageHint('Execução Python interrompida.');
@@ -5054,6 +5231,8 @@ begin
   FBuildService := TMNoteBuildService.Create;
   FBuildService.OnOutput := @BuildOutput;
   FBuildService.OnCompleted := @BuildCompleted;
+  FConsoleRunner := TMNoteConsoleRunner.Create;
+  FConsoleRunner.OnFinished := @ConsoleFinished;
   FNeuralApiBootstrap := TMNoteNeuralApiBootstrap.Create;
   FNeuralApiBootstrap.OnCompleted := @NeuralApiBootstrapCompleted;
   FAIMonitorPanel := TMNoteAIMonitorPanel.Create(Self);
@@ -5566,6 +5745,7 @@ begin
     FBuildService.OnCompleted := nil;
     FreeAndNil(FBuildService);
   end;
+  FreeAndNil(FConsoleRunner);
   FreeAndNil(FTerminalPanel);
   FreeAndNil(FFilesPanel);
   FreeAndNil(FComponentsLabPanel);
