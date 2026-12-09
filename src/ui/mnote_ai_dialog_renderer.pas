@@ -6,11 +6,30 @@ unit mnote_ai_dialog_renderer;
 interface
 
 uses
-  Classes, SysUtils, StrUtils, fpjson, jsonparser;
+  Classes, SysUtils, StrUtils, fpjson, jsonparser, mnote_ai_trace;
 
 function UnwrapAIConversationalJSON(const ARaw: string): string;
+{ AThinkingHTML: bloco já montado por RenderAIThinkingBlock (linha de
+  raciocínio da IA), exibido entre a pergunta e a resposta; vazio = sem bloco. }
 function RenderAIDialogHTML(const AQuestion, AResponse: string;
-  ASuccess: Boolean; ADarkMode: Boolean = False): string;
+  ASuccess: Boolean; ADarkMode: Boolean = False;
+  const AThinkingHTML: string = ''): string;
+{ Tela "pensando": pergunta enviada + cronômetro + etapas da IA. }
+function RenderAIThinkingHTML(const AQuestion: string; AElapsedMS: QWord;
+  ASteps: TStrings; ADarkMode: Boolean = False;
+  const ALiveText: string = ''): string;
+{ Bloco da linha de raciocínio. ASteps: "mm:ss<TAB>texto" por etapa (a
+  última é a atual enquanto ARunning). }
+function RenderAIThinkingBlock(AElapsedMS: QWord; ASteps: TStrings;
+  ARunning, ADarkMode: Boolean; const ALiveText: string = ''): string;
+{ Últimos caracteres do texto ao vivo, cortados num limite de linha. }
+function AILiveTail(const AText: string; AMaxChars: Integer = 600): string;
+{ Tempo legível: "8 s", "1 min 05 s". }
+function FormatAIElapsed(AElapsedMS: QWord): string;
+{ Converte uma entrada do log da IA numa etapa legível para o usuário;
+  False quando a entrada é detalhe interno que não vale mostrar. }
+function AIThinkingStepText(const AEntry: TMNoteAITraceEntry;
+  out AText: string): Boolean;
 function RenderAIStatusHTML(const ATitle, AMessage: string;
   ADarkMode: Boolean = False): string;
 
@@ -221,8 +240,207 @@ begin
   end;
 end;
 
+function FormatAIElapsed(AElapsedMS: QWord): string;
+var
+  Secs: QWord;
+begin
+  Secs := AElapsedMS div 1000;
+  if Secs < 60 then
+    Result := Format('%d s', [Secs])
+  else
+    Result := Format('%d min %.2d s', [Secs div 60, Secs mod 60]);
+end;
+
+function AIThinkingStepText(const AEntry: TMNoteAITraceEntry;
+  out AText: string): Boolean;
+var
+  Ev, Summary, Name, Rest: string;
+  P: Integer;
+begin
+  Result := False;
+  AText := '';
+  Ev := AEntry.Event;
+  Summary := AITraceShort(AEntry.Summary, 140);
+  if AEntry.Level = atlError then
+    AText := 'Erro: ' + Ev + IfThen(Summary <> '', ' — ' + Summary, '')
+  else if Ev = 'Rota escolhida' then
+    AText := 'Analisando o pedido: ' + Summary
+  else if Ev = 'Conversa simples sem ferramentas' then
+    AText := 'Mensagem simples: respondendo direto, sem ferramentas'
+  else if Ev = 'Pergunta atendida pela IA principal' then
+    AText := 'IA principal escolhida (' + Summary + ')'
+  else if Pos('Chamada ao perfil ', Ev) = 1 then
+  begin
+    Name := Copy(Ev, Length('Chamada ao perfil ') + 1, MaxInt);
+    P := Pos(' • ', Summary);
+    Rest := Summary;
+    if P > 0 then Rest := Copy(Summary, 1, P - 1);
+    if Pos('arbitration', Rest) = 1 then
+      AText := 'Consultando o Árbitro sobre uma ação repetida...'
+    else if Pos('after_tool', Rest) > 0 then
+      AText := 'Pensando com base nos resultados obtidos (' + Name + ')...'
+    else
+      AText := 'Pensando (' + Name + ')...';
+  end
+  else if Pos('Resposta do perfil ', Ev) = 1 then
+  begin
+    { "answer • 16344 ms • 41 caracteres • texto" }
+    AText := 'IA respondeu';
+    P := Pos(' ms', Summary);
+    if P > 0 then
+    begin
+      Rest := Copy(Summary, 1, P - 1);
+      P := LastDelimiter(' ', Rest);
+      Rest := Copy(Rest, P + 1, MaxInt);
+      if StrToInt64Def(Rest, -1) >= 0 then
+        AText := AText + ' em ' + FormatAIElapsed(StrToInt64(Rest));
+    end;
+  end
+  else if Ev = 'IA solicitou ferramenta' then
+  begin
+    P := Pos(': ', Summary);
+    if P > 0 then
+      AText := 'Decidiu usar a ferramenta ' + Copy(Summary, P + 2, MaxInt)
+    else
+      AText := 'Decidiu usar uma ferramenta: ' + Summary;
+  end
+  else if Pos('Ferramenta executada: ', Ev) = 1 then
+    AText := 'Concluído: ' + Copy(Ev, Length('Ferramenta executada: ') + 1, MaxInt)
+  else if Pos('Ferramenta falhou: ', Ev) = 1 then
+    AText := 'Falhou: ' + Copy(Ev, Length('Ferramenta falhou: ') + 1, MaxInt) +
+      IfThen(Summary <> '', ' — ' + Summary, '')
+  else if Ev = 'Continuação com evidências' then
+    AText := 'Analisando os resultados (' + Summary + ')'
+  else if Ev = 'Veredito do Árbitro' then
+    AText := 'Árbitro decidiu: ' + Summary
+  else if Ev = 'Confirmação do usuário' then
+    AText := 'Sua confirmação: ' + Summary
+  else if Ev = 'Prévia da alteração' then
+    AText := 'Prévia da alteração: ' + Summary
+  else if (AEntry.Level = atlWarning) or (AEntry.Level = atlDecision) then
+    AText := Ev + IfThen(Summary <> '', ': ' + Summary, '');
+  Result := AText <> '';
+end;
+
+function AILiveTail(const AText: string; AMaxChars: Integer): string;
+var
+  Start, P: Integer;
+begin
+  Result := Trim(AText);
+  if Length(Result) <= AMaxChars then Exit;
+  Start := Length(Result) - AMaxChars + 1;
+  { Não começa no meio de um caractere UTF-8 (bytes 10xxxxxx). }
+  while (Start <= Length(Result)) and ((Ord(Result[Start]) and $C0) = $80) do
+    Inc(Start);
+  Result := Copy(Result, Start, MaxInt);
+  P := Pos(#10, Result);
+  if (P > 0) and (P < 120) then Delete(Result, 1, P);
+  Result := '... ' + Result;
+end;
+
+function RenderAIThinkingBlock(AElapsedMS: QWord; ASteps: TStrings;
+  ARunning, ADarkMode: Boolean; const ALiveText: string): string;
+const
+  MaxShown = 30;
+var
+  CardBg, Accent, Muted, Line, StepTime, StepText, Mark: string;
+  I, First, P: Integer;
+begin
+  if ADarkMode then
+  begin
+    CardBg := '#1f2937';
+    Accent := '#a78bfa';
+    Muted := '#9ca3af';
+  end
+  else
+  begin
+    CardBg := '#f5f3ff';
+    Accent := '#7c3aed';
+    Muted := '#6b7280';
+  end;
+  Result := '<table width="100%" cellpadding="8" cellspacing="0" bgcolor="' +
+    CardBg + '"><tr><td><font size="2" color="' + Accent + '"><b>';
+  if ARunning then
+    Result := Result + 'Pensando... ' + FormatAIElapsed(AElapsedMS)
+  else
+    Result := Result + 'Pensou por ' + FormatAIElapsed(AElapsedMS);
+  Result := Result + '</b></font><br>';
+  if (ASteps <> nil) and (ASteps.Count > 0) then
+  begin
+    First := 0;
+    if ASteps.Count > MaxShown then
+    begin
+      First := ASteps.Count - MaxShown;
+      Result := Result + '<font size="1" color="' + Muted + '">... ' +
+        IntToStr(First) + ' etapa(s) anterior(es)</font><br>';
+    end;
+    Result := Result + '<font size="2">';
+    for I := First to ASteps.Count - 1 do
+    begin
+      Line := ASteps[I];
+      P := Pos(#9, Line);
+      if P > 0 then
+      begin
+        StepTime := Copy(Line, 1, P - 1);
+        StepText := Copy(Line, P + 1, MaxInt);
+      end
+      else
+      begin
+        StepTime := '';
+        StepText := Line;
+      end;
+      if ARunning and (I = ASteps.Count - 1) then
+        Mark := '<font color="' + Accent + '">&#9654;</font> <b>' +
+          EscapeHTML(StepText) + '</b>'
+      else
+        Mark := '<font color="' + Muted + '">&#10003;</font> ' + EscapeHTML(StepText);
+      Result := Result + '<font size="1" color="' + Muted + '">' +
+        EscapeHTML(StepTime) + '</font>&nbsp;&nbsp;' + Mark + '<br>';
+    end;
+    Result := Result + '</font>';
+  end;
+  if ARunning and (Trim(ALiveText) <> '') then
+    Result := Result + '<br><font size="1" color="' + Muted +
+      '"><i>IA escrevendo:</i></font><br><font face="Consolas, monospace" size="1" color="' +
+      Muted + '">' + StringReplace(StringReplace(EscapeHTML(AILiveTail(ALiveText)), #13, '', [rfReplaceAll]), #10, '<br>',
+      [rfReplaceAll]) + '</font>';
+  Result := Result + '</td></tr></table><br>';
+end;
+
+function RenderAIThinkingHTML(const AQuestion: string; AElapsedMS: QWord;
+  ASteps: TStrings; ADarkMode: Boolean; const ALiveText: string): string;
+var
+  BgPage, FgText, QBg, QBorder: string;
+begin
+  if ADarkMode then
+  begin
+    BgPage := '#111827';
+    FgText := '#e5e7eb';
+    QBg := '#1e3a5f';
+    QBorder := '#3b82f6';
+  end
+  else
+  begin
+    BgPage := '#f8fafc';
+    FgText := '#1e293b';
+    QBg := '#e0f2fe';
+    QBorder := '#0284c7';
+  end;
+  Result :=
+    '<html><head><meta charset="utf-8"></head>' +
+    '<body bgcolor="' + BgPage + '" text="' + FgText + '" leftmargin="8" topmargin="8">' +
+    '<font face="Segoe UI, Arial, sans-serif" size="3">';
+  if Trim(AQuestion) <> '' then
+    Result := Result +
+      '<table width="100%" cellpadding="8" cellspacing="0" bgcolor="' + QBg + '">' +
+      '<tr><td><font size="2" color="' + QBorder + '"><b>Pergunta</b></font><br>' +
+      EscapeHTML(AQuestion) + '</td></tr></table><br>';
+  Result := Result + RenderAIThinkingBlock(AElapsedMS, ASteps, True, ADarkMode, ALiveText) +
+    '</font></body></html>';
+end;
+
 function RenderAIDialogHTML(const AQuestion, AResponse: string;
-  ASuccess: Boolean; ADarkMode: Boolean): string;
+  ASuccess: Boolean; ADarkMode: Boolean; const AThinkingHTML: string): string;
 var
   BgPage, FgText, QBg, QBorder, RBg, RAccent: string;
 begin
@@ -260,7 +478,7 @@ begin
       '</td></tr></table><br>';
   end;
 
-  Result := Result +
+  Result := Result + AThinkingHTML +
     '<table width="100%" cellpadding="10" cellspacing="0" bgcolor="' + RBg + '">' +
     '<tr><td>' +
     '<font size="2" color="' + RAccent + '"><b>Resposta IA</b></font><br><br>' +

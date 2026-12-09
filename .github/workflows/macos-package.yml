@@ -1,0 +1,130 @@
+name: macOS package
+
+# Compila o MNote2 para macOS Intel (x86_64, widgetset Cocoa) num runner
+# nativo, gera MNote2.app dentro de um .dmg e anexa-o à Release
+# "v<versão>" (a mesma dos pacotes Linux; versão lida de src/mnote_version.pas).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'src/**'
+      - 'scripts/ci_fetch_deps.py'
+      - 'scripts/chatgpt.ref'
+      - 'scripts/build_macapp.sh'
+      - 'themes/**'
+      - '.github/workflows/macos-package.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LAZARUS_BRANCH: lazarus_4_4
+
+jobs:
+  build:
+    name: Build macOS x86_64
+    # Runner Intel; o macos-13 foi aposentado pelo GitHub.
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Free Pascal
+        run: |
+          brew install fpc
+          fpc -iV
+          fpc -iTP
+
+      - name: Cache Lazarus
+        id: cache-lazarus
+        uses: actions/cache@v4
+        with:
+          path: ~/lazarus
+          key: lazarus-${{ env.LAZARUS_BRANCH }}-macos-15-intel-v1
+
+      - name: Build lazbuild ${{ env.LAZARUS_BRANCH }}
+        if: steps.cache-lazarus.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$LAZARUS_BRANCH" https://gitlab.com/freepascal.org/lazarus/lazarus.git ~/lazarus
+          make -C ~/lazarus lazbuild
+
+      - name: Fetch package dependencies
+        run: python3 scripts/ci_fetch_deps.py ~/lazarus "$RUNNER_TEMP/deps"
+
+      - name: Register packages
+        run: |
+          LAZ=~/lazarus
+          while IFS= read -r lpk; do
+            [ -n "$lpk" ] || continue
+            "$LAZ/lazbuild" --lazarusdir="$LAZ" --add-package-link "$lpk"
+          done < "$RUNNER_TEMP/deps/packages.txt"
+
+      - name: Build MNote2
+        run: |
+          LAZ=~/lazarus
+          set +e
+          "$LAZ/lazbuild" -B --lazarusdir="$LAZ" --ws=cocoa --cpu=x86_64 --os=darwin src/MNote2.lpi > build.log 2>&1
+          status=$?
+          set -e
+          tail -n 60 build.log
+          if [ $status -ne 0 ] || [ ! -f src/MNote2 ]; then
+            # Anotações com os primeiros erros (arquivo/linha primeiro).
+            { grep -E '\.(pas|pp|inc|lpr)\([0-9]+(,[0-9]+)?\) (Error|Fatal)' build.log | grep -v 'There were'
+              grep -E '\((Error|Fatal)\)|Error:|Fatal:' build.log; } | awk '!seen[$0]++' | head -n 10 | while IFS= read -r line; do
+              echo "::error title=lazbuild macOS x86_64::${line}"
+            done
+            exit 1
+          fi
+          file src/MNote2
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-macos-x86_64
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Build .app and .dmg
+        run: bash scripts/build_macapp.sh src/MNote2 x86_64 dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mnote2-macos-x86_64
+          path: dist/*.dmg
+
+  release:
+    name: Publish to release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: echo "version=$(sed -n "s/.*MNOTE_APP_VERSION *= *'\([0-9.]*\)'.*/\1/p" src/mnote_version.pas)" >> "$GITHUB_OUTPUT"
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: mnote2-macos-x86_64
+          path: dist
+
+      # Sem "body": a Release é compartilhada com os pacotes Linux e o texto
+      # dela fica a cargo do workflow Linux; aqui só anexa o .dmg.
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: MNote2 ${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*.dmg
+          fail_on_unmatched_files: true

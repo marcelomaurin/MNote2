@@ -63,6 +63,7 @@ type
     FHistorySummaryKey: string;
     FHistorySummary: string;
     FLastJSON: string;
+    FLastTracedDevMsg: string;
     FLastURL: string;
     FOnStateChanged: TMNoteAIStateEvent;
     FOnCompleted: TMNoteAICompletedEvent;
@@ -79,6 +80,7 @@ type
     FPendingActionParameters: TJSONObject;
     FPendingActionAllowed: Boolean;
     FPendingActionReason: string;
+    function TraceDevMessage(const ADeveloperMessage: string): string;
     procedure ConfigureClient(AClient: TCHATGPT);
     procedure SetState(AState: TMNoteAIState);
     function ExecuteQuestion(const AQuestion, ADeveloperMessage: string;
@@ -950,6 +952,38 @@ begin
   end;
 end;
 
+{ Log: troca o catálogo de ferramentas (15 mil caracteres, igual em toda
+  chamada) por uma linha; o catálogo completo está em "Início do ciclo". }
+function TraceCompactPrompt(const APrompt: string): string;
+var
+  Mark, NextSection: string;
+  StartPos, EndPos: Integer;
+begin
+  Result := APrompt;
+  Mark := 'FERRAMENTAS DISPONÍVEIS:'#10;
+  NextSection := #10'[';
+  StartPos := Pos(Mark, Result);
+  if StartPos <= 0 then Exit;
+  EndPos := PosEx(NextSection, Result, StartPos + Length(Mark));
+  if EndPos <= 0 then EndPos := Length(Result) + 1;
+  Result := Copy(Result, 1, StartPos + Length(Mark) - 1) +
+    Format('<catálogo de ferramentas: %d caracteres; completo em "Início do ciclo com ferramentas">',
+      [EndPos - StartPos - Length(Mark)]) + #10 +
+    Copy(Result, EndPos, MaxInt);
+end;
+
+function TMNoteAIService.TraceDevMessage(const ADeveloperMessage: string): string;
+begin
+  if ADeveloperMessage = FLastTracedDevMsg then
+    Result := Format('(mensagem de desenvolvedor: %d caracteres, igual à da chamada anterior)'#10,
+      [Length(ADeveloperMessage)])
+  else
+  begin
+    FLastTracedDevMsg := ADeveloperMessage;
+    Result := AITraceBlock('MENSAGEM DE DESENVOLVEDOR', ADeveloperMessage);
+  end;
+end;
+
 function TMNoteAIService.ExecuteProfileCall(ARole: TMNoteAIRole;
   const AKind, AQuestion, ADeveloperMessage: string; AParentOrder,
   AAttempt: Integer; out AResponse, AError: string): Boolean;
@@ -1031,8 +1065,8 @@ begin
         IntToStr(FRouter.MaxCalls),
       'chamada_externa (OnProfileCall)', AITraceBool(Assigned(FOnProfileCall))]) +
     AITraceBlock('SYSTEM PROMPT DO PERFIL', AIProfile.Config.SystemPrompt) +
-    AITraceBlock('MENSAGEM DE DESENVOLVEDOR', ADeveloperMessage) +
-    AITraceBlock('PROMPT ENVIADO', AQuestion));
+    TraceDevMessage(ADeveloperMessage) +
+    AITraceBlock('PROMPT ENVIADO', TraceCompactPrompt(AQuestion)));
 
   SessionStep := FSession.AddStep(ARole, AKind, AParentOrder,
     Estimate.TotalWithMargin, AIProfile.Config.OutputBudget,
@@ -1079,7 +1113,8 @@ begin
       AITraceKV(['latencia_ms', IntToStr(GetTickCount64 - StartedAt),
         'url', FLastURL, 'passo_sessao', IntToStr(SessionStep.Order)]) +
       AITraceBlock('RESPOSTA', AResponse) +
-      AITraceBlock('JSON BRUTO DO PROVEDOR', FLastJSON))
+      { O JSON bruto repete o prompt inteiro; só vai para o log em falha. }
+      Format('(JSON bruto do provedor: %d caracteres, omitido)', [Length(FLastJSON)]))
   else
     TraceAI(atlError, 'ExecuteProfileCall',
       'Falha do perfil ' + MNoteAIRoleName(ARole),
@@ -1364,7 +1399,7 @@ var
       OmissionNotice := 'Nenhuma evidência foi omitida.';
     Result := BuildPrompt(MNoteAIRoleName(ARole),
       'continuar o pedido usando todas as evidências reais disponíveis',
-      'não inventar resultados; responder ao usuário ou solicitar uma nova ação JSON válida',
+      'não inventar resultados; responder ao usuário ou solicitar uma nova ação JSON válida; se o código já atende ao pedido, ou se não for possível fazê-lo, responder ao usuário em texto dizendo isso com honestidade; não repetir leituras de arquivo já lido',
       'PEDIDO ORIGINAL:'#10 + OriginalWithoutCatalog + #10#10 +
       'EVIDÊNCIAS ACUMULADAS:'#10 + OmissionNotice + #10 + EvidenceText +
       #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + ACatalog,
@@ -1485,7 +1520,145 @@ var
   SkipMessage: string;
   ActionStep: TMNoteAISessionStep;
   StartedAt: QWord;
-  Evidence: TStringList;
+  Evidence, Applied: TStringList;
+  FailStreak, RefusedStreak, SameReadIndex: Integer;
+  ReadResults: TStringList;
+  RequestPath, RequestSummary, RequestDetail, FileNow, FinalPrompt,
+    FinalResponse, Dummy1, Dummy2: string;
+
+  { Lê um parâmetro string da requisição JSON da IA. }
+  function RequestParam(const ARequest, AName: string): string;
+  var
+    Data: TJSONData;
+    Params: TJSONData;
+  begin
+    Result := '';
+    Data := nil;
+    try
+      try
+        Data := GetJSON(ARequest);
+        if Data is TJSONObject then
+        begin
+          Params := TJSONObject(Data).Find('parameters');
+          if (Params is TJSONObject) and
+            (TJSONObject(Params).Find(AName) <> nil) and
+            (TJSONObject(Params).Find(AName).JSONType = jtString) then
+            Result := TJSONObject(Params).Strings[AName];
+        end;
+      except
+        Result := '';
+      end;
+    finally
+      Data.Free;
+    end;
+  end;
+
+  function LineCount(const AText: string): Integer;
+  var
+    I: Integer;
+  begin
+    if AText = '' then Exit(0);
+    Result := 1;
+    for I := 1 to Length(AText) do
+      if AText[I] = #10 then Inc(Result);
+  end;
+
+  function NormEOL(const AText: string): string;
+  begin
+    Result := StringReplace(AText, #13#10, #10, [rfReplaceAll]);
+  end;
+
+  { Descrição legível do que a IA pediu, para o log: arquivo, tamanho da
+    troca e o diff do old_text para o new_text. }
+  procedure DescribeRequest(const AName, ARequest: string;
+    out APath, ASummary, ADetail: string);
+  var
+    OldText, NewText: string;
+  begin
+    APath := RequestParam(ARequest, 'path');
+    ASummary := AName;
+    ADetail := '';
+    if APath <> '' then ASummary := ASummary + ' em ' + APath;
+    if SameText(AName, 'ReplaceInFile') or SameText(AName, 'RemoteReplaceInFile') then
+    begin
+      OldText := NormEOL(RequestParam(ARequest, 'old_text'));
+      NewText := NormEOL(RequestParam(ARequest, 'new_text'));
+      if OldText = NewText then
+        ASummary := ASummary + ' • new_text IGUAL ao old_text (não muda nada)'
+      else
+      begin
+        ASummary := ASummary + Format(' • troca %d linha(s) por %d linha(s)',
+          [LineCount(OldText), LineCount(NewText)]);
+        ADetail := AITraceBlock('O QUE A IA QUER MUDAR (diff)',
+          MNoteAIUnifiedDiff(OldText, NewText, APath, 80));
+      end;
+    end
+    else if SameText(AName, 'WriteFile') or SameText(AName, 'RemoteWriteFile') then
+      ASummary := ASummary + Format(' • grava o arquivo inteiro (%d linha(s))',
+        [LineCount(NormEOL(RequestParam(ARequest, 'content')))])
+    else if RequestParam(ARequest, 'command') <> '' then
+      ASummary := ASummary + ' • ' + AITraceShort(RequestParam(ARequest, 'command'), 100)
+    else if RequestParam(ARequest, 'query') <> '' then
+      ASummary := ASummary + ' • ' + AITraceShort(RequestParam(ARequest, 'query'), 100);
+  end;
+
+  { Conteúdo atual do arquivo alterado, para a IA ver o resultado real e não
+    voltar a trabalhar sobre o código antigo do pedido original. }
+  function CurrentFileText(const AResult: string): string;
+  var
+    Data: TJSONData;
+    FileName: string;
+    Lines: TStringList;
+  begin
+    Result := '';
+    FileName := '';
+    Data := nil;
+    try
+      try
+        Data := GetJSON(AResult);
+        if (Data is TJSONObject) and
+          (TJSONObject(Data).Find('data') is TJSONObject) and
+          (TJSONObject(TJSONObject(Data).Find('data')).Find('path') <> nil) then
+          FileName := TJSONObject(TJSONObject(Data).Find('data')).Get('path', '');
+      except
+        FileName := '';
+      end;
+    finally
+      Data.Free;
+    end;
+    if (FileName = '') or not FileExists(FileName) then Exit;
+    Lines := TStringList.Create;
+    try
+      try
+        Lines.LoadFromFile(FileName);
+        Result := NormEOL(Lines.Text);
+      except
+        Result := '';
+      end;
+    finally
+      Lines.Free;
+    end;
+    if Length(Result) > 6000 then
+      Result := Copy(Result, 1, 6000) + #10'... (arquivo maior, cortado)';
+  end;
+
+  function AppliedText: string;
+  var
+    I: Integer;
+  begin
+    Result := '';
+    for I := 0 to Applied.Count - 1 do
+      Result := Result + '- ' + Applied[I] + #10;
+  end;
+
+  function EvidenceJoined: string;
+  var
+    I: Integer;
+  begin
+    Result := '';
+    for I := 0 to Evidence.Count - 1 do
+      Result := Result + Evidence[I] + #10#10;
+  end;
 
   { Resume a requisição para as evidências sem cortar o JSON no meio: um
     texto longo (old_text, new_text, content...) vira só o seu tamanho. Um
@@ -1565,7 +1738,11 @@ begin
   end;
   RoundNumber := 0;
   Result := False;
+  FailStreak := 0;
+  RefusedStreak := 0;
   Evidence := TStringList.Create;
+  Applied := TStringList.Create;
+  ReadResults := TStringList.Create;
   try
     TraceAI(atlInfo, 'ExecuteWithTools', 'Início do ciclo com ferramentas',
       Format('%s • %s • somente leitura: %s • máx. rodadas %d • máx. chamadas %d • máx. tokens %d',
@@ -1599,9 +1776,11 @@ begin
         Exit(False);
       end;
       Inc(RoundNumber);
+      DescribeRequest(ActionName, ActionRequest, RequestPath, RequestSummary,
+        RequestDetail);
       TraceAI(atlDecision, 'ExecuteWithTools', 'IA solicitou ferramenta',
-        Format('Rodada %d: %s', [RoundNumber, ActionName]),
-        AITraceBlock('REQUISIÇÃO DA IA', ActionRequest));
+        Format('Rodada %d: %s', [RoundNumber, RequestSummary]),
+        RequestDetail + AITraceBlock('REQUISIÇÃO DA IA', ActionRequest));
 
       CorrectionUsed := False;
       while not FActionExecutor.ValidateRequestContract(ActionRequest,
@@ -1659,7 +1838,7 @@ begin
           'Ação de IDE idêntica já executada; não foi repetida.',
           AITraceKV(['fingerprint', Fingerprint, 'acao', ActionName]));
       end
-      else if (not IsNewStep) and FRouter.ArbitrationUsed and
+      else if (not IsNewStep) and
         FActionExecutor.ActionIsReadOnly(ActionName) then
         { Leitura repetida é inofensiva (o arquivo pode ter mudado). }
         TraceAI(atlWarning, 'ExecuteWithTools', 'Repetição de leitura',
@@ -1760,10 +1939,93 @@ begin
       if FWorker <> nil then TThread.Synchronize(FWorker, @NotifySessionChanged)
       else NotifySessionChanged;
 
+      if ActionSuccess and not FActionExecutor.ActionIsReadOnly(ActionName) then
+      begin
+        if RequestPath <> '' then
+          Applied.Add(ActionName + ' em ' + RequestPath)
+        else
+          Applied.Add(ActionName);
+        FailStreak := 0;
+        RefusedStreak := 0;
+      end
+      else if not ActionSuccess then
+      begin
+        Inc(FailStreak);
+        if SkipRepeated then Inc(RefusedStreak) else RefusedStreak := 0;
+      end;
+
+      { Leitura que devolve exatamente o mesmo conteúdo de uma anterior: não
+        acrescenta nada. A evidência vira uma nota curta (o prompt não cresce
+        com cópias do arquivo) e conta como rodada sem progresso. }
+      SameReadIndex := -1;
+      if ActionSuccess and FActionExecutor.ActionIsReadOnly(ActionName) then
+      begin
+        SameReadIndex := ReadResults.IndexOf(ActionResult);
+        if SameReadIndex >= 0 then
+        begin
+          Inc(FailStreak);
+          TraceAI(atlWarning, 'ExecuteWithTools', 'Leitura repetida sem novidade',
+            Format('%s devolveu o mesmo conteúdo da EVIDÊNCIA %d; conta como rodada sem progresso.',
+              [ActionName, PtrInt(ReadResults.Objects[SameReadIndex])]));
+          ActionResult := Format('{ "ok" : true, "action" : "%s", "note" : "Conteúdo idêntico ao da EVIDÊNCIA %d: nada mudou. Não leia de novo. Se o código já atende ao pedido, responda ao usuário em texto dizendo que já está feito; se precisa mudar, envie ReplaceInFile com new_text diferente de old_text; se não consegue, diga isso ao usuário." }',
+            [ActionName, PtrInt(ReadResults.Objects[SameReadIndex])]);
+        end
+        else
+          ReadResults.AddObject(ActionResult, TObject(PtrInt(RoundNumber)));
+      end;
+
       EvidenceRequest := EvidenceRequestText(ActionRequest);
-      Evidence.Add(Format('EVIDÊNCIA %d'#10'AÇÃO: %s'#10+
-        'PARÂMETROS/REQUISIÇÃO: %s'#10'RESULTADO REAL: %s',
-        [RoundNumber, ActionName, EvidenceRequest, ActionResult]));
+      FileNow := '';
+      if ActionSuccess and (SameText(ActionName, 'ReplaceInFile') or
+        SameText(ActionName, 'WriteFile')) then
+        FileNow := CurrentFileText(ActionResult);
+      if FileNow <> '' then
+        Evidence.Add(Format('EVIDÊNCIA %d'#10'AÇÃO: %s'#10+
+          'PARÂMETROS/REQUISIÇÃO: %s'#10'RESULTADO REAL: %s'#10 +
+          'ALTERAÇÃO JÁ APLICADA. CONTEÚDO ATUAL DO ARQUIVO (o código do PEDIDO ORIGINAL acima é de ANTES da alteração; use este):'#10'%s',
+          [RoundNumber, ActionName, EvidenceRequest, ActionResult, FileNow]))
+      else
+        Evidence.Add(Format('EVIDÊNCIA %d'#10'AÇÃO: %s'#10+
+          'PARÂMETROS/REQUISIÇÃO: %s'#10'RESULTADO REAL: %s',
+          [RoundNumber, ActionName, EvidenceRequest, ActionResult]));
+
+      TraceAI(atlInfo, 'ExecuteWithTools', 'Situação do ciclo',
+        Format('Rodada %d • %s • alterações aplicadas: %d • rodadas sem progresso: %d • repetições recusadas seguidas: %d • chamadas %d/%d',
+          [RoundNumber, StrUtils.IfThen(ActionSuccess, 'ferramenta OK', 'ferramenta falhou'),
+           Applied.Count, FailStreak, RefusedStreak, FRouter.CallCount,
+           FRouter.MaxCalls]),
+        StrUtils.IfThen(Applied.Count > 0, 'Alterações aplicadas até agora:'#10 + AppliedText, ''));
+
+      { Freio de laço: o modelo repete a mesma ação recusada ou só erra.
+        Mais rodadas não ajudam; pede um resumo final sem ferramentas. }
+      if (RefusedStreak >= 2) or (FailStreak >= 3) then
+      begin
+        TraceAI(atlWarning, 'ExecuteWithTools', 'Laço detectado: ciclo encerrado',
+          Format('%d rodada(s) sem progresso, %d repetição(ões) recusada(s) seguida(s). A IA não está progredindo; pedindo resumo final sem ferramentas.',
+            [FailStreak, RefusedStreak]));
+        FinalPrompt := BuildPrompt(MNoteAIRoleName(ARole),
+          'encerrar o pedido com um resumo honesto ao usuário',
+          'NÃO use ferramentas; NÃO responda com JSON; responda em português, em texto; seja honesto: se o código já atendia ao pedido, diga que já estava feito e mostre onde; diga o que foi alterado e o que não foi possível fazer, sem inventar',
+          'PEDIDO ORIGINAL:'#10 + AQuestion + #10#10 +
+          'ALTERAÇÕES APLICADAS:'#10 +
+          StrUtils.IfThen(Applied.Count > 0, AppliedText, '(nenhuma)'#10) + #10 +
+          'EVIDÊNCIAS:'#10 + EvidenceJoined,
+          'texto para o usuário');
+        if ExecuteProfileCall(ARole, AKind + '_final_summary', FinalPrompt,
+          ADeveloperMessage, ActionStep.Order, 1, FinalResponse, Dummy1) and
+          (Trim(FinalResponse) <> '') and
+          not IsActionRequest(FinalResponse, Dummy1, Dummy2) then
+          AResponse := '_O ciclo de ferramentas foi encerrado porque a IA estava repetindo a mesma ação._'#10#10 +
+            FinalResponse
+        else if Applied.Count > 0 then
+          AResponse := 'O ciclo de ferramentas foi encerrado porque a IA estava repetindo a mesma ação.'#10#10 +
+            'Alterações aplicadas:'#10 + AppliedText + #10 +
+            'Confira o arquivo no editor e peça o próximo ajuste se faltar algo.'
+        else
+          AResponse := 'O ciclo de ferramentas foi encerrado porque a IA estava repetindo a mesma ação sem conseguir alterar o arquivo. ' +
+            'Nenhum arquivo foi modificado. Tente pedir a mudança de forma mais específica (por exemplo, qual função alterar).';
+        Exit(True);
+      end;
       if not BuildToolContinuationPrompt(ARole, AQuestion, Catalog,
         Evidence, OmittedEvidence, NextPrompt, AError) then
       begin
@@ -1791,6 +2053,8 @@ begin
     else
       TraceAI(atlError, 'ExecuteWithTools', 'Ciclo encerrado com falha',
         Format('Após %d rodada(s): %s', [RoundNumber, AError]));
+    ReadResults.Free;
+    Applied.Free;
     Evidence.Free;
   end;
 end;
@@ -2198,7 +2462,7 @@ begin
          FMainProfile.Config.InputBudget]));
     WorkPrompt := BuildPrompt('IA principal',
       'atender ao pedido do usuário; quando o pedido for fazer algo (criar/preencher fontes, criar projeto, compilar, criar tarefas/subtarefas), EXECUTAR usando as ferramentas em vez de apenas descrever; depois de criar ou alterar um programa, executá-lo com RunProject (ou RunTests) e corrigir o que falhar',
-      'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta; ler antes de alterar; usar os caminhos da ESTRUTURA DO PROJETO e nunca perguntar ao usuário onde fica um arquivo; avaliar se o pedido precisa ser fatiado: se exigir vários arquivos ou etapas (ex.: criar um projeto), criar o projeto se preciso (CreateProject) e chamar PlanTasks com tarefas claras, em ordem, com validação e testes automatizados, e depois só resumir; pedido simples: fazer direto; registrar convenções e decisões úteis com UpdateProjectMemory; ao terminar, responder com um resumo do que foi feito',
+      'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta; o código do ARQUIVO ATIVO já está no contexto (não precisa de ReadFile dele); antes de alterar, verificar se o código já atende ao pedido: se já atende, responder em texto que já está feito (sem ferramentas); se não for possível fazer, dizer isso com honestidade; usar os caminhos da ESTRUTURA DO PROJETO e nunca perguntar ao usuário onde fica um arquivo; avaliar se o pedido precisa ser fatiado: se exigir vários arquivos ou etapas (ex.: criar um projeto), criar o projeto se preciso (CreateProject) e chamar PlanTasks com tarefas claras, em ordem, com validação e testes automatizados, e depois só resumir; pedido simples: fazer direto; registrar convenções e decisões úteis com UpdateProjectMemory; ao terminar, responder com um resumo do que foi feito',
       BuildConversationContext(AInput) + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
         FActionExecutor.DescribeActionsFor(AInput),
       'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');

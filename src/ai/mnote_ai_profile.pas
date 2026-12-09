@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, jsonparser, SyncObjs, chatgpt, aibase,
-  aiagent_memorymap, mnote_ai_types, setmain;
+  aiagent_memorymap, mnote_ai_types, setmain, mnote_ai_trace;
 
 type
   { TMNoteAIProfile }
@@ -20,6 +20,9 @@ type
     FLock: TCriticalSection;
     FState: string;
     FLastReason: string;
+    { Streaming do TCHATGPT: cada pedaço vai para o texto ao vivo do trace,
+      que a interface mostra enquanto a IA pensa. Roda no thread da IA. }
+    procedure ClientStreamData(Sender: TObject; const AData: WideString);
   public
     constructor Create(ARole: TMNoteAIRole);
     destructor Destroy; override;
@@ -88,6 +91,7 @@ begin
   inherited Create;
   FConfig := TMNoteAIProfileConfig.Create(ARole);
   FClient := TCHATGPT.Create(nil);
+  FClient.OnStreamData := @ClientStreamData;
   FMemoryMap := TAIAgentMemoryMap.Create(nil);
   FMemoryMap.FlowName := 'MNote2/' + MNoteAIRoleName(ARole);
   FMemoryMap.StoreFullPrompt := False;
@@ -122,6 +126,14 @@ begin
     FClient.TOKEN := FSetMain.CHATGPT;
   FClient.MaxTokens := FConfig.OutputBudget;
   FClient.Temperature := FConfig.Temperature;
+  { Recebe a resposta em pedaços (SSE) para mostrar o texto ao vivo. }
+  FClient.Streaming := True;
+end;
+
+procedure TMNoteAIProfile.ClientStreamData(Sender: TObject;
+  const AData: WideString);
+begin
+  AITrace.LiveAppend(UTF8Encode(AData));
 end;
 
 function TMNoteAIProfile.Execute(const AQuestion, ADeveloperMessage: string;
@@ -140,6 +152,7 @@ begin
     FState := 'sending';
     ApplyConfig;
     FClient.Dev := ADeveloperMessage;
+    AITrace.LiveBegin(MNoteAIRoleName(FConfig.Role));
     Result := FClient.SendQuestion(AQuestion);
     AResponse := FClient.Response;
     if not Result then

@@ -226,26 +226,46 @@ begin
   FPnlFooter.BevelOuter := bvNone;
   FPnlFooter.Color := RGBToColor(245, 247, 250);
 
-  FBtnBack := TButton.Create(FPnlFooter);
-  FBtnBack.Parent := FPnlFooter;
-  FBtnBack.Caption := '< Voltar';
-  FBtnBack.SetBounds(640, 10, 95, 26);
-  FBtnBack.Anchors := [akTop, akRight];
-  FBtnBack.OnClick := @BtnBackClick;
+  { Botões ancorados à direita do rodapé (Cancelar, Avançar, Voltar). Antes
+    usavam coordenadas fixas (x 640..955) definidas quando o rodapé ainda
+    não tinha a largura da janela: ficavam fora da área visível. }
+  FBtnClose := TButton.Create(FPnlFooter);
+  FBtnClose.Parent := FPnlFooter;
+  FBtnClose.Caption := 'Cancelar';
+  FBtnClose.Width := 100;
+  FBtnClose.Height := 28;
+  FBtnClose.AnchorSideRight.Control := FPnlFooter;
+  FBtnClose.AnchorSideRight.Side := asrBottom;
+  FBtnClose.AnchorVerticalCenterTo(FPnlFooter);
+  FBtnClose.Anchors := [akRight, akTop];
+  FBtnClose.BorderSpacing.Right := 14;
+  FBtnClose.Cancel := True;
+  FBtnClose.OnClick := @BtnCloseClick;
 
   FBtnNext := TButton.Create(FPnlFooter);
   FBtnNext.Parent := FPnlFooter;
   FBtnNext.Caption := 'Avançar >';
-  FBtnNext.SetBounds(742, 10, 110, 26);
-  FBtnNext.Anchors := [akTop, akRight];
+  FBtnNext.Width := 120;
+  FBtnNext.Height := 28;
+  FBtnNext.AnchorSideRight.Control := FBtnClose;
+  FBtnNext.AnchorSideRight.Side := asrTop;
+  FBtnNext.AnchorVerticalCenterTo(FPnlFooter);
+  FBtnNext.Anchors := [akRight, akTop];
+  FBtnNext.BorderSpacing.Right := 8;
+  FBtnNext.Default := True;
   FBtnNext.OnClick := @BtnNextClick;
 
-  FBtnClose := TButton.Create(FPnlFooter);
-  FBtnClose.Parent := FPnlFooter;
-  FBtnClose.Caption := 'Fechar';
-  FBtnClose.SetBounds(860, 10, 95, 26);
-  FBtnClose.Anchors := [akTop, akRight];
-  FBtnClose.OnClick := @BtnCloseClick;
+  FBtnBack := TButton.Create(FPnlFooter);
+  FBtnBack.Parent := FPnlFooter;
+  FBtnBack.Caption := '< Voltar';
+  FBtnBack.Width := 100;
+  FBtnBack.Height := 28;
+  FBtnBack.AnchorSideRight.Control := FBtnNext;
+  FBtnBack.AnchorSideRight.Side := asrTop;
+  FBtnBack.AnchorVerticalCenterTo(FPnlFooter);
+  FBtnBack.Anchors := [akRight, akTop];
+  FBtnBack.BorderSpacing.Right := 8;
+  FBtnBack.OnClick := @BtnBackClick;
 
   FPC := TPageControl.Create(Self);
   FPC.Parent := Self;
@@ -456,6 +476,10 @@ begin
   FBtnBack.Enabled := (FPC.ActivePageIndex > 0) and (FPC.ActivePageIndex < 4);
   FBtnNext.Enabled := FPC.ActivePageIndex < 4;
   FBtnNext.Caption := 'Avançar >';
+  if (FPC.ActivePageIndex < 4) or FExecutando then
+    FBtnClose.Caption := 'Cancelar'
+  else
+    FBtnClose.Caption := 'Fechar';
   case FPC.ActivePageIndex of
     0: begin
          FLblStepTitle.Caption := 'Passo 1 de 5 — Origem e destino';
@@ -477,7 +501,7 @@ begin
        end;
     4: begin
          FLblStepTitle.Caption := 'Passo 5 de 5 — Execução';
-         FLblStepDesc.Caption := 'Acompanhe a migração. O botão Fechar interrompe ao fim do registro atual.';
+         FLblStepDesc.Caption := 'Acompanhe a migração. O botão Cancelar interrompe ao fim do registro atual.';
        end;
   end;
 end;
@@ -1236,9 +1260,15 @@ begin
       end;
       if PK.Count > 0 then
       begin
-        PK.Delimiter := ',';
-        PK.StrictDelimiter := True;
-        S.Add('  PRIMARY KEY (' + StringReplace(PK.DelimitedText, ',', ', ', [rfReplaceAll]) + ')');
+        { Junta à mão: DelimitedText põe aspas de novo em itens que já têm
+          aspas ("id" virava """id""" no PostgreSQL). }
+        Linha := '';
+        for J := 0 to PK.Count - 1 do
+        begin
+          if J > 0 then Linha := Linha + ', ';
+          Linha := Linha + PK[J];
+        end;
+        S.Add('  PRIMARY KEY (' + Linha + ')');
       end;
       S.Add(');');
       S.Add('');
@@ -1716,6 +1746,7 @@ begin
         FBtnBack.Enabled := False;
         FBtnNext.Enabled := False;
         ExecutarMigracao;
+        FBtnClose.Caption := 'Fechar';
         Exit;
       end;
   end;

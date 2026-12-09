@@ -53,6 +53,9 @@ type
     FMaxEntries: Integer;
     FMaxDataLength: Integer;
     FEnabled: Boolean;
+    FLiveLabel: string;
+    FLiveText: string;
+    FLiveVersion: Int64;
   public
     constructor Create;
     destructor Destroy; override;
@@ -65,6 +68,12 @@ type
     function Version: Int64;
     function Generation: Integer;
     function AsText: string;
+    { Texto que o modelo está gerando agora (streaming do TCHATGPT).
+      LiveBegin zera o texto da chamada; LiveAppend acrescenta um pedaço;
+      LiveSnapshot devolve a versão (muda a cada alteração). Thread-safe. }
+    procedure LiveBegin(const ALabel: string);
+    procedure LiveAppend(const AChunk: string);
+    function LiveSnapshot(out ALabel, AText: string): Int64;
     property MaxEntries: Integer read FMaxEntries write FMaxEntries;
     property MaxDataLength: Integer read FMaxDataLength write FMaxDataLength;
     property Enabled: Boolean read FEnabled write FEnabled;
@@ -325,6 +334,46 @@ begin
   Result := '';
   for I := 0 to High(Items) do
     Result := Result + AITraceFormatEntry(Items[I]) + LineEnding;
+end;
+
+procedure TMNoteAITrace.LiveBegin(const ALabel: string);
+begin
+  FLock.Enter;
+  try
+    FLiveLabel := ALabel;
+    FLiveText := '';
+    Inc(FLiveVersion);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TMNoteAITrace.LiveAppend(const AChunk: string);
+const
+  MaxLive = 20000;
+begin
+  if AChunk = '' then Exit;
+  FLock.Enter;
+  try
+    FLiveText := FLiveText + AChunk;
+    if Length(FLiveText) > MaxLive then
+      Delete(FLiveText, 1, Length(FLiveText) - MaxLive);
+    Inc(FLiveVersion);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TMNoteAITrace.LiveSnapshot(out ALabel, AText: string): Int64;
+begin
+  FLock.Enter;
+  try
+    ALabel := FLiveLabel;
+    AText := FLiveText;
+    Result := FLiveVersion;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 finalization

@@ -347,6 +347,19 @@ type
     FNeuralApiBootstrap: TMNoteNeuralApiBootstrap;
     FNeuralApiCheckStarted: Boolean;
     FPendingAIQuestion: string;
+    { Linha de raciocínio ao vivo no diálogo: cronômetro + etapas do trace +
+      texto que a IA está escrevendo (streaming do TCHATGPT). }
+    FThinkTimer: TTimer;
+    FThinkSteps: TStringList;
+    FThinkStart: QWord;
+    FThinkStartTime: TDateTime;
+    FThinkSinceSeq: Int64;
+    FThinkLiveStartVersion: Int64;
+    FThinkLiveVersion: Int64;
+    FThinkLastSecond: QWord;
+    FThinkActive: Boolean;
+    FThinkQuestion: string;
+    FThinkFinalHTML: string;
     FPendingAIInputWasVoice: Boolean;
     FAIAutoApprove: Boolean;
     FPendingImageFile: string;
@@ -458,8 +471,8 @@ type
     procedure CommandAIStop(Sender: TObject);
     procedure CommandAIEvaluate(Sender: TObject);
     procedure CommandAIAttachImage(Sender: TObject);
-    function ShowAIDiffPreview(ADescriptor: TMNoteAIActionDescriptor;
-      AParameters: TJSONObject): Integer;
+    function ShowAIDiffPreview(AExecutor: TObject;
+      ADescriptor: TMNoteAIActionDescriptor; AParameters: TJSONObject): Integer;
     function AIProposePlan(AParams, AOutput: TJSONObject; out AError: string): Boolean;
     function AIPlanTasks(AParams, AOutput: TJSONObject; out AError: string): Boolean;
     procedure StartTasksAutoRunAsync(Data: PtrInt);
@@ -495,6 +508,14 @@ type
       ADescriptor: TMNoteAIActionDescriptor; AParameters: TJSONObject;
       out AReason: string): Boolean;
     procedure PresentAIResponse(const AResponse: string; ASuccess: Boolean);
+    function DialogDarkMode: Boolean;
+    procedure StartAIThinking(const AQuestion, AFirstStep: string);
+    function CollectAIThinkingSteps: Boolean;
+    procedure RenderAIThinkingNow;
+    procedure ThinkTimerTick(Sender: TObject);
+    { Para o cronômetro e devolve o bloco final ("Pensou por ...") para ficar
+      entre a pergunta e a resposta; vazio se não havia pensamento ativo. }
+    function StopAIThinking: string;
     procedure SpeakAIResponse(const AResponse: string);
     procedure VoiceCommandReceived(Sender: TObject; const ACommand: string);
     procedure NeuralApiBootstrapCompleted(Sender: TObject;
@@ -3090,8 +3111,8 @@ begin
     '. Escreva a pergunta e envie.');
 end;
 
-function TfrmMNote.ShowAIDiffPreview(ADescriptor: TMNoteAIActionDescriptor;
-  AParameters: TJSONObject): Integer;
+function TfrmMNote.ShowAIDiffPreview(AExecutor: TObject;
+  ADescriptor: TMNoteAIActionDescriptor; AParameters: TJSONObject): Integer;
 var
   Form: TForm;
   Editor: TSynEdit;
@@ -3099,7 +3120,7 @@ var
   Bottom: TPanel;
   Info: TLabel;
   BtnApply, BtnAll, BtnReject: TButton;
-  PathValue, FileName, OldText, NewText, OldPart, Note: string;
+  PathValue, FileName, OldText, NewText, Note, PrepError: string;
   Lines: TStringList;
 begin
   Result := mrNo;
@@ -3122,15 +3143,20 @@ begin
   if SameText(ADescriptor.Name, 'WriteFile') then
   begin
     NewText := AIJSONString(AParameters, 'content', '');
-    if OldText = '' then Note := 'Arquivo novo.';
+    if OldText = '' then Note := 'Arquivo novo.'
+    else if TrimRight(StringReplace(OldText, #13, '', [rfReplaceAll])) =
+      TrimRight(StringReplace(NewText, #13, '', [rfReplaceAll])) then
+      Exit(mrYes); { conteúdo idêntico: nada a revisar }
   end
   else
   begin
-    OldPart := AIJSONString(AParameters, 'old_text', '');
-    NewText := StringReplace(OldText, StringReplace(OldPart, #13#10, LineEnding, [rfReplaceAll]),
-      AIJSONString(AParameters, 'new_text', ''), [rfReplaceAll]);
-    if (OldPart = '') or (Pos(StringReplace(OldPart, #13#10, LineEnding, [rfReplaceAll]), OldText) = 0) then
-      Note := 'Atenção: o trecho old_text não foi encontrado no arquivo; a ação vai falhar.';
+    { Mesma busca da execução real (CRLF/LF etc.). Se não há alteração
+      válida, não mostra prévia vazia: deixa a execução devolver o erro
+      exato para a IA corrigir. }
+    if not (AExecutor is TMNoteAIActionExecutor) or
+      not TMNoteAIActionExecutor(AExecutor).PreviewReplaceInFile(AParameters,
+        FileName, OldText, NewText, PrepError) or (OldText = NewText) then
+      Exit(mrYes);
   end;
   Form := TForm.CreateNew(nil);
   try
@@ -4186,7 +4212,7 @@ begin
     SameText(ADescriptor.Name, 'ReplaceInFile')) and
     MNoteAI.Profiles.PreviewChanges and (not FAIAutoApprove) then
   begin
-    case ShowAIDiffPreview(ADescriptor, AParameters) of
+    case ShowAIDiffPreview(Sender, ADescriptor, AParameters) of
       mrYes: Result := True;
       mrYesToAll:
         begin
@@ -4277,6 +4303,7 @@ var
   TraceLevel: TMNoteAITraceLevel;
 begin
   FAIAutoApprove := False;
+  StopAIThinking;
   if FStartTasksAfterAI then
   begin
     { A IA aprovou um plano com PlanTasks: executa e valida as tarefas. }
@@ -4468,6 +4495,109 @@ begin
   PresentAIResponse(ResponseText, ASuccess);
 end;
 
+function TfrmMNote.DialogDarkMode: Boolean;
+begin
+  Result := (FSetMain <> nil) and SameText(Trim(FSetMain.EditorTheme), 'Dark');
+end;
+
+procedure TfrmMNote.StartAIThinking(const AQuestion, AFirstStep: string);
+var
+  Items: TMNoteAITraceEntryArray;
+  LiveLabel, LiveText: string;
+begin
+  if FThinkSteps = nil then FThinkSteps := TStringList.Create;
+  FThinkSteps.Clear;
+  Items := AITrace.Snapshot(0);
+  if Length(Items) > 0 then FThinkSinceSeq := Items[High(Items)].Seq
+  else FThinkSinceSeq := 0;
+  FThinkLiveStartVersion := AITrace.LiveSnapshot(LiveLabel, LiveText);
+  FThinkLiveVersion := FThinkLiveStartVersion;
+  FThinkStart := GetTickCount64;
+  FThinkStartTime := Now;
+  FThinkLastSecond := 0;
+  FThinkQuestion := AQuestion;
+  FThinkFinalHTML := '';
+  FThinkActive := True;
+  if AFirstStep <> '' then FThinkSteps.Add('00:00'#9 + AFirstStep);
+  if FThinkTimer = nil then
+  begin
+    FThinkTimer := TTimer.Create(Self);
+    FThinkTimer.Interval := 500;
+    FThinkTimer.OnTimer := @ThinkTimerTick;
+  end;
+  FThinkTimer.Enabled := True;
+  RenderAIThinkingNow;
+end;
+
+function TfrmMNote.CollectAIThinkingSteps: Boolean;
+var
+  Items: TMNoteAITraceEntryArray;
+  I: Integer;
+  StepText: string;
+  StepMS: Int64;
+begin
+  Result := False;
+  if FThinkSteps = nil then Exit;
+  Items := AITrace.Snapshot(FThinkSinceSeq);
+  for I := 0 to High(Items) do
+  begin
+    FThinkSinceSeq := Items[I].Seq;
+    if not AIThinkingStepText(Items[I], StepText) then Continue;
+    StepMS := Round((Items[I].Time - FThinkStartTime) * MSecsPerDay);
+    if StepMS < 0 then StepMS := 0;
+    FThinkSteps.Add(Format('%.2d:%.2d', [StepMS div 60000, (StepMS div 1000) mod 60]) +
+      #9 + StepText);
+    Result := True;
+  end;
+end;
+
+procedure TfrmMNote.RenderAIThinkingNow;
+var
+  LiveLabel, LiveText: string;
+begin
+  if (FDialogHtml = nil) or not FThinkActive then Exit;
+  FThinkLiveVersion := AITrace.LiveSnapshot(LiveLabel, LiveText);
+  if FThinkLiveVersion = FThinkLiveStartVersion then LiveText := '';
+  FDialogHtml.SetHtmlFromStr(RenderAIThinkingHTML(FThinkQuestion,
+    GetTickCount64 - FThinkStart, FThinkSteps, DialogDarkMode, LiveText));
+end;
+
+procedure TfrmMNote.ThinkTimerTick(Sender: TObject);
+var
+  NeedRender: Boolean;
+  Second: QWord;
+  LiveLabel, LiveText: string;
+begin
+  if not FThinkActive then
+  begin
+    if FThinkTimer <> nil then FThinkTimer.Enabled := False;
+    Exit;
+  end;
+  NeedRender := CollectAIThinkingSteps;
+  if AITrace.LiveSnapshot(LiveLabel, LiveText) <> FThinkLiveVersion then
+    NeedRender := True;
+  Second := (GetTickCount64 - FThinkStart) div 1000;
+  if Second <> FThinkLastSecond then
+  begin
+    FThinkLastSecond := Second;
+    NeedRender := True;
+  end;
+  if NeedRender then RenderAIThinkingNow;
+end;
+
+function TfrmMNote.StopAIThinking: string;
+begin
+  if FThinkTimer <> nil then FThinkTimer.Enabled := False;
+  if FThinkActive then
+  begin
+    CollectAIThinkingSteps;
+    FThinkActive := False;
+    FThinkFinalHTML := RenderAIThinkingBlock(GetTickCount64 - FThinkStart,
+      FThinkSteps, False, DialogDarkMode);
+  end;
+  Result := FThinkFinalHTML;
+end;
+
 procedure TfrmMNote.PresentAIResponse(const AResponse: string;
   ASuccess: Boolean);
 var
@@ -4476,7 +4606,10 @@ var
   I: Integer;
   CleanResponse: string;
   IsDarkTheme: Boolean;
+  ThinkingHTML: string;
 begin
+  ThinkingHTML := StopAIThinking;
+  FThinkFinalHTML := '';
   CleanResponse := UnwrapAIConversationalJSON(AResponse);
   if FOutputPanel <> nil then
     FOutputPanel.SetText(mocAI, CleanResponse);
@@ -4491,7 +4624,8 @@ begin
     IsDarkTheme := (FSetMain <> nil) and
       SameText(Trim(FSetMain.EditorTheme), 'Dark');
     FDialogHtml.SetHtmlFromStr(
-      RenderAIDialogHTML(FPendingAIQuestion, CleanResponse, ASuccess, IsDarkTheme)
+      RenderAIDialogHTML(FPendingAIQuestion, CleanResponse, ASuccess, IsDarkTheme,
+        ThinkingHTML)
     );
   end;
   meCodes.Lines.Clear;
@@ -4511,7 +4645,9 @@ begin
     end;
   end;
   if FPendingAIInputWasVoice and ASuccess then SpeakAIResponse(CleanResponse);
-  edChat.Clear;
+  { A pergunta já saiu da caixa no envio; só limpa se ainda for ela (não
+    apaga o que o usuário começou a digitar enquanto a IA pensava). }
+  if edChat.Text = FPendingAIQuestion then edChat.Clear;
 end;
 
 procedure TfrmMNote.SpeakAIResponse(const AResponse: string);
@@ -4679,8 +4815,17 @@ begin
     if pgMain.Pages[I].Tag <> 0 then
     begin
       EditorItem := TItem(pgMain.Pages[I].Tag);
-      if (EditorItem.syn = nil) or EditorItem.syn.Modified or
-        not SameFileName(EditorItem.Nome, AFileName) then Continue;
+      if EditorItem.syn = nil then Continue;
+      { Nome guarda só o nome do arquivo; compara o caminho completo da aba. }
+      if not SameFileName(ExpandFileName(IncludeTrailingPathDelimiter(
+        EditorItem.DirName) + EditorItem.FileName), ExpandFileName(AFileName)) then
+        Continue;
+      if EditorItem.syn.Modified then
+      begin
+        MessageHint('O arquivo foi alterado no disco, mas a aba tem alterações ' +
+          'não salvas: ' + ExtractFileName(AFileName));
+        Continue;
+      end;
       Caret := EditorItem.syn.CaretXY;
       try
         EditorItem.Loadfile(AFileName);
@@ -5702,6 +5847,9 @@ begin
     FNeuralApiBootstrap.OnCompleted := nil;
     FreeAndNil(FNeuralApiBootstrap);
   end;
+  if FThinkTimer <> nil then FThinkTimer.Enabled := False;
+  FThinkActive := False;
+  FreeAndNil(FThinkSteps);
   MNoteAI.OnCompleted := nil;
   MNoteAI.OnStateChanged := nil;
   MNoteAI.OnSessionChanged := nil;
@@ -6531,7 +6679,7 @@ var
   Estimate : TMNoteTokenEstimate;
   FirstLine, LastLine: Integer;
   ContextLines: TStringList;
-  ActivePath: string;
+  ActivePath, ActiveRel: string;
   OtherFiles: string;
   SelectedSnippet: string;
   ProjectDir: string;
@@ -6565,6 +6713,19 @@ begin
     MNoteAI.SetProjectRoot(ExtractFileDir(ActivePath))
   else
     MNoteAI.SetProjectRoot(AIWorkFolder);
+
+  { Caminho do arquivo ativo relativo à raiz do projeto: só o nome levava a
+    IA a usar "calculadora.py" e gravar um arquivo novo na raiz. }
+  ActiveRel := ActivePath;
+  if (ritem <> nil) and (ritem.DirName <> '') then
+  begin
+    ActiveRel := IncludeTrailingPathDelimiter(ritem.DirName) +
+      ExtractFileName(ActivePath);
+    if (MNoteAI.ProjectRoot <> '') and
+      (Pos(LowerCase(IncludeTrailingPathDelimiter(MNoteAI.ProjectRoot)), LowerCase(ActiveRel)) = 1) then
+      ActiveRel := ExtractRelativePath(
+        IncludeTrailingPathDelimiter(MNoteAI.ProjectRoot), ActiveRel);
+  end;
 
   if syn <> nil then
   begin
@@ -6613,12 +6774,16 @@ begin
     FPendingPlanGeneration := False;
     FPendingSQLGeneration := False;
     FPendingAIProposal := False;
-    if FDialogHtml <> nil then
-      FDialogHtml.SetHtmlFromStr(RenderAIStatusHTML('Analisando a imagem...',
-        ExtractFileName(FPendingImageFile),
-        (FSetMain <> nil) and SameText(Trim(FSetMain.EditorTheme), 'Dark')));
-    if not MNoteAI.SendImageQuestionAsync(edChat.Text, FPendingImageFile) then
+    StartAIThinking(edChat.Text, 'Analisando a imagem ' +
+      ExtractFileName(FPendingImageFile) + '...');
+    if MNoteAI.SendImageQuestionAsync(edChat.Text, FPendingImageFile) then
+      edChat.Clear
+    else
+    begin
+      StopAIThinking;
+      FThinkFinalHTML := '';
       ShowMessage('Não foi possível enviar a imagem: ' + MNoteAI.LastError);
+    end;
     FPendingImageFile := '';
     if FAIImageButton <> nil then FAIImageButton.Caption := 'Imagem';
     Exit;
@@ -6639,7 +6804,7 @@ begin
     pergunta := pergunta +
       'ARQUIVO ATIVO NO EDITOR:'#10 +
       'Nome: ' + ExtractFileName(ActivePath) + #10 +
-      'Caminho: ' + ActivePath + #10 +
+      'Caminho: ' + ActiveRel + ' (use este caminho nas ferramentas)'#10 +
       'Total de linhas: ' + IntToStr(syn.Lines.Count) + ' | Linha do cursor: ' + IntToStr(syn.CaretY) + #10#10;
 
     if SelectedSnippet <> '' then
@@ -6685,7 +6850,8 @@ begin
     'Considere o histórico da conversa para responder perguntas de acompanhamento.' + LineEnding +
     'Responda em português com clareza, explicando o funcionamento, estrutura, boas práticas e pontos de atenção.' + LineEnding +
     'Resposta ao usuário: texto legível (Markdown permitido), sem JSON. Para usar uma ferramenta, responda SOMENTE com a ação JSON {"action":"Nome","parameters":{...}}, sem texto em volta.' + LineEnding +
-    'No ReplaceInFile, old_text = só o trecho que muda (poucas linhas), copiado exatamente do arquivo; new_text = esse mesmo trecho já modificado. Nunca envie new_text igual a old_text.' + LineEnding +
+    'No ReplaceInFile, old_text = só o trecho que muda (poucas linhas), copiado exatamente do arquivo; new_text = esse mesmo trecho já modificado. Nunca envie new_text igual a old_text. Se mudar a assinatura ou o comportamento de uma função, ajuste também quem a usa (outra ReplaceInFile ou WriteFile com o arquivo completo). Nunca termine dizendo que ainda vai ajustar ou testar: faça a ação.' + LineEnding +
+    'Antes de alterar um fonte, VERIFIQUE se o código já faz o que o usuário pediu. Se já faz, NÃO use ferramentas: responda que já está atendido e mostre onde (função/linha). Se precisar mudar, proponha a alteração com ReplaceInFile (o usuário vê a prévia). Se não conseguir fazer, diga isso com honestidade e explique o motivo. Nunca diga que fez algo que não foi feito.' + LineEnding +
     'Se precisar examinar outros arquivos abertos ou do projeto para responder, utilize a ferramenta ReadFile com o caminho do arquivo.' + LineEnding +
     'Você pode AGIR diretamente no MNote2 pelas ferramentas: ProjectInfo, CreateProject, OpenProject, SaveAll, SaveProject, CreateDirectory, WriteFile (criar/preencher fontes com conteúdo completo), ReplaceInFile (alterar trechos), OpenInEditor, Compile, ListTasks, CreateTask, CreateSubtask e UpdateTask.' + LineEnding +
     'Executar e verificar: RunProject (roda o programa com input simulado), RunTests, GitStatus, GitCommit, GitBranch. Busca: SearchProject, SemanticSearch, FindDefinition, ReadFile com start_line/end_line. Memória: ReadProjectMemory/UpdateProjectMemory (MNOTE.md). Tarefas: avalie se o pedido precisa ser fatiado; se exigir vários arquivos ou etapas (ex.: criar um projeto), chame PlanTasks com tarefas claras e em ordem (title, description, acceptance_criteria, validation, files_affected, subtasks), incluindo testes automatizados; o MNote2 executa e valida cada uma. Web: WebFetch (só domínios liberados).' + LineEnding +
@@ -6701,16 +6867,15 @@ begin
   meDialog.Lines.Text := Format('Contexto — estimativa: %d tokens + %d de margem; limite %d; %s',
     [Estimate.EstimatedTokens, Estimate.SafetyMargin, Estimate.ContextLimit,
      Estimate.Method]);
-  if FDialogHtml <> nil then
-    FDialogHtml.SetHtmlFromStr(
-      RenderAIStatusHTML('Processando...', meDialog.Lines.Text,
-        (FSetMain <> nil) and SameText(Trim(FSetMain.EditorTheme), 'Dark'))
-    );
   if Estimate.ExceedsLimit and
     (not ShowConfirm('O contexto estimado excede o limite configurado. Continuar?')) then
     Exit;
 
   FPendingAIQuestion := edChat.Text;
+  { A pergunta sai da caixa e vai para o diálogo, com o pensamento abaixo. }
+  StartAIThinking(FPendingAIQuestion, Format(
+    'Contexto montado: ~%d tokens (limite %d)',
+    [Estimate.EstimatedTokens, Estimate.ContextLimit]));
   AITraceLog(atlRequest, 'main.QuestionChat', 'Pergunta do usuário',
     AITraceShort(edChat.Text),
     AITraceKV(['arquivo_ativo', ActivePath,
@@ -6726,10 +6891,17 @@ begin
     AITraceBlock('PERGUNTA DIGITADA', edChat.Text) +
     AITraceBlock('PROMPT MONTADO (contexto enviado)', UTF8Encode(pergunta)) +
     AITraceBlock('MENSAGEM DE DESENVOLVEDOR', DevMsg));
-  if not MNoteAI.SendRoutedAsync(aikConversation, pergunta, DevMsg) then
+  if MNoteAI.SendRoutedAsync(aikConversation, pergunta, DevMsg) then
+    edChat.Clear
+  else
   begin
+    StopAIThinking;
+    FThinkFinalHTML := '';
     AITraceLog(atlError, 'main.QuestionChat', 'Envio recusado',
       MNoteAI.LastError);
+    if FDialogHtml <> nil then
+      FDialogHtml.SetHtmlFromStr(RenderAIStatusHTML('Envio recusado',
+        MNoteAI.LastError, DialogDarkMode));
     MessageHint(MNoteAI.LastError);
   end;
 end;

@@ -146,6 +146,10 @@ type
     function ExecuteRequest(const ARequestJSON: string; ARole: TMNoteAIRole;
       out AResultJSON, AError: string): Boolean;
     procedure Cancel;
+    { Para a prévia (diff): o arquivo como está e como ficará após o
+      ReplaceInFile, com a mesma busca/normalização da execução real. }
+    function PreviewReplaceInFile(AParameters: TJSONObject;
+      out AFileName, ACurrent, AProposed, AError: string): Boolean;
     property RootPath: string read FRootPath;
     property Safety: TAIAgentSafety read FSafety;
     property OnConfirm: TMNoteAIActionConfirmEvent read FOnConfirm
@@ -186,9 +190,35 @@ var
     for I := Low(AWords) to High(AWords) do
       if Pos(AWords[I], T) > 0 then Exit(True);
   end;
+  { Só o pedido digitado decide os grupos: o código-fonte e o resto do
+    contexto (ex.: "consultar", "programa") ativavam banco e sistema à toa. }
+  function UserRequest(const AFull: string): string;
+  var
+    Mark: string;
+    P, E: Integer;
+  begin
+    Result := AFull;
+    Mark := 'PEDIDO DO USUÁRIO:'#10;
+    P := Pos(Mark, AFull);
+    if P <= 0 then Exit;
+    Result := Copy(AFull, P + Length(Mark), MaxInt);
+    E := Pos(#10#10, Result);
+    if E > 0 then Result := Copy(Result, 1, E - 1);
+  end;
+var
+  ActiveMark: string;
 begin
-  T := LowerCase(AText);
-  Result := 'core';
+  T := LowerCase(UserRequest(AText));
+  ActiveMark := 'ARQUIVO ATIVO NO EDITOR:';
+  { Pedido sobre o arquivo aberto: catálogo enxuto ("edit") com as
+    ferramentas de arquivo; o resto do núcleo vem por ListTools. Modelos
+    locais pequenos se perdem com 60 ferramentas no prompt. }
+  if (Pos(ActiveMark, AText) > 0) and not Has(['projeto', 'tarefa', 'task',
+    'git', 'commit', 'branch', 'memória', 'memoria', 'plano', 'planej',
+    'pasta', 'diretório', 'diretorio']) then
+    Result := 'edit'
+  else
+    Result := 'core';
   if Has(['banco', 'database', 'sql', 'tabela', 'registro', 'select ',
     'insert', 'update ', 'delete ', 'dicion', 'conex', 'gráfico', 'grafico',
     'chart', 'export', 'csv', 'query', 'consulta', 'postgres', 'mysql',
@@ -1287,6 +1317,19 @@ begin
     Exit;
   end;
   Result := True;
+end;
+
+function TMNoteAIActionExecutor.PreviewReplaceInFile(AParameters: TJSONObject;
+  out AFileName, ACurrent, AProposed, AError: string): Boolean;
+var
+  OldText, NewText: string;
+  Found: Integer;
+begin
+  AProposed := '';
+  Result := PrepareReplaceInFile(AParameters, AFileName, ACurrent, OldText,
+    NewText, Found, AError);
+  if Result then
+    AProposed := StringReplace(ACurrent, OldText, NewText, [rfReplaceAll]);
 end;
 
 function TMNoteAIActionExecutor.ExecuteReplaceInFile(
@@ -2794,6 +2837,7 @@ begin
   if Pos('system', Groups) = 0 then Missing := Missing + ' system (comandos do sistema, instalar/remover programas);';
   if Pos('remote', Groups) = 0 then Missing := Missing + ' remote (servidores SSH);';
   if Pos('web', Groups) = 0 then Missing := Missing + ' web (consultar documentação em sites liberados);';
+  if Pos('edit', Groups) > 0 then Missing := Missing + ' core (projeto, tarefas, git, memória e demais ferramentas da IDE);';
   if (Missing <> '') and not AReadOnlyOnly then
     Result := Result + #10'Outros grupos, sob pedido com {"action":"ListTools","parameters":{"group":"nome"}}:' + Missing;
 end;
@@ -2818,6 +2862,14 @@ begin
         if Pos('only:', AGroups) = 1 then
         begin
           if not SameText(Descriptor.Group, Copy(AGroups, 6, MaxInt)) then
+            Continue;
+        end
+        else if (Pos('edit', AGroups) > 0) and SameText(Descriptor.Group, 'core') then
+        begin
+          if not MatchText(Descriptor.Name, ['ReadFile', 'FileOutline',
+            'SearchProject', 'FindDefinition', 'ReplaceInFile', 'WriteFile',
+            'OpenInEditor', 'Compile', 'BuildDiagnostics', 'RunProject',
+            'RunTests', 'AskUser', 'ListTools']) then
             Continue;
         end
         else if Pos(Descriptor.Group, AGroups) = 0 then Continue;
