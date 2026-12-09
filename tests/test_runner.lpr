@@ -482,6 +482,18 @@ var
   UsageTokens: Integer;
   UsageField: string;
 begin
+  Check(MNoteAIUserRequest('PEDIDO DO USUÁRIO:'#13#10'oi'#13#10#13#10 +
+    'ARQUIVO ATIVO NO EDITOR:'#13#10'Nome: x.py') = 'oi',
+    'MNoteAIUserRequest não isolou o texto digitado');
+  Check(MNoteAIIsSmallTalk('PEDIDO DO USUÁRIO:'#10'oi'#10#10'CÓDIGO FONTE: x'),
+    '"oi" não foi reconhecido como conversa simples');
+  Check(MNoteAIIsSmallTalk('Olá, bom dia! Tudo bem com você?'),
+    'saudação acentuada não foi reconhecida como conversa simples');
+  Check(MNoteAIIsSmallTalk('obrigado'), '"obrigado" não é conversa simples');
+  Check(not MNoteAIIsSmallTalk('PEDIDO DO USUÁRIO:'#10'oi, melhore o calculadora.py'#10#10'x'),
+    'pedido de alteração tratado como conversa simples');
+  Check(not MNoteAIIsSmallTalk('ok'), '"ok" (confirmação) tratado como conversa simples');
+  Check(not MNoteAIIsSmallTalk(''), 'texto vazio tratado como conversa simples');
   Prompt := TMNotePromptBuilder.Build('revisor', 'confirmar o resultado',
     'não alterar arquivos', 'fixture', 'JSON válido');
   Check((Pos('[PAPEL]', Prompt) > 0) and

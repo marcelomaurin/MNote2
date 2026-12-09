@@ -489,26 +489,39 @@ function TMNoteMemoryMapPanel.CleanMemoryText(const AText: string): string;
 var
   PStart, PEnd: Integer;
   S: string;
+
+  { Posição em bytes: o parâmetro string converte o literal acentuado
+    (UnicodeString sob {$codepage utf8}) para UTF-8 antes do Pos. }
+  function BytePos(const ASub, AWhere: string): Integer;
+  begin
+    Result := Pos(ASub, AWhere);
+  end;
+
+  function ByteLen(const AValue: string): Integer;
+  begin
+    Result := Length(AValue);
+  end;
+
 begin
   S := Trim(AText);
   if S = '' then Exit('');
 
-  PStart := Pos('PEDIDO DO USUÁRIO:', S);
+  PStart := BytePos('PEDIDO DO USUÁRIO:', S);
   if PStart > 0 then
   begin
-    S := Copy(S, PStart + Length('PEDIDO DO USUÁRIO:'), MaxInt);
-    PEnd := Pos(#10'ARQUIVO ATIVO NO EDITOR:', S);
-    if PEnd <= 0 then PEnd := Pos(#10'FERRAMENTAS DISPONÍVEIS:', S);
-    if PEnd <= 0 then PEnd := Pos(#10'[CAPACIDADES DISPONÍVEIS]', S);
+    S := Copy(S, PStart + ByteLen('PEDIDO DO USUÁRIO:'), MaxInt);
+    PEnd := BytePos(#10'ARQUIVO ATIVO NO EDITOR:', S);
+    if PEnd <= 0 then PEnd := BytePos(#10'FERRAMENTAS DISPONÍVEIS:', S);
+    if PEnd <= 0 then PEnd := BytePos(#10'[CAPACIDADES DISPONÍVEIS]', S);
     if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
     Exit(Trim(S));
   end;
 
-  PEnd := Pos('FERRAMENTAS DISPONÍVEIS:', S);
+  PEnd := BytePos('FERRAMENTAS DISPONÍVEIS:', S);
   if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
-  PEnd := Pos('[CAPACIDADES DISPONÍVEIS]', S);
+  PEnd := BytePos('[CAPACIDADES DISPONÍVEIS]', S);
   if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
-  PEnd := Pos('CÓDIGO FONTE DO ARQUIVO ATIVO:', S);
+  PEnd := BytePos('CÓDIGO FONTE DO ARQUIVO ATIVO:', S);
   if PEnd > 0 then S := Copy(S, 1, PEnd - 1);
   Result := Trim(S);
 end;

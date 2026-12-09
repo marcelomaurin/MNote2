@@ -217,6 +217,12 @@ procedure InitializeMNoteAIService;
 procedure FinalizeMNoteAIService;
 function MNoteAI: TMNoteAIService;
 function MNoteAIStateName(AState: TMNoteAIState): string;
+{ Texto digitado pelo usuário dentro do prompt montado pela IDE
+  (bloco "PEDIDO DO USUÁRIO:"); sem o bloco, devolve a entrada inteira. }
+function MNoteAIUserRequest(const AInput: string): string;
+{ True para saudação/agradecimento curto ("oi", "bom dia", "obrigado"):
+  responder em texto, sem ciclo de ferramentas. }
+function MNoteAIIsSmallTalk(const AInput: string): Boolean;
 
 implementation
 
@@ -295,6 +301,70 @@ type
 
 var
   FAIService: TMNoteAIService = nil;
+
+function MNoteAIUserRequest(const AInput: string): string;
+var
+  Mark, S: string;
+  P: Integer;
+begin
+  Mark := 'PEDIDO DO USUÁRIO:';
+  S := StringReplace(AInput, #13#10, #10, [rfReplaceAll]);
+  P := Pos(Mark, S);
+  if P > 0 then
+  begin
+    S := Copy(S, P + Length(Mark), MaxInt);
+    S := TrimLeft(S);
+    P := Pos(#10#10, S);
+    if P > 0 then S := Copy(S, 1, P - 1);
+  end;
+  Result := Trim(S);
+end;
+
+function MNoteAIIsSmallTalk(const AInput: string): Boolean;
+const
+  SmallTalkWords: array[0..43] of string = (
+    'oi', 'oie', 'ola', 'olá', 'opa', 'eai', 'eaí', 'e', 'ai', 'aí',
+    'bom', 'boa', 'dia', 'tarde', 'noite', 'tudo', 'bem', 'td', 'como',
+    'vai', 'voce', 'você', 'vc', 'esta', 'está', 'tranquilo', 'obrigado',
+    'obrigada', 'obg', 'valeu', 'vlw', 'tchau', 'até', 'ate', 'logo',
+    'mais', 'hello', 'hi', 'hey', 'thanks', 'thank', 'you', 'muito', 'ia');
+var
+  S, W: string;
+  Words: TStringList;
+  I, J: Integer;
+  Known: Boolean;
+begin
+  Result := False;
+  S := LowerCase(MNoteAIUserRequest(AInput));
+  if (S = '') or (Length(S) > 60) then Exit;
+  for I := 1 to Length(S) do
+    if S[I] in [',', '.', '!', '?', ';', ':', '-', '~', #9, #10, #13] then
+      S[I] := ' ';
+  Words := TStringList.Create;
+  try
+    Words.Delimiter := ' ';
+    Words.StrictDelimiter := True;
+    Words.DelimitedText := S;
+    for I := Words.Count - 1 downto 0 do
+      if Trim(Words[I]) = '' then Words.Delete(I);
+    if (Words.Count = 0) or (Words.Count > 6) then Exit;
+    for I := 0 to Words.Count - 1 do
+    begin
+      W := Words[I];
+      Known := False;
+      for J := Low(SmallTalkWords) to High(SmallTalkWords) do
+        if W = SmallTalkWords[J] then
+        begin
+          Known := True;
+          Break;
+        end;
+      if not Known then Exit;
+    end;
+    Result := True;
+  finally
+    Words.Free;
+  end;
+end;
 
 function MNoteAIStateName(AState: TMNoteAIState): string;
 begin
@@ -1266,11 +1336,17 @@ var
   function OriginalWithoutCatalog: string;
   var
     StartPos, EndPos: Integer;
+    CatalogMark, ContractMark: string;
   begin
     Result := AOriginalQuestion;
-    StartPos := Pos('FERRAMENTAS DISPONÍVEIS:', Result);
+    { Marcadores em variáveis string (UTF-8): com {$codepage utf8} um literal
+      acentuado é UnicodeString e Pos devolveria posição em caracteres, não
+      em bytes; o Copy abaixo cortava o texto no lugar errado. }
+    CatalogMark := 'FERRAMENTAS DISPONÍVEIS:';
+    ContractMark := #10'[CONTRATO DE SAÍDA]';
+    StartPos := Pos(CatalogMark, Result);
     if StartPos <= 0 then Exit;
-    EndPos := PosEx(#10'[CONTRATO DE SAÍDA]', Result, StartPos);
+    EndPos := PosEx(ContractMark, Result, StartPos);
     if EndPos <= 0 then EndPos := Length(Result) + 1;
     Result := Copy(Result, 1, StartPos - 1) +
       '(catálogo de ferramentas: ver FERRAMENTAS DISPONÍVEIS abaixo)'#10 +
@@ -1406,6 +1482,7 @@ var
   RoundNumber, ParentOrder, OmittedEvidence, RemainingCalls,
   RoundLimit: Integer;
   ActionSuccess, CorrectionUsed, SkipRepeated, IsNewStep: Boolean;
+  SkipMessage: string;
   ActionStep: TMNoteAISessionStep;
   StartedAt: QWord;
   Evidence: TStringList;
@@ -1566,8 +1643,23 @@ begin
 
       Fingerprint := FRouter.StepFingerprint(ARole, ActionRequest, aieNone);
       SkipRepeated := False;
+      SkipMessage := '';
       IsNewStep := FRouter.RegisterFingerprint(Fingerprint);
-      if (not IsNewStep) and FRouter.ArbitrationUsed and
+      if (not IsNewStep) and
+        (SameText(ActionName, 'SaveAll') or SameText(ActionName, 'SaveProject') or
+         SameText(ActionName, 'OpenInEditor') or SameText(ActionName, 'ProjectInfo')) then
+      begin
+        { Ação de IDE idempotente repetida: refazer não acrescenta nada e só
+          gastava uma arbitragem; devolve o aviso para o modelo concluir. }
+        SkipRepeated := True;
+        SkipMessage := 'Ação ' + ActionName + ' já executada nesta sessão com sucesso ' +
+          '(veja as evidências); não é preciso repetir. Se o pedido do usuário já ' +
+          'foi atendido, responda a ele agora em texto; senão, faça a próxima ação necessária.';
+        TraceAI(atlWarning, 'ExecuteWithTools', 'Repetição dispensada',
+          'Ação de IDE idêntica já executada; não foi repetida.',
+          AITraceKV(['fingerprint', Fingerprint, 'acao', ActionName]));
+      end
+      else if (not IsNewStep) and FRouter.ArbitrationUsed and
         FActionExecutor.ActionIsReadOnly(ActionName) then
         { Leitura repetida é inofensiva (o arquivo pode ter mudado). }
         TraceAI(atlWarning, 'ExecuteWithTools', 'Repetição de leitura',
@@ -1631,9 +1723,12 @@ begin
       if SkipRepeated then
       begin
         ActionSuccess := False;
-        ActionError := 'Ação idêntica já executada nesta sessão; não foi repetida. ' +
-          'Se a alteração anterior não teve efeito, envie em new_text o código ' +
-          'realmente modificado; senão, responda ao usuário com o resumo do que foi feito.';
+        if SkipMessage <> '' then
+          ActionError := SkipMessage
+        else
+          ActionError := 'Ação idêntica já executada nesta sessão; não foi repetida. ' +
+            'Se a alteração anterior não teve efeito, envie em new_text o código ' +
+            'realmente modificado; senão, responda ao usuário com o resumo do que foi feito.';
         ActionResult := ReadOnlyRejectionJSON(ActionName, ActionError);
       end
       else if AReadOnlyOnly and
@@ -2001,6 +2096,7 @@ var
   Estimate: TMNoteTokenEstimate;
   Route: TMNoteAIRoute;
   TriageOutput, TriageError, WorkPrompt, ErrorText: string;
+  SmallTalkAction, SmallTalkJSON: string;
   Confidence: Double;
   NeedsContext: Boolean;
   ParentOrder, OmittedLines: Integer;
@@ -2053,6 +2149,43 @@ begin
       ADeveloperMessage, 0, 1, AResponse, ErrorText);
     if Result then ClearError else SetError(ErrorText);
     Exit;
+  end;
+
+  { Saudação ou agradecimento ("oi", "bom dia", "obrigado"): uma resposta
+    curta, sem catálogo de ferramentas. Com o catálogo e a ordem de EXECUTAR,
+    o modelo local saía rodando ProjectInfo, SaveAll e RunProject para um "oi". }
+  if (AKind = aikConversation) and (not Assigned(FOnProfileCall)) and
+    MNoteAIIsSmallTalk(AInput) and PrepareMainProfile then
+  begin
+    TraceAI(atlDecision, 'ExecuteRouted', 'Conversa simples sem ferramentas',
+      'Saudação/agradecimento: resposta direta da IA principal.',
+      AITraceKV(['pedido', MNoteAIUserRequest(AInput)]));
+    WorkPrompt := BuildPrompt('IA principal',
+      'responder à mensagem do usuário de forma breve e cordial e, se fizer sentido, oferecer ajuda com o arquivo ou projeto aberto',
+      'não usar ferramentas; não responder em JSON; não alterar nada; responder em poucas linhas, em português',
+      BuildConversationContext(AInput),
+      'texto curto ao usuário');
+    FUseMainProfile := True;
+    try
+      Result := ExecuteProfileCall(airLightWork, 'small_talk', WorkPrompt,
+        ADeveloperMessage, 0, 1, AResponse, ErrorText);
+    finally
+      FUseMainProfile := False;
+    end;
+    if Result and (Trim(AResponse) <> '') and
+      (not IsActionRequest(AResponse, SmallTalkAction, SmallTalkJSON)) then
+    begin
+      ClearError;
+      TraceAI(atlResponse, 'ExecuteRouted', 'Fim do fluxo roteado',
+        Format('%d chamada(s) • %d caracteres • ', [FRouter.CallCount,
+          Length(AResponse)]) + AITraceShort(AResponse, 100),
+        AITraceBlock('RESPOSTA', AResponse));
+      Exit(True);
+    end;
+    TraceAI(atlWarning, 'ExecuteRouted', 'Conversa simples sem resposta em texto',
+      'Seguindo o fluxo com ferramentas.', ErrorText);
+    Result := False;
+    AResponse := '';
   end;
 
   if (AKind = aikConversation) and (not Assigned(FOnProfileCall)) and
