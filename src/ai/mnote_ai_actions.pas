@@ -111,6 +111,9 @@ type
       AError: string): Boolean;
     function ExecuteWriteFile(AParameters: TJSONObject; out AData: TJSONData;
       out AError: string): Boolean;
+    function PrepareReplaceInFile(AParameters: TJSONObject;
+      out AFileName, AText, AOldText, ANewText: string; out AFound: Integer;
+      out AError: string): Boolean;
     function ExecuteReplaceInFile(AParameters: TJSONObject;
       out AData: TJSONData; out AError: string): Boolean;
     function ExecuteUpdateMemory(AParameters: TJSONObject;
@@ -1213,72 +1216,91 @@ begin
   Result := True;
 end;
 
-function TMNoteAIActionExecutor.ExecuteReplaceInFile(
-  AParameters: TJSONObject; out AData: TJSONData;
+{ Valida um ReplaceInFile sem gravar nada: caminho, trecho existente,
+  alteração real. Usada também antes da prévia, para não mostrar ao usuário
+  uma alteração que vai falhar ou que não muda nada. }
+function TMNoteAIActionExecutor.PrepareReplaceInFile(AParameters: TJSONObject;
+  out AFileName, AText, AOldText, ANewText: string; out AFound: Integer;
   out AError: string): Boolean;
 var
-  FileName, Text, OldText, NewText: string;
-  Expected, Found: Integer;
-  Output, Notice: TJSONObject;
+  Expected: Integer;
 begin
   Result := False;
-  AData := nil;
-  if not ResolveWritablePath(JSONString(AParameters, 'path', ''), FileName,
+  AText := '';
+  AFound := 0;
+  AError := '';
+  if not ResolveWritablePath(JSONString(AParameters, 'path', ''), AFileName,
     AError) then Exit;
-  if not FileExists(FileName) then
+  if not FileExists(AFileName) then
   begin
-    AError := 'Arquivo inexistente (use WriteFile para criar): ' + FileName;
+    AError := 'Arquivo inexistente (use WriteFile para criar): ' + AFileName;
     Exit;
   end;
-  if not IsAllowedExtension(FileName) then
+  if not IsAllowedExtension(AFileName) then
   begin
     AError := 'Extensão não permitida para gravação pela IA: ' +
-      ExtractFileExt(FileName);
+      ExtractFileExt(AFileName);
     Exit;
   end;
-  OldText := JSONString(AParameters, 'old_text', '');
-  NewText := JSONString(AParameters, 'new_text', '');
-  if OldText = '' then
+  AOldText := JSONString(AParameters, 'old_text', '');
+  ANewText := JSONString(AParameters, 'new_text', '');
+  if AOldText = '' then
   begin
     AError := 'old_text é obrigatório e deve ser um trecho exato do arquivo.';
     Exit;
   end;
-  if (Pos('caracteres resumida]', OldText) > 0) or
-    (Pos('caracteres omitidos;', OldText) > 0) then
+  if (Pos('caracteres resumida]', AOldText) > 0) or
+    (Pos('caracteres omitidos;', AOldText) > 0) then
   begin
     AError := 'old_text contém um resumo do MNote2, não o texto do arquivo. ' +
       'Leia o arquivo (ReadFile) e copie o trecho exato.';
     Exit;
   end;
-  if StringReplace(OldText, #13, '', [rfReplaceAll]) =
-    StringReplace(NewText, #13, '', [rfReplaceAll]) then
+  if StringReplace(AOldText, #13, '', [rfReplaceAll]) =
+    StringReplace(ANewText, #13, '', [rfReplaceAll]) then
   begin
     AError := 'new_text é idêntico a old_text: nenhuma alteração seria feita. ' +
-      'Envie em new_text o código já modificado com a melhoria.';
+      'Envie em new_text o código já modificado com a melhoria ' +
+      '(só o trecho que muda, não o arquivo inteiro).';
     Exit;
   end;
   Expected := JSONInteger(AParameters, 'expected_count', 1);
-  if not FileToText(FileName, Text, AError) then Exit;
-  Found := CountOccurrences(OldText, Text);
-  if (Found = 0) and (Pos(#13#10, Text) > 0) and (Pos(#13#10, OldText) = 0) then
+  if not FileToText(AFileName, AText, AError) then Exit;
+  AFound := CountOccurrences(AOldText, AText);
+  if (AFound = 0) and (Pos(#13#10, AText) > 0) and (Pos(#13#10, AOldText) = 0) then
   begin
     { Arquivo CRLF e trecho enviado com LF: normaliza o trecho. }
-    OldText := StringReplace(OldText, #10, #13#10, [rfReplaceAll]);
-    NewText := StringReplace(NewText, #13#10, #10, [rfReplaceAll]);
-    NewText := StringReplace(NewText, #10, #13#10, [rfReplaceAll]);
-    Found := CountOccurrences(OldText, Text);
+    AOldText := StringReplace(AOldText, #10, #13#10, [rfReplaceAll]);
+    ANewText := StringReplace(ANewText, #13#10, #10, [rfReplaceAll]);
+    ANewText := StringReplace(ANewText, #10, #13#10, [rfReplaceAll]);
+    AFound := CountOccurrences(AOldText, AText);
   end;
-  if Found = 0 then
+  if AFound = 0 then
   begin
     AError := 'old_text não encontrado no arquivo. Leia o arquivo (ReadFile) e envie o trecho exato.';
     Exit;
   end;
-  if (Expected > 0) and (Found <> Expected) then
+  if (Expected > 0) and (AFound <> Expected) then
   begin
     AError := Format('old_text ocorre %d vez(es), mas expected_count = %d. Envie um trecho mais específico.',
-      [Found, Expected]);
+      [AFound, Expected]);
     Exit;
   end;
+  Result := True;
+end;
+
+function TMNoteAIActionExecutor.ExecuteReplaceInFile(
+  AParameters: TJSONObject; out AData: TJSONData;
+  out AError: string): Boolean;
+var
+  FileName, Text, OldText, NewText: string;
+  Found: Integer;
+  Output, Notice: TJSONObject;
+begin
+  Result := False;
+  AData := nil;
+  if not PrepareReplaceInFile(AParameters, FileName, Text, OldText, NewText,
+    Found, AError) then Exit;
   Text := StringReplace(Text, OldText, NewText, [rfReplaceAll]);
   if not TextToFile(FileName, Text, AError) then Exit;
   Output := TJSONObject.Create;
@@ -2857,6 +2879,8 @@ var
   Handled: Boolean;
   I: Integer;
   PName, PVal: string;
+  PreFile, PreText, PreOld, PreNew: string;
+  PreFound: Integer;
 begin
   Result := False;
   FLastErrorIsContract := False;
@@ -2954,6 +2978,11 @@ begin
         AError := 'Agent Safety: ' + AError
       else if Descriptor.Effect = aaeExternalWrite then
         AError := 'Efeitos externos não são permitidos para a IA.'
+      else if SameText(Descriptor.Name, 'ReplaceInFile') and
+        (not PrepareReplaceInFile(Parameters, PreFile, PreText, PreOld, PreNew,
+          PreFound, AError)) then
+        { Recusa antes da prévia: não pede ao usuário para aprovar uma
+          alteração vazia ou que não encontra o trecho. }
       else if Descriptor.RequiresConfirmation and
         ((not Assigned(FOnConfirm)) or
          (not FOnConfirm(Self, Descriptor, Parameters, ConfirmationReason))) then

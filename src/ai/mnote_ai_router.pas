@@ -68,7 +68,8 @@ begin
   FFingerprints.Duplicates := dupIgnore;
   FMaxCalls := 16;
   FMaxEstimatedTokens := 80000;
-  FMaxDurationMS := 5 * 60 * 1000;
+  { Modelo local lento: 5 min derrubava pedidos de várias rodadas. }
+  FMaxDurationMS := 30 * 60 * 1000;
   BeginSession;
 end;
 

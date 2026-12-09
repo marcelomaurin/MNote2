@@ -575,7 +575,8 @@ begin
     AITraceShort(StringReplace(ACode, #10, ' ', [rfReplaceAll]), 80));
   FRouter.MaxCalls := FProfiles.MaxCalls;
   FRouter.MaxEstimatedTokens := FProfiles.MaxEstimatedTokens;
-  FRouter.MaxDurationMS := 5 * 60 * 1000;
+  FRouter.MaxDurationMS := Cardinal(Max(30, FProfiles.AgentMaxDurationMinutes)) *
+    60 * 1000;
   ConfigureClient(FDefaultClient);
   if LastError <> '' then
   begin
@@ -1258,6 +1259,24 @@ var
     if Result = '' then Result := '(nenhuma evidência disponível)';
   end;
 
+  { O pedido original já traz o catálogo de ferramentas (e as capacidades);
+    a continuação acrescenta o catálogo de novo. Sem tirar a primeira cópia,
+    o prompt dobrava (~15 mil caracteres a mais) e deixava o modelo local
+    lento e confuso. }
+  function OriginalWithoutCatalog: string;
+  var
+    StartPos, EndPos: Integer;
+  begin
+    Result := AOriginalQuestion;
+    StartPos := Pos('FERRAMENTAS DISPONÍVEIS:', Result);
+    if StartPos <= 0 then Exit;
+    EndPos := PosEx(#10'[CONTRATO DE SAÍDA]', Result, StartPos);
+    if EndPos <= 0 then EndPos := Length(Result) + 1;
+    Result := Copy(Result, 1, StartPos - 1) +
+      '(catálogo de ferramentas: ver FERRAMENTAS DISPONÍVEIS abaixo)'#10 +
+      Copy(Result, EndPos, MaxInt);
+  end;
+
   function ComposePrompt: string;
   var
     OmissionNotice: string;
@@ -1270,7 +1289,7 @@ var
     Result := BuildPrompt(MNoteAIRoleName(ARole),
       'continuar o pedido usando todas as evidências reais disponíveis',
       'não inventar resultados; responder ao usuário ou solicitar uma nova ação JSON válida',
-      'PEDIDO ORIGINAL:'#10 + AOriginalQuestion + #10#10 +
+      'PEDIDO ORIGINAL:'#10 + OriginalWithoutCatalog + #10#10 +
       'EVIDÊNCIAS ACUMULADAS:'#10 + OmissionNotice + #10 + EvidenceText +
       #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + ACatalog,
       'resposta direta ou {"action":"Nome","parameters":{...}}');
@@ -1456,6 +1475,7 @@ begin
     RoundLimit := FProfiles.MaxToolRounds;
     FRouter.MaxCalls := FProfiles.MaxCalls;
     FRouter.MaxEstimatedTokens := FProfiles.MaxEstimatedTokens;
+    FRouter.MaxDurationMS := 30 * 60 * 1000;
   end
   else
   begin
@@ -1463,7 +1483,7 @@ begin
     FRouter.MaxCalls := Max(FProfiles.MaxCalls, FProfiles.AgentMaxCalls);
     FRouter.MaxEstimatedTokens := Max(FProfiles.MaxEstimatedTokens,
       FProfiles.AgentMaxEstimatedTokens);
-    FRouter.MaxDurationMS := Cardinal(Max(5, FProfiles.AgentMaxDurationMinutes)) *
+    FRouter.MaxDurationMS := Cardinal(Max(30, FProfiles.AgentMaxDurationMinutes)) *
       60 * 1000;
   end;
   RoundNumber := 0;

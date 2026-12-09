@@ -12,7 +12,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ExtCtrls, StdCtrls, ComCtrls, Menus, Graphics,
-  Forms, Dialogs, Clipbrd, mnote_ai_trace;
+  Forms, Dialogs, Clipbrd, LCLType, StrUtils, mnote_ai_trace, mnote_version;
 
 type
 
@@ -24,6 +24,9 @@ type
     FSummary: TLabel;
     FFilter: TEdit;
     FAutoScroll: TCheckBox;
+    FCopyButton: TButton;
+    FMenuClear, FMenuCopyEntry, FMenuCopyVisible, FMenuCopyFull,
+      FMenuSave: TMenuItem;
     FFullView: TCheckBox;
     FFullRendered: Integer;
     FList: TListView;
@@ -46,6 +49,9 @@ type
     procedure ClearLogClick(Sender: TObject);
     procedure CopyEntryClick(Sender: TObject);
     procedure CopyAllClick(Sender: TObject);
+    procedure CopyFullClick(Sender: TObject);
+    procedure LogKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    function EntriesText(AOnlyVisible: Boolean): string;
     procedure SaveLogClick(Sender: TObject);
     procedure PopupOpen(Sender: TObject);
     procedure PullNewEntries;
@@ -109,6 +115,19 @@ begin
   FAutoScroll.Caption := 'Auto-rolar';
   FAutoScroll.Checked := True;
 
+  { Botão à vista: copia o log inteiro (todas as entradas, com todos os
+    dados, sem filtro) para colar numa análise. }
+  FCopyButton := TButton.Create(Self);
+  FCopyButton.Parent := FHeader;
+  FCopyButton.Align := alRight;
+  FCopyButton.BorderSpacing.Around := 3;
+  FCopyButton.AutoSize := True;
+  FCopyButton.Caption := 'Copiar tudo';
+  FCopyButton.Hint := 'Copia o log completo (todas as entradas com todos os dados) ' +
+    'para a área de transferência  (Ctrl+Shift+C)';
+  FCopyButton.ShowHint := True;
+  FCopyButton.OnClick := @CopyFullClick;
+
   FFullView := TCheckBox.Create(Self);
   FFullView.Parent := FHeader;
   FFullView.Align := alRight;
@@ -153,11 +172,12 @@ begin
 
   FPopup := TPopupMenu.Create(Self);
   FPopup.OnPopup := @PopupOpen;
-  AddMenu('Limpar log', @ClearLogClick);
+  FMenuClear := AddMenu('Limpar log', @ClearLogClick);
   AddMenu('-', nil);
-  AddMenu('Copiar entrada selecionada', @CopyEntryClick);
-  AddMenu('Copiar log visível', @CopyAllClick);
-  AddMenu('Salvar log em arquivo...', @SaveLogClick);
+  FMenuCopyEntry := AddMenu('Copiar entrada selecionada'#9'Ctrl+C', @CopyEntryClick);
+  FMenuCopyFull := AddMenu('Copiar log completo'#9'Ctrl+Shift+C', @CopyFullClick);
+  FMenuCopyVisible := AddMenu('Copiar log visível (com filtro)', @CopyAllClick);
+  FMenuSave := AddMenu('Salvar log em arquivo...', @SaveLogClick);
 
   FList := TListView.Create(Self);
   FList.Parent := Self;
@@ -173,6 +193,7 @@ begin
   FList.OnSelectItem := @ListSelectItem;
   FList.OnCustomDrawItem := @ListCustomDrawItem;
   FList.PopupMenu := FPopup;
+  FList.OnKeyDown := @LogKeyDown;
   FDetails.PopupMenu := FPopup;
   AddColumn('#', 44);
   AddColumn('Hora', 86);
@@ -460,17 +481,65 @@ begin
 end;
 
 function TMNoteAILogPanel.VisibleText: string;
-var
-  I: Integer;
 begin
-  Result := '';
-  for I := 0 to High(FVisible) do
-    Result := Result + AITraceFormatEntry(FEntries[FVisible[I]]) + LineEnding;
+  Result := EntriesText(True);
+end;
+
+function TMNoteAILogPanel.EntriesText(AOnlyVisible: Boolean): string;
+var
+  Builder: TStringList;
+  I, Count: Integer;
+begin
+  if AOnlyVisible then Count := Length(FVisible)
+  else Count := Length(FEntries);
+  Builder := TStringList.Create;
+  try
+    Builder.Add(Format('===== Log da IA - MNote2 %s - %s - %d entrada(s)%s =====',
+      [MNOTE_APP_VERSION, FormatDateTime('yyyy-mm-dd hh:nn:ss', Now), Count,
+       IfThen(AOnlyVisible and (Trim(FFilter.Text) <> ''),
+         ' - filtro: "' + Trim(FFilter.Text) + '"', '')]));
+    Builder.Add('');
+    for I := 0 to Count - 1 do
+      if AOnlyVisible then
+        Builder.Add(AITraceFormatEntry(FEntries[FVisible[I]]))
+      else
+        Builder.Add(AITraceFormatEntry(FEntries[I]));
+    Result := Builder.Text;
+  finally
+    Builder.Free;
+  end;
 end;
 
 procedure TMNoteAILogPanel.CopyAllClick(Sender: TObject);
 begin
   Clipboard.AsText := VisibleText;
+end;
+
+procedure TMNoteAILogPanel.CopyFullClick(Sender: TObject);
+var
+  LogText: string;
+begin
+  RefreshLog;
+  if Length(FEntries) = 0 then
+  begin
+    FSummary.Caption := 'Log vazio: nada a copiar';
+    Exit;
+  end;
+  LogText := EntriesText(False);
+  Clipboard.AsText := LogText;
+  FSummary.Caption := Format('Log copiado: %d entradas, %d KB',
+    [Length(FEntries), (Length(LogText) + 1023) div 1024]);
+end;
+
+procedure TMNoteAILogPanel.LogKeyDown(Sender: TObject; var Key: Word;
+  Shift: TShiftState);
+begin
+  if (Key = VK_C) and (ssCtrl in Shift) then
+  begin
+    if ssShift in Shift then CopyFullClick(Sender)
+    else CopyEntryClick(Sender);
+    Key := 0;
+  end;
 end;
 
 procedure TMNoteAILogPanel.SaveLogClick(Sender: TObject);
@@ -487,7 +556,7 @@ begin
     Dialog.FileName := 'mnote_ai_' + FormatDateTime('yyyymmdd_hhnnss', Now) +
       '.log';
     if not Dialog.Execute then Exit;
-    Lines.Text := VisibleText;
+    Lines.Text := EntriesText(Trim(FFilter.Text) <> '');
     Lines.SaveToFile(Dialog.FileName);
   finally
     Lines.Free;
@@ -497,10 +566,11 @@ end;
 
 procedure TMNoteAILogPanel.PopupOpen(Sender: TObject);
 begin
-  FPopup.Items[0].Enabled := Length(FEntries) > 0;
-  FPopup.Items[2].Enabled := SelectedEntryIndex >= 0;
-  FPopup.Items[3].Enabled := Length(FVisible) > 0;
-  FPopup.Items[4].Enabled := Length(FVisible) > 0;
+  FMenuClear.Enabled := Length(FEntries) > 0;
+  FMenuCopyEntry.Enabled := SelectedEntryIndex >= 0;
+  FMenuCopyFull.Enabled := Length(FEntries) > 0;
+  FMenuCopyVisible.Enabled := Length(FVisible) > 0;
+  FMenuSave.Enabled := Length(FVisible) > 0;
 end;
 
 end.
