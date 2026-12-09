@@ -4,7 +4,7 @@ MNote2 é uma IDE desktop leve, escrita em Lazarus/Free Pascal, com editor em
 abas, busca de projeto, autocomplete local, gestão de tarefas, banco de dados,
 build e assistência multi-IA por texto ou voz.
 
-Versão desta entrega: **2.85**.
+Versão desta entrega: **2.86**.
 
 ![MNote2 2.79 — editor com painéis Solution, AI, Tasks e Terminal](screenshots/MNote2_2_79_editor.png)
 
