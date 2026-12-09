@@ -1243,6 +1243,20 @@ begin
     AError := 'old_text é obrigatório e deve ser um trecho exato do arquivo.';
     Exit;
   end;
+  if (Pos('caracteres resumida]', OldText) > 0) or
+    (Pos('caracteres omitidos;', OldText) > 0) then
+  begin
+    AError := 'old_text contém um resumo do MNote2, não o texto do arquivo. ' +
+      'Leia o arquivo (ReadFile) e copie o trecho exato.';
+    Exit;
+  end;
+  if StringReplace(OldText, #13, '', [rfReplaceAll]) =
+    StringReplace(NewText, #13, '', [rfReplaceAll]) then
+  begin
+    AError := 'new_text é idêntico a old_text: nenhuma alteração seria feita. ' +
+      'Envie em new_text o código já modificado com a melhoria.';
+    Exit;
+  end;
   Expected := JSONInteger(AParameters, 'expected_count', 1);
   if not FileToText(FileName, Text, AError) then Exit;
   Found := CountOccurrences(OldText, Text);

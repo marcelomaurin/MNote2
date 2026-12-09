@@ -1386,10 +1386,48 @@ var
   ArbitrationReason, EvidenceRequest: string;
   RoundNumber, ParentOrder, OmittedEvidence, RemainingCalls,
   RoundLimit: Integer;
-  ActionSuccess, CorrectionUsed: Boolean;
+  ActionSuccess, CorrectionUsed, SkipRepeated, IsNewStep: Boolean;
   ActionStep: TMNoteAISessionStep;
   StartedAt: QWord;
   Evidence: TStringList;
+
+  { Resume a requisição para as evidências sem cortar o JSON no meio: um
+    texto longo (old_text, new_text, content...) vira só o seu tamanho. Um
+    corte no meio fazia o modelo copiar o trecho truncado como old_text. }
+  function EvidenceRequestText(const ARequest: string): string;
+  var
+    Data: TJSONData;
+    Params: TJSONObject;
+    I: Integer;
+  begin
+    Result := ARequest;
+    if Length(ARequest) <= 1500 then Exit;
+    Data := nil;
+    try
+      try
+        Data := GetJSON(ARequest);
+        if (Data is TJSONObject) and
+          (TJSONObject(Data).Find('parameters') is TJSONObject) then
+        begin
+          Params := TJSONObject(TJSONObject(Data).Find('parameters'));
+          for I := 0 to Params.Count - 1 do
+            if (Params.Items[I].JSONType = jtString) and
+              (Length(Params.Items[I].AsString) > 300) then
+              Params.Items[I].AsString := Format(
+                '<%d caracteres omitidos; para alterar de novo, copie o trecho do RESULTADO de um ReadFile>',
+                [Length(Params.Items[I].AsString)]);
+          Result := Data.FormatJSON;
+        end;
+      except
+        Result := '';
+      end;
+    finally
+      Data.Free;
+    end;
+    if (Result = '') or (Length(Result) > 4000) then
+      Result := Format('<requisição %s com %d caracteres omitida>',
+        [ActionName, Length(ARequest)]);
+  end;
 
   function ReadOnlyRejectionJSON(const AName, AMessage: string): string;
   var
@@ -1507,7 +1545,25 @@ begin
       end;
 
       Fingerprint := FRouter.StepFingerprint(ARole, ActionRequest, aieNone);
-      if not FRouter.RegisterFingerprint(Fingerprint) then
+      SkipRepeated := False;
+      IsNewStep := FRouter.RegisterFingerprint(Fingerprint);
+      if (not IsNewStep) and FRouter.ArbitrationUsed and
+        FActionExecutor.ActionIsReadOnly(ActionName) then
+        { Leitura repetida é inofensiva (o arquivo pode ter mudado). }
+        TraceAI(atlWarning, 'ExecuteWithTools', 'Repetição de leitura',
+          'Leitura idêntica repetida; executada sem nova arbitragem.',
+          AITraceKV(['fingerprint', Fingerprint, 'acao', ActionName]))
+      else if (not IsNewStep) and FRouter.ArbitrationUsed then
+      begin
+        { A única arbitragem da sessão já foi usada: em vez de derrubar o
+          pedido inteiro, recusa só esta repetição e devolve o aviso como
+          evidência, para o modelo mudar de abordagem ou responder. }
+        SkipRepeated := True;
+        TraceAI(atlWarning, 'ExecuteWithTools', 'Repetição recusada',
+          'Ação idêntica já executada e arbitragem já usada; não foi repetida.',
+          AITraceKV(['fingerprint', Fingerprint, 'acao', ActionName]));
+      end
+      else if not IsNewStep then
       begin
         TraceAI(atlWarning, 'ExecuteWithTools', 'Repetição detectada',
           'Mesma ação já executada nesta sessão; consultando o Árbitro.',
@@ -1552,7 +1608,15 @@ begin
         ParentOrder, FTokenEstimator.Estimate(ActionRequest, 0).TotalWithMargin,
         0, 0, RoundNumber, ActionRequest, Fingerprint);
       StartedAt := GetTickCount64;
-      if AReadOnlyOnly and
+      if SkipRepeated then
+      begin
+        ActionSuccess := False;
+        ActionError := 'Ação idêntica já executada nesta sessão; não foi repetida. ' +
+          'Se a alteração anterior não teve efeito, envie em new_text o código ' +
+          'realmente modificado; senão, responda ao usuário com o resumo do que foi feito.';
+        ActionResult := ReadOnlyRejectionJSON(ActionName, ActionError);
+      end
+      else if AReadOnlyOnly and
         (not FActionExecutor.ActionIsReadOnly(ActionName)) then
       begin
         ActionSuccess := False;
@@ -1581,12 +1645,7 @@ begin
       if FWorker <> nil then TThread.Synchronize(FWorker, @NotifySessionChanged)
       else NotifySessionChanged;
 
-      if Length(ActionRequest) > 1500 then
-        EvidenceRequest := Copy(ActionRequest, 1, 1500) +
-          Format(' ...[requisição com %d caracteres resumida]',
-            [Length(ActionRequest)])
-      else
-        EvidenceRequest := ActionRequest;
+      EvidenceRequest := EvidenceRequestText(ActionRequest);
       Evidence.Add(Format('EVIDÊNCIA %d'#10'AÇÃO: %s'#10+
         'PARÂMETROS/REQUISIÇÃO: %s'#10'RESULTADO REAL: %s',
         [RoundNumber, ActionName, EvidenceRequest, ActionResult]));

@@ -1728,6 +1728,16 @@ begin
       (Pos('não encontrado', ErrorText) > 0),
       'ReplaceInFile aceitou trecho inexistente');
     Check(not Executor.ExecuteRequest(
+      '{"action":"ReplaceInFile","parameters":{"path":"novo/gerado.pas","old_text":"implementation","new_text":"implementation"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('idêntico', ErrorText) > 0),
+      'ReplaceInFile aceitou new_text idêntico a old_text (alteração vazia)');
+    Check(not Executor.ExecuteRequest(
+      '{"action":"ReplaceInFile","parameters":{"path":"novo/gerado.pas","old_text":"implementation ...[requisição com 2749 caracteres resumida]","new_text":"x"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('resumo do MNote2', ErrorText) > 0),
+      'ReplaceInFile aceitou old_text copiado de um resumo de evidência');
+    Check(not Executor.ExecuteRequest(
       '{"action":"WriteFile","parameters":{"path":"..\\fora.pas","content":"x"}}',
       airLightWork, ResultJSON, ErrorText) and
       not FileExists(IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'fora.pas'),

@@ -4297,7 +4297,14 @@ begin
       'pergunta', FPendingAIQuestion, 'erro', AError]) +
     AITraceBlock('RESPOSTA FINAL', AResponse));
   ResponseText := AResponse;
-  if (not ASuccess) and (Trim(ResponseText) = '') then ResponseText := AError;
+  if (not ASuccess) and (Trim(AError) <> '') then
+  begin
+    { Na falha, o erro é a resposta. Uma ação JSON pendente (pedido de
+      ferramenta que não chegou a rodar) não é resposta para o usuário. }
+    ResponseText := 'A IA não concluiu o pedido: ' + AError;
+    if (Trim(AResponse) <> '') and (Pos('"action"', AResponse) = 0) then
+      ResponseText := ResponseText + LineEnding + LineEnding + AResponse;
+  end;
   if Trim(ResponseText) = '' then
     ResponseText := 'A operação terminou sem resposta.';
   if FPendingPlanGeneration then
