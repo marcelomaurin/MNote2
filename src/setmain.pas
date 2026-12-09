@@ -119,6 +119,7 @@ type
 
     FUsePythonConnector: Boolean;
     FPythonExecutionMode: Integer;
+    FPythonRuntimePadrao: Boolean; // runtime embutido já pré-configurado uma vez
 
     FIDELeftWidth: Integer;
     FIDERightWidth: Integer;
@@ -581,6 +582,7 @@ begin
   FPythonExecutionMode := 1;
   FDllPath := ResolveBundledPythonPath(FPythonExecutionMode);
   FUsePythonConnector := (FDllPath <> '');
+  FPythonRuntimePadrao := True;
 
   FIDELeftWidth := 240;
   FIDERightWidth := 340;
@@ -905,6 +907,22 @@ begin
   else
     FPythonExecutionMode := 1;
 
+  // Pré-configuração (uma vez por configuração): Python do runtime instalado
+  // com o MNote2, em modo processo (python.exe). Depois disso a escolha do
+  // usuário na tela de configuração é mantida.
+  FPythonRuntimePadrao := BuscaChave(arquivo,'PYTHONRUNTIMEPADRAO:',posicao) and
+    (RetiraInfo(arquivo.Strings[posicao]) = '1');
+  if not FPythonRuntimePadrao then
+  begin
+    if ResolveBundledPythonPath(1) <> '' then
+    begin
+      FPythonExecutionMode := 1;
+      FDLLPATH := ResolveBundledPythonPath(1);
+      FUsePythonConnector := True;
+    end;
+    FPythonRuntimePadrao := True;
+  end;
+
   if (Trim(FDLLPATH) = '') or
      (DirectoryExists(FDLLPATH) and
        (ResolvePythonFileInDir(FDLLPATH, FPythonExecutionMode) = '')) or
@@ -1104,6 +1122,7 @@ begin
  
   arquivo.Append('USEPYTHONCONNECTOR:'+iif(FUsePythonConnector,'1','0'));
   arquivo.Append('PYTHONEXECUTIONMODE:'+IntToStr(FPythonExecutionMode));
+  arquivo.Append('PYTHONRUNTIMEPADRAO:'+iif(FPythonRuntimePadrao,'1','0'));
 
   arquivo.Append('IDELEFTWIDTH:'+IntToStr(FIDELeftWidth));
   arquivo.Append('IDERIGHTWIDTH:'+IntToStr(FIDERightWidth));
