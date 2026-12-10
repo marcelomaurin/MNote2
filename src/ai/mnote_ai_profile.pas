@@ -7,7 +7,9 @@ interface
 
 uses
   Classes, SysUtils, fpjson, jsonparser, SyncObjs, chatgpt, aibase,
-  aiagent_memorymap, mnote_ai_types, setmain, mnote_ai_trace;
+  aiagent_memorymap, aiunifiedimage, aiimageproviders, aiimagemodelcatalog,
+  aiunifiedvideo, aivideoproviders, aivideomodelcatalog, aitripo3dclient,
+  mnote_ai_types, setmain, mnote_ai_trace;
 
 type
   { TMNoteAIProfile }
@@ -16,6 +18,9 @@ type
   private
     FConfig: TMNoteAIProfileConfig;
     FClient: TCHATGPT;
+    FImageClient: TAIUnifiedImage;
+    FVideoClient: TAIUnifiedVideo;
+    F3DClient: TAITripo3DClient;
     FMemoryMap: TAIAgentMemoryMap;
     FLock: TCriticalSection;
     FState: string;
@@ -32,6 +37,9 @@ type
     procedure Cancel;
     property Config: TMNoteAIProfileConfig read FConfig;
     property Client: TCHATGPT read FClient;
+    property ImageClient: TAIUnifiedImage read FImageClient;
+    property VideoClient: TAIUnifiedVideo read FVideoClient;
+    property Model3DClient: TAITripo3DClient read F3DClient;
     property MemoryMap: TAIAgentMemoryMap read FMemoryMap;
     property State: string read FState;
     property LastReason: string read FLastReason write FLastReason;
@@ -84,7 +92,195 @@ type
     property WebAllowedDomains: TStringList read FWebAllowedDomains;
   end;
 
+procedure MNoteAIRoleProviders(ARole: TMNoteAIRole; AList: TStrings);
+function MNoteAIRoleProviderName(ARole: TMNoteAIRole; AProviderIdx: Integer): string;
+procedure MNoteAIRoleSuggestedModels(ARole: TMNoteAIRole; AProviderIdx: Integer;
+  AList: TStrings);
+function MNoteAIRoleDefaultModel(ARole: TMNoteAIRole; AProviderIdx: Integer): string;
+procedure MNoteAIRoleProviderMeta(ARole: TMNoteAIRole; AProviderIdx: Integer;
+  out ARequiresToken, AUsesEndpoint: Boolean; out ADefaultEndpoint: string);
+
 implementation
+
+procedure MNoteAIRoleProviders(ARole: TMNoteAIRole; AList: TStrings);
+var
+  I: Integer;
+  Info: TAIVideoModelInfo;
+begin
+  if AList = nil then Exit;
+  AList.Clear;
+  case ARole of
+    airImage:
+      GetAIImageProviders(AList);
+    airVideo:
+      begin
+        for I := 0 to AIVideoModelCount - 1 do
+          if GetAIVideoModelInfo(I, Info) and (AList.IndexOf(Info.Provider) < 0) then
+            AList.Add(Info.Provider);
+      end;
+    air3DModel:
+      AList.Add('Tripo3D');
+  else
+    begin
+      AList.Add('OpenAI');
+      AList.Add('OpenRouter');
+      AList.Add('Cerebras');
+      AList.Add('Local (Ollama)');
+      AList.Add('Google Gemini');
+      AList.Add('Anthropic Claude');
+    end;
+  end;
+end;
+
+function MNoteAIRoleProviderName(ARole: TMNoteAIRole;
+  AProviderIdx: Integer): string;
+var
+  List: TStringList;
+begin
+  Result := '';
+  List := TStringList.Create;
+  try
+    MNoteAIRoleProviders(ARole, List);
+    if (AProviderIdx >= 0) and (AProviderIdx < List.Count) then
+      Result := List[AProviderIdx];
+  finally
+    List.Free;
+  end;
+end;
+
+procedure MNoteAIRoleSuggestedModels(ARole: TMNoteAIRole; AProviderIdx: Integer;
+  AList: TStrings);
+var
+  ProviderName: string;
+begin
+  if AList = nil then Exit;
+  AList.Clear;
+  ProviderName := MNoteAIRoleProviderName(ARole, AProviderIdx);
+  case ARole of
+    airImage:
+      if ProviderName <> '' then
+        GetAIImageModelsForProvider(ProviderName, AList, True);
+    airVideo:
+      if ProviderName <> '' then
+        GetAIVideoModelsForProvider(ProviderName, AList, True);
+    air3DModel:
+      GetTripo3DGenerationModels(AList);
+  else
+    case AProviderIdx of
+      0: // OpenAI
+        begin
+          AList.Add('gpt-4o');
+          AList.Add('gpt-4o-mini');
+          AList.Add('o3-mini');
+          AList.Add('gpt-4-turbo');
+        end;
+      1: // OpenRouter
+        begin
+          AList.Add('meta-llama/llama-3-8b-instruct:free');
+          AList.Add('google/gemma-2-9b-it:free');
+          AList.Add('deepseek/deepseek-r1:free');
+        end;
+      2: // Cerebras
+        begin
+          AList.Add('qwen-3-235b');
+          AList.Add('llama3.1-8b');
+          AList.Add('llama-3.3-70b');
+        end;
+      3: // Local (Ollama)
+        begin
+          AList.Add('llama3.2:3b');
+          AList.Add('qwen2.5:1.5b');
+          AList.Add('deepseek-r1:1.5b');
+          AList.Add('deepseek-r1:8b');
+        end;
+      4: // Google Gemini
+        begin
+          AList.Add('gemini-2.5-flash');
+          AList.Add('gemini-2.5-pro');
+          AList.Add('gemini-2.0-flash');
+          AList.Add('gemini-1.5-flash');
+        end;
+      5: // Anthropic Claude
+        begin
+          AList.Add('claude-3-5-sonnet-20241022');
+          AList.Add('claude-3-5-haiku-20241022');
+        end;
+    end;
+  end;
+end;
+
+function MNoteAIRoleDefaultModel(ARole: TMNoteAIRole;
+  AProviderIdx: Integer): string;
+var
+  Models: TStringList;
+  ProviderName: string;
+begin
+  Result := '';
+  ProviderName := MNoteAIRoleProviderName(ARole, AProviderIdx);
+  if ARole = airImage then
+  begin
+    Result := GetAIImageDefaultModel(ProviderName);
+    if Result <> '' then Exit;
+  end
+  else if ARole = airVideo then
+  begin
+    Result := GetAIVideoDefaultModel(ProviderName);
+    if Result <> '' then Exit;
+  end;
+  Models := TStringList.Create;
+  try
+    MNoteAIRoleSuggestedModels(ARole, AProviderIdx, Models);
+    if Models.Count > 0 then Result := Models[0];
+  finally
+    Models.Free;
+  end;
+end;
+
+procedure MNoteAIRoleProviderMeta(ARole: TMNoteAIRole; AProviderIdx: Integer;
+  out ARequiresToken, AUsesEndpoint: Boolean; out ADefaultEndpoint: string);
+var
+  ProviderName: string;
+  I: Integer;
+  ImgInfo: TAIImageModelInfo;
+  VidInfo: TAIVideoModelInfo;
+begin
+  ARequiresToken := True;
+  AUsesEndpoint := False;
+  ADefaultEndpoint := '';
+  ProviderName := MNoteAIRoleProviderName(ARole, AProviderIdx);
+  case ARole of
+    airImage:
+      for I := 0 to AIImageModelCount - 1 do
+        if GetAIImageModelInfo(I, ImgInfo) and SameText(ImgInfo.Provider, ProviderName) then
+        begin
+          ARequiresToken := ImgInfo.RequiresAPIKey;
+          AUsesEndpoint := ImgInfo.IsLocalServer;
+          ADefaultEndpoint := ImgInfo.DefaultEndpoint;
+          Exit;
+        end;
+    airVideo:
+      for I := 0 to AIVideoModelCount - 1 do
+        if GetAIVideoModelInfo(I, VidInfo) and SameText(VidInfo.Provider, ProviderName) then
+        begin
+          ARequiresToken := VidInfo.RequiresAPIKey;
+          AUsesEndpoint := VidInfo.IsLocalServer;
+          ADefaultEndpoint := VidInfo.DefaultEndpoint;
+          Exit;
+        end;
+    air3DModel:
+      begin
+        ARequiresToken := True;
+        AUsesEndpoint := True;
+        ADefaultEndpoint := Tripo3DV3BaseURL;
+      end;
+  else
+    begin
+      ARequiresToken := AProviderIdx in [0, 1, 2, 4, 5];
+      AUsesEndpoint := AProviderIdx = 3;
+      ADefaultEndpoint := '';
+    end;
+  end;
+end;
 
 constructor TMNoteAIProfile.Create(ARole: TMNoteAIRole);
 begin
@@ -92,6 +288,12 @@ begin
   FConfig := TMNoteAIProfileConfig.Create(ARole);
   FClient := TCHATGPT.Create(nil);
   FClient.OnStreamData := @ClientStreamData;
+  if ARole = airImage then
+    FImageClient := TAIUnifiedImage.Create(nil)
+  else if ARole = airVideo then
+    FVideoClient := TAIUnifiedVideo.Create(nil)
+  else if ARole = air3DModel then
+    F3DClient := TAITripo3DClient.Create(nil);
   FMemoryMap := TAIAgentMemoryMap.Create(nil);
   FMemoryMap.FlowName := 'MNote2/' + MNoteAIRoleName(ARole);
   FMemoryMap.StoreFullPrompt := False;
@@ -108,13 +310,71 @@ begin
   Cancel;
   FLock.Free;
   FMemoryMap.Free;
+  F3DClient.Free;
+  FVideoClient.Free;
+  FImageClient.Free;
   FClient.Free;
   FConfig.Free;
   inherited Destroy;
 end;
 
 procedure TMNoteAIProfile.ApplyConfig;
+var
+  ProviderName, DefaultEp: string;
+  RequiresToken, UsesEndpoint: Boolean;
 begin
+  if MNoteAIRoleIsMedia(FConfig.Role) then
+  begin
+    ProviderName := MNoteAIRoleProviderName(FConfig.Role, FConfig.Provider);
+    MNoteAIRoleProviderMeta(FConfig.Role, FConfig.Provider, RequiresToken,
+      UsesEndpoint, DefaultEp);
+    case FConfig.Role of
+      airImage:
+        if FImageClient <> nil then
+        begin
+          FImageClient.ProviderKind := TAIImageProviderFactory.KindFromName(ProviderName);
+          FImageClient.Model := FConfig.ModelName;
+          if Trim(FConfig.Endpoint) <> '' then
+            FImageClient.Endpoint := Trim(FConfig.Endpoint)
+          else
+            FImageClient.Endpoint := DefaultEp;
+          if RequiresToken and Assigned(FSetMain) then
+            FImageClient.Token := FSetMain.CHATGPT
+          else
+            FImageClient.Token := '';
+          FImageClient.Timeout := FConfig.TimeoutMS;
+        end;
+      airVideo:
+        if FVideoClient <> nil then
+        begin
+          FVideoClient.ProviderKind := TAIVideoProviderFactory.KindFromName(ProviderName);
+          FVideoClient.Model := FConfig.ModelName;
+          if Trim(FConfig.Endpoint) <> '' then
+            FVideoClient.Endpoint := Trim(FConfig.Endpoint)
+          else
+            FVideoClient.Endpoint := DefaultEp;
+          if RequiresToken and Assigned(FSetMain) then
+            FVideoClient.Token := FSetMain.CHATGPT
+          else
+            FVideoClient.Token := '';
+          FVideoClient.Timeout := FConfig.TimeoutMS;
+        end;
+      air3DModel:
+        if F3DClient <> nil then
+        begin
+          if FConfig.ModelName <> '' then
+            F3DClient.ModelVersion := FConfig.ModelName;
+          if Trim(FConfig.Endpoint) <> '' then
+            F3DClient.BaseURL := Trim(FConfig.Endpoint)
+          else
+            F3DClient.BaseURL := DefaultEp;
+          if Assigned(FSetMain) and (Trim(FSetMain.CHATGPT) <> '') then
+            F3DClient.APIKey := Trim(FSetMain.CHATGPT);
+        end;
+    end;
+    Exit;
+  end;
+
   if (FConfig.Provider >= Ord(Low(TAIProvider))) and
     (FConfig.Provider <= Ord(High(TAIProvider))) then
     FClient.Provider := TAIProvider(FConfig.Provider);
@@ -138,6 +398,8 @@ end;
 
 function TMNoteAIProfile.Execute(const AQuestion, ADeveloperMessage: string;
   out AResponse, AError: string): Boolean;
+var
+  TempOut: string;
 begin
   AResponse := '';
   AError := '';
@@ -151,8 +413,59 @@ begin
   try
     FState := 'sending';
     ApplyConfig;
-    FClient.Dev := ADeveloperMessage;
     AITrace.LiveBegin(MNoteAIRoleName(FConfig.Role));
+    if FConfig.Role = airImage then
+    begin
+      TempOut := IncludeTrailingPathDelimiter(GetTempDir) + 'mnote2_test_image.png';
+      Result := (FImageClient <> nil) and FImageClient.Generate(AQuestion, TempOut);
+      if Result then
+      begin
+        AResponse := 'Imagem gerada com sucesso em: ' + TempOut;
+        FState := 'completed';
+      end
+      else
+      begin
+        if FImageClient <> nil then AError := FImageClient.LastError;
+        if AError = '' then AError := 'Falha ao gerar imagem no provedor selecionado.';
+        FState := 'failed';
+      end;
+      Exit;
+    end
+    else if FConfig.Role = airVideo then
+    begin
+      TempOut := IncludeTrailingPathDelimiter(GetTempDir) + 'mnote2_test_video.mp4';
+      Result := (FVideoClient <> nil) and FVideoClient.GenerateTextToVideo(AQuestion, TempOut);
+      if Result then
+      begin
+        AResponse := 'Filme gerado com sucesso em: ' + TempOut;
+        FState := 'completed';
+      end
+      else
+      begin
+        if FVideoClient <> nil then AError := FVideoClient.LastError;
+        if AError = '' then AError := 'Falha ao gerar filme no provedor selecionado.';
+        FState := 'failed';
+      end;
+      Exit;
+    end
+    else if FConfig.Role = air3DModel then
+    begin
+      Result := (F3DClient <> nil) and F3DClient.GenerateFromText(AQuestion);
+      if Result then
+      begin
+        AResponse := 'Tarefa 3D enviada com sucesso (TaskId: ' + F3DClient.LastTaskId + ').';
+        FState := 'completed';
+      end
+      else
+      begin
+        if F3DClient <> nil then AError := F3DClient.LastError;
+        if AError = '' then AError := 'Falha ao gerar modelo 3D no Tripo3D.';
+        FState := 'failed';
+      end;
+      Exit;
+    end;
+
+    FClient.Dev := ADeveloperMessage;
     Result := FClient.SendQuestion(AQuestion);
     AResponse := FClient.Response;
     if not Result then
@@ -170,6 +483,8 @@ end;
 
 procedure TMNoteAIProfile.Cancel;
 begin
+  if FImageClient <> nil then FImageClient.Cancel;
+  if FVideoClient <> nil then FVideoClient.Cancel;
   FClient.Cancel;
   FState := 'canceled';
 end;
@@ -331,7 +646,12 @@ begin
     for Role := Low(TMNoteAIRole) to High(TMNoteAIRole) do
     begin
       if not (ProfilesObject.Find(MNoteAIRoleID(Role)) is TJSONObject) then
-      begin AError := 'Perfil ausente: ' + MNoteAIRoleName(Role); Exit; end;
+      begin
+        if Role in [airVideo, air3DModel] then
+          Continue;
+        AError := 'Perfil ausente: ' + MNoteAIRoleName(Role);
+        Exit;
+      end;
       FItems[Role].Config.FromJSON(
         TJSONObject(ProfilesObject.Find(MNoteAIRoleID(Role))));
       if not FItems[Role].Config.Validate(ConfigError) then

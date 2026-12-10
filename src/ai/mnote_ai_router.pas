@@ -107,6 +107,12 @@ begin
     aikImage:
       begin Result.Role := airImage;
         Result.Reason := 'Tarefas de imagem e visão pertencem ao perfil Imagem.'; end;
+    aikVideo:
+      begin Result.Role := airVideo;
+        Result.Reason := 'Tarefas de vídeo e filmes pertencem ao perfil Filmes.'; end;
+    aik3DModel:
+      begin Result.Role := air3DModel;
+        Result.Reason := 'Tarefas de modelagem 3D pertencem ao perfil Modelos 3D.'; end;
     aikTaskExecution:
       begin Result.Role := airManagement;
         Result.Reason := 'Execução de tarefa do projeto pertence à Gestão.'; end;

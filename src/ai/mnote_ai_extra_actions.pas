@@ -52,6 +52,13 @@ function MNoteAIRunProject(AProcess: TMNoteProcessService;
 function MNoteAIRunTests(AProcess: TMNoteProcessService;
   AParameters: TJSONObject; const ARoot: string; out AData: TJSONData;
   out ATruncated: Boolean; out AError: string): Boolean;
+{ True quando o Python do sistema consegue importar o módulo. }
+function MNotePythonHasModule(AProcess: TMNoteProcessService;
+  const ARoot, AModule: string): Boolean;
+{ Comando que roda os testes Python (estilo pytest e unittest) com o executor
+  embutido do MNote2, usado quando o pytest não está instalado. ATargets =
+  arquivos/pastas de teste separados por espaço (vazio = projeto inteiro). }
+function MNotePythonTestRunnerCommand(const ARoot, ATargets: string): string;
 
 { ---- Git ---- }
 
@@ -657,6 +664,188 @@ begin
   end;
 end;
 
+function MNotePythonTestRunnerCommand(const ARoot, ATargets: string): string;
+var
+  L: TStringList;
+  Dir, F: string;
+begin
+  Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'mnote_pyrunner';
+  ForceDirectories(Dir);
+  F := IncludeTrailingPathDelimiter(Dir) + 'mnote_runtests.py';
+  L := TStringList.Create;
+  try
+    L.Add('import sys, os, types, traceback, importlib.util, unittest, inspect, re');
+    L.Add('root = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.getcwd()');
+    L.Add('targets = sys.argv[2:]');
+    L.Add('os.chdir(root)');
+    L.Add('sys.path.insert(0, root)');
+    L.Add('abs_ = abs');
+    L.Add('if importlib.util.find_spec("pytest") is None:');
+    L.Add('    pt = types.ModuleType("pytest")');
+    L.Add('    class _Raises:');
+    L.Add('        def __init__(self, exc, match=None):');
+    L.Add('            self.exc = exc');
+    L.Add('            self.match = match');
+    L.Add('            self.value = None');
+    L.Add('        def __enter__(self):');
+    L.Add('            return self');
+    L.Add('        def __exit__(self, t, v, tb):');
+    L.Add('            if t is None:');
+    L.Add('                raise AssertionError("DID NOT RAISE " + str(self.exc))');
+    L.Add('            if not issubclass(t, self.exc):');
+    L.Add('                return False');
+    L.Add('            self.value = v');
+    L.Add('            if self.match is not None and not re.search(self.match, str(v)):');
+    L.Add('                raise AssertionError("mensagem da excecao nao confere: " + str(v))');
+    L.Add('            return True');
+    L.Add('    def raises(exc, *args, match=None, **kw):');
+    L.Add('        if args:');
+    L.Add('            with _Raises(exc, match):');
+    L.Add('                args[0](*args[1:], **kw)');
+    L.Add('            return None');
+    L.Add('        return _Raises(exc, match)');
+    L.Add('    class _Approx:');
+    L.Add('        def __init__(self, expected, rel, tol):');
+    L.Add('            self.e = expected');
+    L.Add('            self.rel = rel');
+    L.Add('            self.tol = tol');
+    L.Add('        def _eq(self, a, b):');
+    L.Add('            return abs_(a - b) <= max(self.rel * abs_(b), self.tol)');
+    L.Add('        def __eq__(self, other):');
+    L.Add('            try:');
+    L.Add('                if isinstance(self.e, (list, tuple)):');
+    L.Add('                    return len(other) == len(self.e) and all(self._eq(a, b) for a, b in zip(other, self.e))');
+    L.Add('                return self._eq(other, self.e)');
+    L.Add('            except Exception:');
+    L.Add('                return False');
+    L.Add('        def __repr__(self):');
+    L.Add('            return "approx(" + repr(self.e) + ")"');
+    L.Add('    def approx(expected, rel=1e-6, abs=1e-12):');
+    L.Add('        return _Approx(expected, rel, abs)');
+    L.Add('    def fail(msg=""):');
+    L.Add('        raise AssertionError(msg)');
+    L.Add('    def skip(msg=""):');
+    L.Add('        raise unittest.SkipTest(msg)');
+    L.Add('    def fixture(*a, **k):');
+    L.Add('        if len(a) == 1 and callable(a[0]) and not k:');
+    L.Add('            return a[0]');
+    L.Add('        return lambda f: f');
+    L.Add('    class _Mark:');
+    L.Add('        def __getattr__(self, name):');
+    L.Add('            def deco(*a, **k):');
+    L.Add('                if len(a) == 1 and callable(a[0]) and not k:');
+    L.Add('                    return a[0]');
+    L.Add('                return lambda f: f');
+    L.Add('            return deco');
+    L.Add('    pt.raises = raises');
+    L.Add('    pt.approx = approx');
+    L.Add('    pt.fail = fail');
+    L.Add('    pt.skip = skip');
+    L.Add('    pt.fixture = fixture');
+    L.Add('    pt.mark = _Mark()');
+    L.Add('    sys.modules["pytest"] = pt');
+    L.Add('SKIP_DIRS = ("venv", ".venv", "env", "node_modules", "__pycache__", "backup", "build", "dist")');
+    L.Add('def collect():');
+    L.Add('    files = []');
+    L.Add('    for t in (targets or ["."]):');
+    L.Add('        t = t.split("::")[0]');
+    L.Add('        p = os.path.join(root, t)');
+    L.Add('        if os.path.isfile(p):');
+    L.Add('            files.append(p)');
+    L.Add('        elif os.path.isdir(p):');
+    L.Add('            for d, dirs, names in os.walk(p):');
+    L.Add('                dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP_DIRS]');
+    L.Add('                for n in sorted(names):');
+    L.Add('                    if n.endswith(".py") and (n.startswith("test_") or n.endswith("_test.py")):');
+    L.Add('                        files.append(os.path.join(d, n))');
+    L.Add('    return files');
+    L.Add('passed = failed = skipped = 0');
+    L.Add('def call(label, fn):');
+    L.Add('    global passed, failed, skipped');
+    L.Add('    try:');
+    L.Add('        fn()');
+    L.Add('        passed += 1');
+    L.Add('        print("PASSOU   " + label)');
+    L.Add('    except unittest.SkipTest:');
+    L.Add('        skipped += 1');
+    L.Add('        print("IGNORADO " + label)');
+    L.Add('    except Exception:');
+    L.Add('        failed += 1');
+    L.Add('        print("FALHOU   " + label)');
+    L.Add('        traceback.print_exc(file=sys.stdout)');
+    L.Add('def needs_args(fn, skip_self):');
+    L.Add('    ps = [p for p in inspect.signature(fn).parameters.values() if p.default is p.empty]');
+    L.Add('    return len(ps) > (1 if skip_self else 0)');
+    L.Add('for path in collect():');
+    L.Add('    rel = os.path.relpath(path, root)');
+    L.Add('    name = "mnote_t_" + re.sub(r"\W", "_", rel)');
+    L.Add('    try:');
+    L.Add('        spec = importlib.util.spec_from_file_location(name, path)');
+    L.Add('        mod = importlib.util.module_from_spec(spec)');
+    L.Add('        sys.modules[name] = mod');
+    L.Add('        spec.loader.exec_module(mod)');
+    L.Add('    except Exception:');
+    L.Add('        failed += 1');
+    L.Add('        print("ERRO ao importar " + rel)');
+    L.Add('        traceback.print_exc(file=sys.stdout)');
+    L.Add('        continue');
+    L.Add('    for attr in sorted(dir(mod)):');
+    L.Add('        obj = getattr(mod, attr)');
+    L.Add('        if getattr(obj, "__module__", None) != name:');
+    L.Add('            continue');
+    L.Add('        if inspect.isclass(obj) and issubclass(obj, unittest.TestCase):');
+    L.Add('            r = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(');
+    L.Add('                unittest.defaultTestLoader.loadTestsFromTestCase(obj))');
+    L.Add('            f = len(r.failures) + len(r.errors)');
+    L.Add('            s = len(r.skipped)');
+    L.Add('            failed += f');
+    L.Add('            skipped += s');
+    L.Add('            passed += r.testsRun - f - s');
+    L.Add('        elif inspect.isclass(obj) and attr.startswith("Test"):');
+    L.Add('            for m in sorted(dir(obj)):');
+    L.Add('                fn = getattr(obj, m)');
+    L.Add('                if m.startswith("test") and callable(fn):');
+    L.Add('                    if needs_args(fn, True):');
+    L.Add('                        skipped += 1');
+    L.Add('                        print("IGNORADO " + rel + "::" + attr + "::" + m + " (usa fixtures)")');
+    L.Add('                    else:');
+    L.Add('                        call(rel + "::" + attr + "::" + m, lambda o=obj, mm=m: getattr(o(), mm)())');
+    L.Add('        elif attr.startswith("test") and inspect.isfunction(obj):');
+    L.Add('            if needs_args(obj, False):');
+    L.Add('                skipped += 1');
+    L.Add('                print("IGNORADO " + rel + "::" + attr + " (usa fixtures)")');
+    L.Add('            else:');
+    L.Add('                call(rel + "::" + attr, obj)');
+    L.Add('print("")');
+    L.Add('print("Executor de testes do MNote2 (sem pytest): %d passaram, %d falharam, %d ignorados" % (passed, failed, skipped))');
+    L.Add('if passed + failed == 0:');
+    L.Add('    print("NENHUM TESTE ENCONTRADO")');
+    L.Add('    sys.exit(5)');
+    L.Add('sys.exit(1 if failed else 0)');
+    L.SaveToFile(F);
+  finally
+    L.Free;
+  end;
+  Result := PythonExe + ' ' + Quote(F) + ' ' + Quote(ExcludeTrailingPathDelimiter(ARoot));
+  if Trim(ATargets) <> '' then Result := Result + ' ' + Trim(ATargets);
+end;
+
+function MNotePythonHasModule(AProcess: TMNoteProcessService;
+  const ARoot, AModule: string): Boolean;
+var
+  Probe: TJSONData;
+  Trunc: Boolean;
+  Err: string;
+begin
+  Probe := nil;
+  try
+    Result := RunShell(AProcess, PythonExe + ' -c "import ' + AModule + '"', ARoot, 30,
+      Probe, Trunc, Err);
+  finally
+    Probe.Free;
+  end;
+end;
+
 function MNoteAIRunTests(AProcess: TMNoteProcessService;
   AParameters: TJSONObject; const ARoot: string; out AData: TJSONData;
   out ATruncated: Boolean; out AError: string): Boolean;
@@ -730,6 +919,11 @@ begin
         Probe.Free;
       end;
       if Framework = 'pytest' then Command := PythonExe + ' -m pytest -q'
+      else if Framework = 'unittest' then
+        { Sem pytest: o executor embutido roda testes no estilo pytest e
+          unittest (o "unittest discover" não acha funções test_* soltas
+          nem pastas tests/ sem __init__.py e acusa "Ran 0 tests"). }
+        Command := MNotePythonTestRunnerCommand(ARoot, '')
       else Command := PythonExe + ' -m unittest discover -v';
     end
     else if Framework = 'lazarus' then

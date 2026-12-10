@@ -213,7 +213,8 @@ end;
 procedure TMNoteTaskValidator.ValidateFiles;
 var
   I, J: Integer;
-  F, Ext, Lpi: string;
+  F, Ext, Lpi, Cmd, Targets, Rest: string;
+  Parts: TStringList;
   Lpis, Built: TStringList;
   HasPascal: Boolean;
 begin
@@ -280,8 +281,32 @@ begin
     end;
   end;
   if (FCommand <> '') and not Terminated then
-    RunStep('Validação da tarefa: ' + FCommand, FCommand,
+  begin
+    Cmd := FCommand;
+    { pytest ausente é falha de ambiente, não do código: roda os mesmos testes
+      com o executor embutido em vez de gerar tarefas de correção sem fim. }
+    if (Pos('pytest', LowerCase(Cmd)) > 0) and
+      not MNotePythonHasModule(FProcess, ExcludeTrailingPathDelimiter(FRoot), 'pytest') then
+    begin
+      Targets := '';
+      Rest := Copy(Cmd, Pos('pytest', LowerCase(Cmd)) + Length('pytest'), MaxInt);
+      Parts := TStringList.Create;
+      try
+        Parts.Delimiter := ' ';
+        Parts.StrictDelimiter := True;
+        Parts.DelimitedText := Rest;
+        for I := 0 to Parts.Count - 1 do
+          if (Trim(Parts[I]) <> '') and (Parts[I][1] <> '-') then
+            Targets := Targets + ' ' + Q(Trim(Parts[I]));
+      finally
+        Parts.Free;
+      end;
+      Cmd := MNotePythonTestRunnerCommand(FRoot, Targets);
+      FOutput.Add('○ pytest não está instalado neste Python: os testes rodam com o executor embutido do MNote2.');
+    end;
+    RunStep('Validação da tarefa: ' + FCommand, Cmd,
       ExcludeTrailingPathDelimiter(FRoot), False);
+  end;
 end;
 
 procedure TMNoteTaskValidator.ValidateFinal;
@@ -336,7 +361,8 @@ begin
       Text := Trim(FProcess.StdOut + LineEnding + FProcess.StdErr);
       if Text <> '' then FOutput.Add(TailText(Text, 1500));
     end
-    else if Pos('Não identifiquei testes', Error) > 0 then
+    else if (Pos('Não identifiquei testes', Error) > 0) or
+      (Pos('NENHUM TESTE ENCONTRADO', FProcess.StdOut) > 0) then
     begin
       FNoTests := True;
       FOutput.Add('✖ O projeto não tem testes automatizados (obrigatórios).');

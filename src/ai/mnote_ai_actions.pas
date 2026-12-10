@@ -1254,6 +1254,125 @@ function TMNoteAIActionExecutor.PrepareReplaceInFile(AParameters: TJSONObject;
   out AError: string): Boolean;
 var
   Expected: Integer;
+  TargetEOL: string;
+
+  function SplitLinesLF(const S: string): TStringArray;
+  var
+    StartPos, I, Count: Integer;
+    Norm: string;
+  begin
+    Norm := StringReplace(S, #13#10, #10, [rfReplaceAll]);
+    Norm := StringReplace(Norm, #13, #10, [rfReplaceAll]);
+    Count := 1;
+    for I := 1 to Length(Norm) do
+      if Norm[I] = #10 then Inc(Count);
+    SetLength(Result, Count);
+    Count := 0;
+    StartPos := 1;
+    for I := 1 to Length(Norm) do
+      if Norm[I] = #10 then
+      begin
+        Result[Count] := Copy(Norm, StartPos, I - StartPos);
+        Inc(Count);
+        StartPos := I + 1;
+      end;
+    Result[Count] := Copy(Norm, StartPos, MaxInt);
+  end;
+
+  function LeadingSpaces(const S: string): Integer;
+  begin
+    Result := 0;
+    while (Result < Length(S)) and (S[Result + 1] = ' ') do
+      Inc(Result);
+  end;
+
+  function ShiftIndent(const S, AEOL: string; ADelta: Integer): string;
+  var
+    Lines: TStringArray;
+    I, Cur: Integer;
+  begin
+    if ADelta = 0 then
+    begin
+      Result := StringReplace(StringReplace(S, #13#10, #10, [rfReplaceAll]),
+        #10, AEOL, [rfReplaceAll]);
+      Exit;
+    end;
+    Lines := SplitLinesLF(S);
+    Result := '';
+    for I := 0 to Length(Lines) - 1 do
+    begin
+      if I > 0 then Result := Result + AEOL;
+      if Trim(Lines[I]) = '' then
+        Result := Result + Lines[I]
+      else if ADelta > 0 then
+        Result := Result + StringOfChar(' ', ADelta) + Lines[I]
+      else
+      begin
+        Cur := LeadingSpaces(Lines[I]);
+        if Cur >= -ADelta then
+          Result := Result + Copy(Lines[I], 1 - ADelta, MaxInt)
+        else
+          Result := Result + Copy(Lines[I], Cur + 1, MaxInt);
+      end;
+    end;
+  end;
+
+  function TryMatchNormalizedIndent: Boolean;
+  var
+    FileLines, OldLines: TStringArray;
+    I, J, K, MatchIdx, MatchCount, Delta: Integer;
+    AllMatch: Boolean;
+    CandidateOld: string;
+  begin
+    Result := False;
+    if Expected <> 1 then Exit;
+    FileLines := SplitLinesLF(AText);
+    OldLines := SplitLinesLF(AOldText);
+    if (Length(OldLines) = 0) or (Length(OldLines) > Length(FileLines)) then Exit;
+    K := -1;
+    for J := 0 to Length(OldLines) - 1 do
+      if Trim(OldLines[J]) <> '' then
+      begin
+        K := J;
+        Break;
+      end;
+    if K < 0 then Exit;
+    if (Length(OldLines) = 1) and (Length(Trim(OldLines[0])) < 8) then Exit;
+
+    MatchCount := 0;
+    MatchIdx := -1;
+    for I := 0 to Length(FileLines) - Length(OldLines) do
+    begin
+      AllMatch := True;
+      for J := 0 to Length(OldLines) - 1 do
+        if Trim(FileLines[I + J]) <> Trim(OldLines[J]) then
+        begin
+          AllMatch := False;
+          Break;
+        end;
+      if AllMatch then
+      begin
+        Inc(MatchCount);
+        MatchIdx := I;
+        if MatchCount > 1 then Exit;
+      end;
+    end;
+    if MatchCount <> 1 then Exit;
+
+    CandidateOld := '';
+    for J := 0 to Length(OldLines) - 1 do
+    begin
+      if J > 0 then CandidateOld := CandidateOld + TargetEOL;
+      CandidateOld := CandidateOld + FileLines[MatchIdx + J];
+    end;
+    if CountOccurrences(CandidateOld, AText) <> 1 then Exit;
+
+    Delta := LeadingSpaces(FileLines[MatchIdx + K]) - LeadingSpaces(OldLines[K]);
+    AOldText := CandidateOld;
+    ANewText := ShiftIndent(ANewText, TargetEOL, Delta);
+    AFound := 1;
+    Result := True;
+  end;
 begin
   Result := False;
   AText := '';
@@ -1297,13 +1416,19 @@ begin
   Expected := JSONInteger(AParameters, 'expected_count', 1);
   if not FileToText(AFileName, AText, AError) then Exit;
   AFound := CountOccurrences(AOldText, AText);
-  if (AFound = 0) and (Pos(#13#10, AText) > 0) and (Pos(#13#10, AOldText) = 0) then
+  if AFound = 0 then
   begin
-    { Arquivo CRLF e trecho enviado com LF: normaliza o trecho. }
-    AOldText := StringReplace(AOldText, #10, #13#10, [rfReplaceAll]);
-    ANewText := StringReplace(ANewText, #13#10, #10, [rfReplaceAll]);
-    ANewText := StringReplace(ANewText, #10, #13#10, [rfReplaceAll]);
+    if Pos(#13#10, AText) > 0 then
+      TargetEOL := #13#10
+    else
+      TargetEOL := #10;
+    AOldText := StringReplace(StringReplace(AOldText, #13#10, #10, [rfReplaceAll]),
+      #10, TargetEOL, [rfReplaceAll]);
+    ANewText := StringReplace(StringReplace(ANewText, #13#10, #10, [rfReplaceAll]),
+      #10, TargetEOL, [rfReplaceAll]);
     AFound := CountOccurrences(AOldText, AText);
+    if AFound = 0 then
+      TryMatchNormalizedIndent;
   end;
   if AFound = 0 then
   begin
@@ -2869,7 +2994,8 @@ begin
           if not MatchText(Descriptor.Name, ['ReadFile', 'FileOutline',
             'SearchProject', 'FindDefinition', 'ReplaceInFile', 'WriteFile',
             'OpenInEditor', 'Compile', 'BuildDiagnostics', 'RunProject',
-            'RunTests', 'AskUser', 'ListTools']) then
+            'RunTests', 'AskUser', 'ListTools', 'PlanTasks', 'ListTasks',
+            'CreateProject']) then
             Continue;
         end
         else if Pos(Descriptor.Group, AGroups) = 0 then Continue;

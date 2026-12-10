@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls, Dialogs,
-  setmain, mnote_ai_service, mnote_ai_types;
+  setmain, mnote_ai_service, mnote_ai_types, mnote_ai_profile;
 
 type
   { TfrmIAConfig }
@@ -67,58 +67,12 @@ end;
 
 procedure AddProviders(ACombo: TComboBox);
 begin
-  ACombo.Items.Clear;
-  ACombo.Items.Add('OpenAI');
-  ACombo.Items.Add('OpenRouter');
-  ACombo.Items.Add('Cerebras');
-  ACombo.Items.Add('Local (Ollama)');
-  ACombo.Items.Add('Google Gemini');
-  ACombo.Items.Add('Anthropic Claude');
+  MNoteAIRoleProviders(airLightWork, ACombo.Items);
 end;
 
 procedure PopulateSuggestedModels(AProviderIdx: Integer; AModelCombo: TComboBox);
 begin
-  AModelCombo.Items.Clear;
-  case AProviderIdx of
-    0: // OpenAI
-      begin
-        AModelCombo.Items.Add('gpt-4o');
-        AModelCombo.Items.Add('gpt-4o-mini');
-        AModelCombo.Items.Add('o3-mini');
-        AModelCombo.Items.Add('gpt-4-turbo');
-      end;
-    1: // OpenRouter
-      begin
-        AModelCombo.Items.Add('meta-llama/llama-3-8b-instruct:free');
-        AModelCombo.Items.Add('google/gemma-2-9b-it:free');
-        AModelCombo.Items.Add('deepseek/deepseek-r1:free');
-      end;
-    2: // Cerebras
-      begin
-        AModelCombo.Items.Add('qwen-3-235b');
-        AModelCombo.Items.Add('llama3.1-8b');
-        AModelCombo.Items.Add('llama-3.3-70b');
-      end;
-    3: // Local (Ollama)
-      begin
-        AModelCombo.Items.Add('llama3.2:3b');
-        AModelCombo.Items.Add('qwen2.5:1.5b');
-        AModelCombo.Items.Add('deepseek-r1:1.5b');
-        AModelCombo.Items.Add('deepseek-r1:8b');
-      end;
-    4: // Google Gemini
-      begin
-        AModelCombo.Items.Add('gemini-2.5-flash');
-        AModelCombo.Items.Add('gemini-2.5-pro');
-        AModelCombo.Items.Add('gemini-2.0-flash');
-        AModelCombo.Items.Add('gemini-1.5-flash');
-      end;
-    5: // Anthropic Claude
-      begin
-        AModelCombo.Items.Add('claude-3-5-sonnet-20241022');
-        AModelCombo.Items.Add('claude-3-5-haiku-20241022');
-      end;
-  end;
+  MNoteAIRoleSuggestedModels(airLightWork, AProviderIdx, AModelCombo.Items);
 end;
 
 constructor TfrmIAConfig.Create(AOwner: TComponent);
@@ -304,7 +258,7 @@ begin
   FProvider[ARole].Parent := Page;
   FProvider[ARole].Style := csDropDownList;
   FProvider[ARole].Tag := Ord(ARole);
-  AddProviders(FProvider[ARole]);
+  MNoteAIRoleProviders(ARole, FProvider[ARole].Items);
   FProvider[ARole].SetBounds(16, 38, 200, 25);
   if (Config.Provider >= 0) and (Config.Provider < FProvider[ARole].Items.Count) then
     FProvider[ARole].ItemIndex := Config.Provider
@@ -375,13 +329,31 @@ begin
   FPrompt[ARole].Text := Config.SystemPrompt;
 
   FProvider[ARole].OnChange := @RoleProviderChange;
-  RoleProviderChange(FProvider[ARole]);
+  RoleProviderChange(nil);
 
   Idx := FModel[ARole].Items.IndexOf(Config.ModelName);
   if Idx >= 0 then
     FModel[ARole].ItemIndex := Idx
+  else if Trim(Config.ModelName) <> '' then
+    FModel[ARole].Text := Config.ModelName
   else
-    FModel[ARole].Text := Config.ModelName;
+  begin
+    FModel[ARole].Text := MNoteAIRoleDefaultModel(ARole, FProvider[ARole].ItemIndex);
+    Idx := FModel[ARole].Items.IndexOf(FModel[ARole].Text);
+    if Idx >= 0 then FModel[ARole].ItemIndex := Idx;
+  end;
+  if (Trim(FEndpoint[ARole].Text) = '') and MNoteAIRoleIsMedia(ARole) then
+  begin
+    RoleProviderChange(FProvider[ARole]);
+    if Trim(Config.ModelName) <> '' then
+    begin
+      Idx := FModel[ARole].Items.IndexOf(Config.ModelName);
+      if Idx >= 0 then
+        FModel[ARole].ItemIndex := Idx
+      else
+        FModel[ARole].Text := Config.ModelName;
+    end;
+  end;
 end;
 
 procedure TfrmIAConfig.RoleProviderChange(Sender: TObject);
@@ -389,16 +361,55 @@ var
   Role: TMNoteAIRole;
   Combo: TComboBox;
   Idx: Integer;
-  CurrentModel: string;
+  CurrentModel, DefaultEp, DefaultModel: string;
+  RequiresToken, UsesEndpoint: Boolean;
 begin
-  Combo := TComboBox(Sender);
-  if Combo = nil then Exit;
-  Role := TMNoteAIRole(Combo.Tag);
+  if Sender is TComboBox then
+  begin
+    Combo := TComboBox(Sender);
+    Role := TMNoteAIRole(Combo.Tag);
+  end
+  else
+  begin
+    for Role := Low(TMNoteAIRole) to High(TMNoteAIRole) do
+      if FProvider[Role] <> nil then
+      begin
+        MNoteAIRoleSuggestedModels(Role, FProvider[Role].ItemIndex, FModel[Role].Items);
+        MNoteAIRoleProviderMeta(Role, FProvider[Role].ItemIndex,
+          RequiresToken, UsesEndpoint, DefaultEp);
+        FEndpoint[Role].Enabled := UsesEndpoint;
+        FToken[Role].Enabled := RequiresToken;
+        if MNoteAIRoleIsMedia(Role) and (Trim(FEndpoint[Role].Text) = '') then
+          FEndpoint[Role].Text := DefaultEp;
+      end;
+    Exit;
+  end;
 
-  PopulateSuggestedModels(FProvider[Role].ItemIndex, FModel[Role]);
+  MNoteAIRoleSuggestedModels(Role, FProvider[Role].ItemIndex, FModel[Role].Items);
+  MNoteAIRoleProviderMeta(Role, FProvider[Role].ItemIndex,
+    RequiresToken, UsesEndpoint, DefaultEp);
 
-  FEndpoint[Role].Enabled := (FProvider[Role].ItemIndex = 3);
-  FToken[Role].Enabled := (FProvider[Role].ItemIndex in [0, 1, 2, 4, 5]);
+  FEndpoint[Role].Enabled := UsesEndpoint;
+  FToken[Role].Enabled := RequiresToken;
+
+  if MNoteAIRoleIsMedia(Role) then
+  begin
+    FEndpoint[Role].Text := DefaultEp;
+    CurrentModel := FModel[Role].Text;
+    Idx := FModel[Role].Items.IndexOf(CurrentModel);
+    if Idx >= 0 then
+      FModel[Role].ItemIndex := Idx
+    else
+    begin
+      DefaultModel := MNoteAIRoleDefaultModel(Role, FProvider[Role].ItemIndex);
+      Idx := FModel[Role].Items.IndexOf(DefaultModel);
+      if Idx >= 0 then
+        FModel[Role].ItemIndex := Idx
+      else
+        FModel[Role].Text := DefaultModel;
+    end;
+    Exit;
+  end;
 
   CurrentModel := FModel[Role].Text;
   Idx := FModel[Role].Items.IndexOf(CurrentModel);
@@ -417,13 +428,19 @@ begin
 
   for Role := Low(TMNoteAIRole) to High(TMNoteAIRole) do
   begin
+    if MNoteAIRoleIsMedia(Role) then
+    begin
+      if FToken[Role].Enabled and (Trim(FMainToken.Text) <> '') then
+        FToken[Role].Text := Trim(FMainToken.Text);
+      Continue;
+    end;
     FProvider[Role].ItemIndex := FMainProvider.ItemIndex;
     RoleProviderChange(FProvider[Role]);
     FModel[Role].Text := SelectedModel;
     FEndpoint[Role].Text := Trim(FMainEndpoint.Text);
     FToken[Role].Text := Trim(FMainToken.Text);
   end;
-  FStatus.Caption := 'IA principal aplicada aos controles de todos os perfis.';
+  FStatus.Caption := 'IA principal aplicada aos perfis de texto/código (Imagem, Filmes e Modelos 3D mantiveram seus provedores).';
 end;
 
 function TfrmIAConfig.StoreMain(out AError: string): Boolean;

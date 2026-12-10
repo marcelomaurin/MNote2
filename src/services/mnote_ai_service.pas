@@ -89,6 +89,13 @@ type
       const ACode, ADeveloperMessage: string; out AResponse: string): Boolean;
     function ThinkDirective(AProfile: TMNoteAIProfile): string;
     function BuildConversationContext(const AInput: string): string;
+    function DecideTaskSplit(const AInput, ATriageJSON: string;
+      out AReason, ASuggestedTasks: string): Boolean;
+    function IsRoleAvailable(ARole: TMNoteAIRole): Boolean;
+    function ClassifySpecialtyWithMainAI(const AText, ATriageJSON: string;
+      out ARole: TMNoteAIRole; out AReason: string): Boolean;
+    function ResolveTargetRole(const AText, ATriageJSON: string;
+      AIsTask: Boolean; ADefaultRole: TMNoteAIRole): TMNoteAIRole;
     function ExecuteEvaluation(out AResponse, AError: string): Boolean;
     function ExecuteImageQuestion(const AQuestion, ADeveloperMessage: string;
       out AResponse, AError: string): Boolean;
@@ -1046,11 +1053,16 @@ begin
   TraceAI(atlRequest, 'ExecuteProfileCall',
     'Chamada ao perfil ' + MNoteAIRoleName(ARole),
     Format('%s • %s / %s • tentativa %d • ~%d tokens • ',
-      [AKind, AITraceProviderName(AIProfile.Config.Provider),
+      [AKind,
+       IfThen(MNoteAIRoleIsMedia(ARole),
+         MNoteAIRoleProviderName(ARole, AIProfile.Config.Provider),
+         AITraceProviderName(AIProfile.Config.Provider)),
        AIProfile.Config.ModelName, AAttempt, Estimate.TotalWithMargin]) +
       AITraceShort(AQuestion, 100),
     AITraceKV(['papel', MNoteAIRoleName(ARole), 'tipo', AKind,
-      'provedor', AITraceProviderName(AIProfile.Config.Provider),
+      'provedor', IfThen(MNoteAIRoleIsMedia(ARole),
+         MNoteAIRoleProviderName(ARole, AIProfile.Config.Provider),
+         AITraceProviderName(AIProfile.Config.Provider)),
       'modelo', AIProfile.Config.ModelName,
       'endpoint', AIProfile.Config.Endpoint,
       'temperatura', FormatFloat('0.00', AIProfile.Config.Temperature),
@@ -1399,7 +1411,7 @@ var
       OmissionNotice := 'Nenhuma evidência foi omitida.';
     Result := BuildPrompt(MNoteAIRoleName(ARole),
       'continuar o pedido usando todas as evidências reais disponíveis',
-      'não inventar resultados; responder ao usuário ou solicitar uma nova ação JSON válida; se o código já atende ao pedido, ou se não for possível fazê-lo, responder ao usuário em texto dizendo isso com honestidade; não repetir leituras de arquivo já lido',
+      'não inventar resultados; se ainda falta alterar, compilar ou executar, NÃO descreva o que vai fazer: responda SOMENTE com o JSON da próxima ação {"action":"Nome","parameters":{...}}; só responda em texto quando a tarefa estiver concluída, o código já atender ao pedido ou não for possível fazer; não repetir leituras de arquivo já lido',
       'PEDIDO ORIGINAL:'#10 + OriginalWithoutCatalog + #10#10 +
       'EVIDÊNCIAS ACUMULADAS:'#10 + OmissionNotice + #10 + EvidenceText +
       #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + ACatalog,
@@ -1521,10 +1533,12 @@ var
   ActionStep: TMNoteAISessionStep;
   StartedAt: QWord;
   Evidence, Applied: TStringList;
-  FailStreak, RefusedStreak, SameReadIndex: Integer;
+  FailStreak, RefusedStreak, SameReadIndex, PromiseNudgeCount: Integer;
   ReadResults: TStringList;
   RequestPath, RequestSummary, RequestDetail, FileNow, FinalPrompt,
-    FinalResponse, Dummy1, Dummy2: string;
+    FinalResponse, NudgePrompt, Dummy1, Dummy2: string;
+  ActiveRole: TMNoteAIRole;
+  RecoveryUsed: Boolean;
 
   { Lê um parâmetro string da requisição JSON da IA. }
   function RequestParam(const ARequest, AName: string): string;
@@ -1642,6 +1656,49 @@ var
       Result := Copy(Result, 1, 6000) + #10'... (arquivo maior, cortado)';
   end;
 
+  { Resumo do plano aprovado a partir da própria requisição PlanTasks. }
+  function PlanSummaryText(const ARequest: string): string;
+  var
+    Data, TasksData: TJSONData;
+    Tasks: TJSONArray;
+    I: Integer;
+    Objective: string;
+  begin
+    Result := '';
+    Objective := '';
+    Data := nil;
+    try
+      try
+        Data := GetJSON(ARequest);
+        if (Data is TJSONObject) and
+          (TJSONObject(Data).Find('parameters') is TJSONObject) then
+        begin
+          Objective := TJSONObject(TJSONObject(Data).Find('parameters')).Get('objective', '');
+          TasksData := TJSONObject(TJSONObject(Data).Find('parameters')).Find('tasks');
+          if (TasksData <> nil) and (TasksData.JSONType = jtString) then
+            TasksData := nil;
+          if TasksData is TJSONArray then
+          begin
+            Tasks := TJSONArray(TasksData);
+            for I := 0 to Tasks.Count - 1 do
+              if Tasks.Items[I] is TJSONObject then
+                Result := Result + Format('%d. %s', [I + 1,
+                  Tasks.Objects[I].Get('title', '(sem título)')]) + #10;
+          end;
+        end;
+      except
+        Result := '';
+      end;
+    finally
+      Data.Free;
+    end;
+    Result := 'Dividi o pedido em tarefas no painel **Tasks**' +
+      StrUtils.IfThen(Objective <> '', ' (' + Objective + ')', '') + '. ' +
+      'O MNote2 vai executar e validar cada uma, em ordem:'#10#10 +
+      StrUtils.IfThen(Result <> '', Result, '(veja a lista no painel Tasks)'#10) + #10 +
+      'Acompanhe o andamento na aba Tasks; falhas viram tarefas de correção.';
+  end;
+
   function AppliedText: string;
   var
     I: Integer;
@@ -1715,6 +1772,67 @@ var
       Output.Free;
     end;
   end;
+
+  { Detecta quando o modelo respondeu em texto prometendo executar uma
+    ferramenta (ex.: "Vamos ajustar o código com uma ReplaceInFile") sem
+    emitir o JSON da ação. }
+  function LooksLikePromisedAction(const AText: string): Boolean;
+  var
+    Lower: string;
+  begin
+    Result := False;
+    Lower := LowerCase(Trim(AText));
+    if Lower = '' then Exit;
+    if (Pos('não é possível', Lower) > 0) or (Pos('nao e possivel', Lower) > 0) or
+       (Pos('não foi possível', Lower) > 0) or (Pos('nao foi possivel', Lower) > 0) or
+       (Pos('não consegui', Lower) > 0) or (Pos('nao consegui', Lower) > 0) then
+      Exit;
+
+    if (Pos('vamos corrigir', Lower) > 0) or (Pos('vamos ajustar', Lower) > 0) or
+       (Pos('vamos alterar', Lower) > 0) or (Pos('vamos aplicar', Lower) > 0) or
+       (Pos('vamos editar', Lower) > 0) or (Pos('vamos modificar', Lower) > 0) or
+       (Pos('vamos substituir', Lower) > 0) or (Pos('vamos executar', Lower) > 0) or
+       (Pos('vamos rodar', Lower) > 0) or (Pos('vamos testar', Lower) > 0) or
+       (Pos('vamos compilar', Lower) > 0) or (Pos('vamos criar', Lower) > 0) or
+       (Pos('vou corrigir', Lower) > 0) or (Pos('vou ajustar', Lower) > 0) or
+       (Pos('vou alterar', Lower) > 0) or (Pos('vou aplicar', Lower) > 0) or
+       (Pos('vou editar', Lower) > 0) or (Pos('vou modificar', Lower) > 0) or
+       (Pos('vou substituir', Lower) > 0) or (Pos('vou executar', Lower) > 0) or
+       (Pos('vou rodar', Lower) > 0) or (Pos('vou testar', Lower) > 0) or
+       (Pos('vou compilar', Lower) > 0) or (Pos('vou criar', Lower) > 0) or
+       (Pos('vamos usar a ferramenta', Lower) > 0) or
+       (Pos('vou usar a ferramenta', Lower) > 0) then
+      Exit(True);
+
+    if Applied.Count = 0 then
+    begin
+      if (Pos('replaceinfile', Lower) > 0) or (Pos('writefile', Lower) > 0) or
+         (Pos('remotereplaceinfile', Lower) > 0) or (Pos('remotewritefile', Lower) > 0) or
+         (Pos('createproject', Lower) > 0) or (Pos('plantasks', Lower) > 0) or
+         (Pos('compile', Lower) > 0) or (Pos('runtests', Lower) > 0) then
+        Exit(True);
+    end;
+  end;
+
+  function BuildActionNudgePrompt(const APromisedText: string): string;
+  var
+    ContextText: string;
+  begin
+    ContextText := 'PEDIDO DO USUÁRIO:'#10 + AQuestion + #10#10;
+    if Evidence.Count > 0 then
+      ContextText := ContextText + 'EVIDÊNCIAS ACUMULADAS:'#10 +
+        EvidenceJoined + #10;
+    ContextText := ContextText +
+      'SUA RESPOSTA ANTERIOR (APENAS DESCREVEU A AÇÃO SEM EXECUTAR):'#10 +
+      APromisedText;
+    if Pos('FERRAMENTAS DISPONÍVEIS:', AQuestion) = 0 then
+      ContextText := ContextText + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 + Catalog;
+    Result := BuildPrompt(MNoteAIRoleName(ARole),
+      'executar agora em JSON a ação que você acabou de anunciar, em vez de descrevê-la em texto',
+      'responda SOMENTE com um único objeto JSON {"action":"Nome","parameters":{...}}; NÃO escreva texto explicativo; se na verdade não há alteração a fazer ou não é possível fazer, explique em texto sem prometer ações futuras',
+      ContextText,
+      '{"action":"Nome","parameters":{...}}');
+  end;
 begin
   Catalog := FActionExecutor.DescribeActionsFor(AQuestion, AReadOnlyOnly);
   { Quando a IA pode agir, uma tarefa leva várias rodadas (ler, alterar,
@@ -1740,6 +1858,7 @@ begin
   Result := False;
   FailStreak := 0;
   RefusedStreak := 0;
+  RecoveryUsed := False;
   Evidence := TStringList.Create;
   Applied := TStringList.Create;
   ReadResults := TStringList.Create;
@@ -1754,6 +1873,8 @@ begin
     RoundNumber := 0;
     ParentOrder := AParentOrder;
     OmittedEvidence := 0;
+    PromiseNudgeCount := 0;
+    repeat
     while Result and IsActionRequest(AResponse, ActionName, ActionRequest) do
     begin
       if FCancelRequested then
@@ -1954,6 +2075,18 @@ begin
         if SkipRepeated then Inc(RefusedStreak) else RefusedStreak := 0;
       end;
 
+      { Plano aprovado: o MNote2 executa as tarefas ao fim desta resposta.
+        Encerra aqui com o resumo, sem nova chamada ao modelo (que poderia
+        chamar PlanTasks de novo e reabrir a confirmação). }
+      if ActionSuccess and SameText(ActionName, 'PlanTasks') and
+        (Pos('"approved" : true', ActionResult) > 0) then
+      begin
+        AResponse := PlanSummaryText(ActionRequest);
+        TraceAI(atlDecision, 'ExecuteWithTools', 'Plano aprovado: ciclo encerrado',
+          'As tarefas serão executadas e validadas pelo painel Tasks.', AResponse);
+        Exit(True);
+      end;
+
       { Leitura que devolve exatamente o mesmo conteúdo de uma anterior: não
         acrescenta nada. A evidência vira uma nota curta (o prompt não cresce
         com cópias do arquivo) e conta como rodada sem progresso. }
@@ -2043,9 +2176,43 @@ begin
           [RoundNumber, RemainingCalls]);
         Exit(False);
       end;
-      Result := ExecuteWithPolicy(ARole, AKind + '_after_tool', NextPrompt,
+      ActiveRole := ARole;
+      if (not ActionSuccess) and
+        ((Applied.Count > 0) or SameText(ActionName, 'Compile') or
+         SameText(ActionName, 'RunTests') or SameText(ActionName, 'RunProject')) and
+        FProfiles.Profile(airRecovery).Config.Enabled and
+        (Assigned(FOnProfileCall) or
+         (Trim(FProfiles.Profile(airRecovery).Config.ModelName) <> '')) then
+      begin
+        ActiveRole := airRecovery;
+        if not RecoveryUsed then
+        begin
+          RecoveryUsed := True;
+          TraceAI(atlDecision, 'ExecuteWithTools',
+            'Acionando IA de Recuperação após erro',
+            'Falha em ' + ActionName + ' após execução/alteração de software.');
+        end;
+      end;
+      Result := ExecuteWithPolicy(ActiveRole, AKind + '_after_tool', NextPrompt,
         ADeveloperMessage, ActionStep.Order, AResponse, AError);
     end;
+
+    if Result and (not AReadOnlyOnly) and (PromiseNudgeCount < 2) and
+      (RoundNumber < RoundLimit) and (FRouter.MaxCalls - FRouter.CallCount > 0) and
+      LooksLikePromisedAction(AResponse) then
+    begin
+      Inc(PromiseNudgeCount);
+      TraceAI(atlWarning, 'ExecuteWithTools', 'IA prometeu ação sem JSON',
+        Format('Cobrança %d para emitir o JSON da ferramenta anunciada.',
+          [PromiseNudgeCount]),
+        AITraceBlock('RESPOSTA SEM JSON', AResponse));
+      NudgePrompt := BuildActionNudgePrompt(AResponse);
+      Result := ExecuteWithPolicy(ARole, AKind + '_action_nudge', NudgePrompt,
+        ADeveloperMessage, ParentOrder, AResponse, AError);
+      Continue;
+    end;
+    Break;
+    until False;
   finally
     if Result then
       TraceAI(atlInfo, 'ExecuteWithTools', 'Fim do ciclo com ferramentas',
@@ -2354,17 +2521,526 @@ begin
   Result := True;
 end;
 
+{ Texto digitado pelo usuário (seção "PEDIDO DO USUÁRIO:" do contexto). }
+function MNoteUserRequestText(const AInput: string): string;
+var
+  Mark: string;
+  P, E: Integer;
+begin
+  Result := AInput;
+  Mark := 'PEDIDO DO USUÁRIO:'#10;
+  P := Pos(Mark, AInput);
+  if P <= 0 then Exit;
+  Result := Copy(AInput, P + Length(Mark), MaxInt);
+  E := Pos(#10#10, Result);
+  if E > 0 then Result := Copy(Result, 1, E - 1);
+  Result := Trim(Result);
+end;
+
+function MNoteExtractTaskSection(const AInput: string): string;
+const
+  Mark = '=== TAREFA A EXECUTAR ===';
+var
+  P, NextSec: Integer;
+begin
+  P := Pos(Mark, AInput);
+  if P <= 0 then
+    Exit(AInput);
+  Result := Copy(AInput, P + Length(Mark), MaxInt);
+  NextSec := Pos(#10'=== ', Result);
+  if NextSec > 0 then
+    Result := Copy(Result, 1, NextSec - 1);
+  Result := Trim(Result);
+end;
+
+function MNoteLooksLikeDatabase(const AText: string): Boolean;
+const
+  Words: array[0..42] of string = (
+    'banco de dados', 'database', ' sql', 'sql ', '.sql', 'sqlite',
+    'postgres', 'postgresql', 'mysql', 'mariadb', 'firebird', 'oracle',
+    'sqlserver', 'mssql', 'tabela', 'tabelas', 'create table', 'alter table',
+    'drop table', 'foreign key', 'primary key', 'chave primaria',
+    'chave primária', 'chave estrangeira', 'esquema do banco',
+    'dicionario de dados', 'dicionário de dados', 'migration', 'migracao',
+    'migração', 'consulta sql', 'query', 'queries', 'select ', 'insert into',
+    'delete from', 'stored procedure', 'trigger', 'zeos', 'zquery',
+    'zconnection', 'tsqlquery', 'tfdquery');
+var
+  T: string;
+  I: Integer;
+begin
+  T := ' ' + LowerCase(AText) + ' ';
+  Result := False;
+  for I := Low(Words) to High(Words) do
+    if Pos(Words[I], T) > 0 then Exit(True);
+end;
+
+function MNoteLooksLikeRecoveryTask(const ATaskSection: string): Boolean;
+const
+  Markers: array[0..8] of string = (
+    'atenção, a tentativa anterior falhou:',
+    'atencao, a tentativa anterior falhou:',
+    'corrigir falha', 'corrigir erro', 'não foi atendida',
+    'nao foi atendida', 'apresentou erro', 'erro de compilação',
+    'falhou na validação');
+var
+  T: string;
+  I: Integer;
+begin
+  T := LowerCase(ATaskSection);
+  Result := False;
+  for I := Low(Markers) to High(Markers) do
+    if Pos(Markers[I], T) > 0 then Exit(True);
+end;
+
+function MNoteLooksLikeRecoveryDemand(const AText: string): Boolean;
+const
+  Markers: array[0..14] of string = (
+    'não funcionou', 'nao funcionou', 'não atendeu', 'nao atendeu',
+    'não foi atendida', 'nao foi atendida', 'deu erro', 'apresentou erro',
+    'continua com erro', 'quebrou', 'erro depois da', 'erro após',
+    'erro apos', 'recuperação', 'recuperacao');
+var
+  T: string;
+  I: Integer;
+begin
+  T := LowerCase(AText);
+  Result := False;
+  for I := Low(Markers) to High(Markers) do
+    if Pos(Markers[I], T) > 0 then Exit(True);
+end;
+
+function MNoteLooksLike3DModel(const AText: string): Boolean;
+const
+  Words: array[0..16] of string = (
+    'modelo 3d', 'modelos 3d', ' 3d ', ' 3d.', ' 3d,', 'objeto 3d',
+    'malha 3d', 'mesh', 'tripo3d', 'tripo', '.glb', '.gltf', '.obj',
+    '.fbx', '.stl', '.blend', 'escultura 3d');
+var
+  T: string;
+  I: Integer;
+begin
+  T := ' ' + LowerCase(AText) + ' ';
+  Result := False;
+  for I := Low(Words) to High(Words) do
+    if Pos(Words[I], T) > 0 then Exit(True);
+end;
+
+function MNoteBuild3DTaskJSON(const AResponseText, ATargetRelPath: string): string;
+var
+  Root, FileObj, MetaObj: TJSONObject;
+  FilesArr: TJSONArray;
+begin
+  Root := TJSONObject.Create;
+  MetaObj := TJSONObject.Create;
+  try
+    MetaObj.Add('provider', 'Tripo3D');
+    MetaObj.Add('response', AResponseText);
+    Root.Add('summary', AResponseText);
+    FilesArr := TJSONArray.Create;
+    FileObj := TJSONObject.Create;
+    FileObj.Add('path', ATargetRelPath);
+    FileObj.Add('content', MetaObj.FormatJSON);
+    FilesArr.Add(FileObj);
+    Root.Add('files', FilesArr);
+    Root.Add('subtasks', TJSONArray.Create);
+    Result := Root.AsJSON;
+  finally
+    MetaObj.Free;
+    Root.Free;
+  end;
+end;
+
+function MNoteLooksLikeImage(const AText: string): Boolean;
+const
+  Words: array[0..27] of string = (
+    'imagem', 'imagens', 'image', 'images', 'icone', 'ícone', 'icones',
+    'ícones', ' icon', 'icons', '.ico', 'logo', 'logotipo', 'logomarca',
+    'banner', 'ilustracao', 'ilustração', 'sprite', 'sprites', 'favicon',
+    'avatar', 'thumbnail', 'textura', 'wallpaper', 'gerar png', 'criar png',
+    'gerar jpg', 'criar jpg');
+var
+  T: string;
+  I: Integer;
+begin
+  T := ' ' + LowerCase(AText) + ' ';
+  Result := False;
+  for I := Low(Words) to High(Words) do
+    if Pos(Words[I], T) > 0 then Exit(True);
+end;
+
+function MNoteLooksLikeVideo(const AText: string): Boolean;
+const
+  Words: array[0..25] of string = (
+    'filme', 'filmes', 'video', 'vídeo', 'videos', 'vídeos', 'animacao',
+    'animação', 'animacoes', 'animações', 'clipe', 'clipes', ' clip',
+    'trailer', 'trailers', 'vinheta', 'cinematica', 'cinemática', '.mp4',
+    '.mov', '.avi', '.mkv', '.webm', 'gerar mp4', 'criar mp4', 'sora');
+var
+  T: string;
+  I: Integer;
+begin
+  T := ' ' + LowerCase(AText) + ' ';
+  Result := False;
+  for I := Low(Words) to High(Words) do
+    if Pos(Words[I], T) > 0 then Exit(True);
+end;
+
+function MNoteExtractMediaPrompt(const ATaskSection: string): string;
+var
+  Lines: TStringList;
+  I: Integer;
+  Line, Title, Desc, Details: string;
+begin
+  Title := '';
+  Desc := '';
+  Details := '';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := StringReplace(ATaskSection, #13#10, #10, [rfReplaceAll]);
+    for I := 0 to Lines.Count - 1 do
+    begin
+      Line := Trim(Lines[I]);
+      if Pos('Título:', Line) = 1 then
+        Title := Trim(Copy(Line, Length('Título:') + 1, MaxInt))
+      else if Pos('Descrição:', Line) = 1 then
+        Desc := Trim(Copy(Line, Length('Descrição:') + 1, MaxInt))
+      else if Pos('Detalhes:', Line) = 1 then
+        Details := Trim(Copy(Line, Length('Detalhes:') + 1, MaxInt));
+    end;
+  finally
+    Lines.Free;
+  end;
+  Result := Trim(Title);
+  if Desc <> '' then
+  begin
+    if Result <> '' then Result := Result + ': ';
+    Result := Result + Desc;
+  end;
+  if Details <> '' then
+  begin
+    if Result <> '' then Result := Result + ' — ';
+    Result := Result + Details;
+  end;
+  if Result = '' then Result := Trim(ATaskSection);
+end;
+
+function MNoteExtractMediaTargetPath(const ATaskSection, ADefaultPath: string;
+  const AExts: array of string): string;
+var
+  Lower, Token: string;
+  I, K, StartIdx: Integer;
+begin
+  Result := ADefaultPath;
+  Lower := LowerCase(ATaskSection);
+  for K := Low(AExts) to High(AExts) do
+  begin
+    I := Pos(AExts[K], Lower);
+    if I > 0 then
+    begin
+      StartIdx := I;
+      while (StartIdx > 1) and not (ATaskSection[StartIdx - 1] in [' ', #9, #10, #13, '"', '''', '(', '[', ':']) do
+        Dec(StartIdx);
+      Token := Trim(Copy(ATaskSection, StartIdx, I + Length(AExts[K]) - StartIdx));
+      Token := StringReplace(Token, '\', '/', [rfReplaceAll]);
+      if (Token <> '') and (ExtractFileDrive(Token) = '') and (Pos('..', Token) = 0) then
+        Exit(Token);
+    end;
+  end;
+end;
+
+function MNoteBuildMediaTaskJSON(const ASummaryPrefix, ATempFile,
+  ATargetRelPath: string): string;
+var
+  Root, FileObj: TJSONObject;
+  FilesArr: TJSONArray;
+begin
+  Root := TJSONObject.Create;
+  try
+    Root.Add('summary', ASummaryPrefix + ATargetRelPath);
+    FilesArr := TJSONArray.Create;
+    FileObj := TJSONObject.Create;
+    FileObj.Add('path', ATargetRelPath);
+    FileObj.Add('source_file', ATempFile);
+    FilesArr.Add(FileObj);
+    Root.Add('files', FilesArr);
+    Root.Add('subtasks', TJSONArray.Create);
+    Result := Root.AsJSON;
+  finally
+    Root.Free;
+  end;
+end;
+
+{ Pedido com cara de implementação (criar/implementar/desenvolver...): só
+  esses passam pela decisão de fatiamento; perguntas e ajustes não. }
+function MNoteLooksLikeImplementation(const ARequest: string): Boolean;
+const
+  Words: array[0..17] of string = ('implement', ' crie', ' criar', ' cria ',
+    'desenvolv', 'constru', ' monte', ' montar', ' faça', ' faca', ' fazer',
+    ' gere ', ' gerar', 'adicion', 'acrescent', 'sistema', 'aplicativo',
+    'funcionalidade');
+var
+  T: string;
+  I: Integer;
+begin
+  T := ' ' + LowerCase(ARequest) + ' ';
+  Result := False;
+  for I := Low(Words) to High(Words) do
+    if Pos(Words[I], T) > 0 then Exit(True);
+end;
+
+{ Pergunta à Triagem (ou à IA principal se Triagem estiver indisponível):
+  o pedido precisa ser separado em tarefas antes de ser executado? }
+function TMNoteAIService.DecideTaskSplit(const AInput, ATriageJSON: string;
+  out AReason, ASuggestedTasks: string): Boolean;
+var
+  Request, Prompt, Response, CallError, Lower, TriageBlock, TaskText: string;
+  SplitRole: TMNoteAIRole;
+  Data, TasksData: TJSONData;
+  Obj: TJSONObject;
+  TasksArr: TJSONArray;
+  TasksList: TStringList;
+  StartPos, EndPos, I: Integer;
+begin
+  Result := False;
+  AReason := '';
+  ASuggestedTasks := '';
+  Request := MNoteUserRequestText(AInput);
+  if FProfiles.Profile(airTriage).Config.Enabled and
+    (Assigned(FOnProfileCall) or
+     (Trim(FProfiles.Profile(airTriage).Config.ModelName) <> '')) then
+    SplitRole := airTriage
+  else
+    SplitRole := airLightWork;
+  if (SplitRole <> airTriage) and (not MNoteLooksLikeImplementation(Request)) then
+    Exit;
+  if Trim(ATriageJSON) <> '' then
+    TriageBlock := #10#10'TRIAGEM INICIAL:'#10 + ATriageJSON
+  else
+    TriageBlock := '';
+  Prompt := BuildPrompt('Triagem — Separação em Tarefas',
+    'entender o escopo do pedido e decidir se ele precisa ser separado em tarefas antes de ser executado',
+    'não executar nada; não escrever código; responder somente JSON puro em uma linha',
+    'PEDIDO DO USUÁRIO:'#10 + Request + TriageBlock + #10#10 +
+    'CRITÉRIO:'#10 +
+    '- dividir=true quando o pedido exige 2 ou mais funcionalidades/partes distintas, ' +
+    'implementar algo novo que precisa de código e testes, ou criar/alterar vários arquivos;'#10 +
+    '- dividir=false para ajuste pequeno, correção pontual numa função, pergunta ou explicação.',
+    '{"dividir":true,"motivo":"...","tarefas":["tarefa 1","tarefa 2"]} ou {"dividir":false,"motivo":"..."}');
+  if not ExecuteProfileCall(SplitRole, 'split_decision', Prompt, '', 0, 1,
+    Response, CallError) then
+  begin
+    TraceAI(atlWarning, 'DecideTaskSplit', 'Decisão de fatiamento falhou',
+      CallError + ' • seguindo sem dividir.');
+    Exit;
+  end;
+  StartPos := Pos('{', Response);
+  EndPos := LastDelimiter('}', Response);
+  Data := nil;
+  if (StartPos > 0) and (EndPos > StartPos) then
+  try
+    try
+      Data := GetJSON(Copy(Response, StartPos, EndPos - StartPos + 1));
+      if Data is TJSONObject then
+      begin
+        Obj := TJSONObject(Data);
+        Result := Obj.Get('dividir', False);
+        AReason := Obj.Get('motivo', '');
+        TasksData := Obj.Find('tarefas');
+        if TasksData is TJSONArray then
+        begin
+          TasksArr := TJSONArray(TasksData);
+          TasksList := TStringList.Create;
+          try
+            for I := 0 to TasksArr.Count - 1 do
+            begin
+              if TasksArr.Items[I].JSONType = jtString then
+                TaskText := Trim(TasksArr.Items[I].AsString)
+              else if TasksArr.Items[I] is TJSONObject then
+                TaskText := Trim(TJSONObject(TasksArr.Items[I]).Get('title', ''))
+              else
+                TaskText := '';
+              if TaskText <> '' then TasksList.Add(TaskText);
+            end;
+            ASuggestedTasks := StringReplace(Trim(TasksList.Text),
+              LineEnding, '; ', [rfReplaceAll]);
+          finally
+            TasksList.Free;
+          end;
+        end;
+      end;
+    except
+      Data := nil;
+    end;
+  finally
+    Data.Free;
+  end;
+  if (Data = nil) and (AReason = '') then
+  begin
+    Lower := LowerCase(Response);
+    Result := (Pos('"dividir"', Lower) > 0) and (Pos('true', Lower) > 0) and
+      (Pos('false', Lower) = 0);
+  end;
+  TraceAI(atlDecision, 'DecideTaskSplit',
+    StrUtils.IfThen(Result, 'Pedido será dividido em tarefas', 'Pedido será feito direto'),
+    StrUtils.IfThen(AReason <> '', AReason, Trim(Response)) +
+      StrUtils.IfThen(ASuggestedTasks <> '', ' • tarefas: ' + ASuggestedTasks, ''));
+end;
+
+function TMNoteAIService.IsRoleAvailable(ARole: TMNoteAIRole): Boolean;
+begin
+  Result := FProfiles.Profile(ARole).Config.Enabled and
+    (Assigned(FOnProfileCall) or
+     (Trim(FProfiles.Profile(ARole).Config.ModelName) <> ''));
+end;
+
+function MNoteSpecialtyFromID(const AValue: string;
+  out ARole: TMNoteAIRole): Boolean;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(AValue));
+  Result := True;
+  if (S = 'database') or (S = 'banco') then ARole := airDatabase
+  else if (S = 'image') or (S = 'imagem') then ARole := airImage
+  else if (S = 'video') or (S = 'filmes') or (S = 'filme') then ARole := airVideo
+  else if (S = 'model_3d') or (S = '3d') or (S = 'modelos_3d') then ARole := air3DModel
+  else if (S = 'recovery') or (S = 'recuperacao') or (S = 'recuperação') then ARole := airRecovery
+  else if (S = 'management') or (S = 'gestao') or (S = 'gestão') then ARole := airManagement
+  else if (S = 'light_work') or (S = 'trabalho_leve') then ARole := airLightWork
+  else Result := False;
+end;
+
+function TMNoteAIService.ClassifySpecialtyWithMainAI(const AText,
+  ATriageJSON: string; out ARole: TMNoteAIRole; out AReason: string): Boolean;
+var
+  Prompt, Response, CallError, TriageBlock, SpecStr: string;
+  Data: TJSONData;
+  Obj: TJSONObject;
+  StartPos, EndPos: Integer;
+begin
+  Result := False;
+  ARole := airLightWork;
+  AReason := '';
+  if (Trim(AText) = '') or (not PrepareMainProfile) then Exit;
+  if Trim(ATriageJSON) <> '' then
+    TriageBlock := #10#10'TRIAGEM INICIAL:'#10 + ATriageJSON
+  else
+    TriageBlock := '';
+  Prompt := BuildPrompt('IA principal — Classificador',
+    'avaliar a demanda ou tarefa e classificar qual especialista do MNote2 deve atendê-la',
+    'não executar ações; não escrever código; responder somente JSON puro em uma linha',
+    'CONTEÚDO A CLASSIFICAR:'#10 + AText + TriageBlock + #10#10 +
+    'ESPECIALISTAS DISPONÍVEIS:'#10 +
+    '- database: criação/alteração de tabelas, SQL, migrações, queries, dicionário de dados, conexão/ORM de banco;'#10 +
+    '- image: criação ou manipulação de imagens, ícones, logos, sprites, ilustrações;'#10 +
+    '- video: criação ou manipulação de filmes, vídeos, animações, clipes;'#10 +
+    '- model_3d: criação ou manipulação de modelos 3D, malhas (.glb/.obj/.fbx), Tripo3D;'#10 +
+    '- recovery: erro após alteração de software, falha de compilação/teste, solução anterior não atendida;'#10 +
+    '- management: planejamento ou tarefa geral de código/projeto/arquitetura;'#10 +
+    '- light_work: pergunta, explicação ou ajuste pontual de código.',
+    '{"especialidade":"light_work","motivo":"..."}');
+  FUseMainProfile := True;
+  try
+    if not ExecuteProfileCall(airLightWork, 'classify_specialty', Prompt, '', 0,
+      1, Response, CallError) then
+    begin
+      TraceAI(atlWarning, 'ClassifySpecialtyWithMainAI',
+        'Classificação pela IA principal falhou; usando heurística', CallError);
+      Exit;
+    end;
+  finally
+    FUseMainProfile := False;
+  end;
+  StartPos := Pos('{', Response);
+  EndPos := LastDelimiter('}', Response);
+  Data := nil;
+  if (StartPos > 0) and (EndPos > StartPos) then
+  try
+    try
+      Data := GetJSON(Copy(Response, StartPos, EndPos - StartPos + 1));
+      if Data is TJSONObject then
+      begin
+        Obj := TJSONObject(Data);
+        SpecStr := Obj.Get('especialidade', '');
+        if SpecStr = '' then SpecStr := Obj.Get('specialty', '');
+        if SpecStr = '' then SpecStr := Obj.Get('role', '');
+        AReason := Obj.Get('motivo', '');
+        Result := MNoteSpecialtyFromID(SpecStr, ARole);
+      end;
+    except
+      Data := nil;
+    end;
+  finally
+    Data.Free;
+  end;
+  if Result then
+    TraceAI(atlDecision, 'ClassifySpecialtyWithMainAI',
+      'Especialidade avaliada: ' + MNoteAIRoleName(ARole),
+      StrUtils.IfThen(AReason <> '', AReason, Trim(Response)))
+  else
+    TraceAI(atlWarning, 'ClassifySpecialtyWithMainAI',
+      'Resposta de classificação inválida; usando heurística',
+      Trim(Response));
+end;
+
+function TMNoteAIService.ResolveTargetRole(const AText, ATriageJSON: string;
+  AIsTask: Boolean; ADefaultRole: TMNoteAIRole): TMNoteAIRole;
+var
+  ClassifiedRole: TMNoteAIRole;
+  Reason: string;
+begin
+  Result := ADefaultRole;
+  if ClassifySpecialtyWithMainAI(AText, ATriageJSON, ClassifiedRole, Reason) then
+  begin
+    if (ClassifiedRole in [air3DModel, airVideo, airImage, airRecovery,
+      airDatabase]) and IsRoleAvailable(ClassifiedRole) then
+      Exit(ClassifiedRole);
+    Exit(ADefaultRole);
+  end;
+  if AIsTask and IsRoleAvailable(airRecovery) and MNoteLooksLikeRecoveryTask(AText) then
+    Exit(airRecovery);
+  if (not AIsTask) and IsRoleAvailable(airRecovery) and MNoteLooksLikeRecoveryDemand(AText) then
+    Exit(airRecovery);
+  if IsRoleAvailable(air3DModel) and MNoteLooksLike3DModel(AText) then
+    Exit(air3DModel);
+  if IsRoleAvailable(airVideo) and MNoteLooksLikeVideo(AText) then
+    Exit(airVideo);
+  if IsRoleAvailable(airImage) and MNoteLooksLikeImage(AText) then
+    Exit(airImage);
+  if IsRoleAvailable(airDatabase) and MNoteLooksLikeDatabase(AText) then
+    Exit(airDatabase);
+end;
+
+function BuildTaskSplitDirective(const ASplitReason,
+  ASuggestedTasks: string): string;
+begin
+  Result := 'DECISÃO DE PLANEJAMENTO (obrigatória): este pedido exige várias etapas' +
+    StrUtils.IfThen(ASplitReason <> '', ' (' + ASplitReason + ')', '') + '. ' +
+    StrUtils.IfThen(ASuggestedTasks <> '',
+      'Tarefas sugeridas pela Triagem: ' + ASuggestedTasks + '. ', '') +
+    'Sua PRIMEIRA resposta deve ser SOMENTE a ação PlanTasks com 3 a 7 tarefas pequenas, em ordem; ' +
+    'cada tarefa com title, description (o que fazer, específico), acceptance_criteria, validation ' +
+    'e files_affected (caminhos da ESTRUTURA DO PROJETO); a última tarefa cria e roda testes automatizados. ' +
+    'Não altere arquivos antes do plano: o MNote2 executa e valida cada tarefa depois. ' +
+    'Quando o PlanTasks voltar com sucesso, responda só com um resumo curto do plano.'#10#10;
+end;
+
 function TMNoteAIService.ExecuteRouted(AKind: TMNoteAIRequestKind;
   const AInput, ADeveloperMessage: string; out AResponse: string): Boolean;
 var
   Estimate: TMNoteTokenEstimate;
   Route: TMNoteAIRoute;
-  TriageOutput, TriageError, WorkPrompt, ErrorText: string;
+  TriageOutput, TriageError, TriageInput, TriageNote, WorkPrompt, ErrorText: string;
   SmallTalkAction, SmallTalkJSON: string;
+  SplitReason, SplitNote, SuggestedTasks: string;
+  SplitTasks: Boolean;
   Confidence: Double;
   NeedsContext: Boolean;
   ParentOrder, OmittedLines: Integer;
   OverflowStep: TMNoteAISessionStep;
+  TaskRole, AnswerRole: TMNoteAIRole;
+  TaskSection, MediaPrompt, MediaResp, MediaPath, MediaPrefix: string;
 begin
   Result := False;
   AResponse := '';
@@ -2409,7 +3085,82 @@ begin
     { Execução de tarefa: chamada direta ao perfil roteado com contrato JSON
       próprio (arquivos + subtarefas). Sem ferramentas: quem grava os arquivos
       é o painel de tarefas, após validação. }
-    Result := ExecuteProfileCall(Route.Role, 'task_execution', AInput,
+    TaskSection := MNoteExtractTaskSection(AInput);
+    TaskRole := ResolveTargetRole(TaskSection, '', True, Route.Role);
+    if TaskRole <> Route.Role then
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Tarefa direcionada para ' + MNoteAIRoleName(TaskRole),
+        'Classificação aplicada sobre a tarefa.');
+    if TaskRole = air3DModel then
+    begin
+      MediaPrompt := MNoteExtractMediaPrompt(TaskSection);
+      Result := ExecuteProfileCall(air3DModel, 'task_execution_3d', MediaPrompt,
+        '', 0, 1, MediaResp, ErrorText);
+      if Result then
+      begin
+        if (Trim(MediaResp) <> '') and (Trim(MediaResp)[1] = '{') then
+          AResponse := MediaResp
+        else
+        begin
+          MediaPath := MNoteExtractMediaTargetPath(TaskSection,
+            'models3d/modelo_3d.tripo3d.json', ['.glb', '.gltf', '.obj', '.fbx', '.stl']);
+          if Pos('.tripo3d.json', MediaPath) = 0 then
+            MediaPath := MediaPath + '.tripo3d.json';
+          AResponse := MNoteBuild3DTaskJSON(MediaResp, MediaPath);
+        end;
+        ClearError;
+      end
+      else
+        SetError(ErrorText);
+      Exit;
+    end;
+    if TaskRole = airVideo then
+    begin
+      MediaPrompt := MNoteExtractMediaPrompt(TaskSection);
+      Result := ExecuteProfileCall(airVideo, 'task_execution_video', MediaPrompt,
+        '', 0, 1, MediaResp, ErrorText);
+      if Result then
+      begin
+        MediaPrefix := 'Filme gerado com sucesso em: ';
+        if Pos(MediaPrefix, MediaResp) = 1 then
+        begin
+          MediaPath := Trim(Copy(MediaResp, Length(MediaPrefix) + 1, MaxInt));
+          AResponse := MNoteBuildMediaTaskJSON('Filme gerado pela IA de Filmes: ',
+            MediaPath, MNoteExtractMediaTargetPath(TaskSection,
+              'videos/filme_gerado.mp4', ['.mp4', '.mov', '.avi', '.mkv', '.webm']));
+        end
+        else
+          AResponse := MediaResp;
+        ClearError;
+      end
+      else
+        SetError(ErrorText);
+      Exit;
+    end;
+    if TaskRole = airImage then
+    begin
+      MediaPrompt := MNoteExtractMediaPrompt(TaskSection);
+      Result := ExecuteProfileCall(airImage, 'task_execution_image', MediaPrompt,
+        '', 0, 1, MediaResp, ErrorText);
+      if Result then
+      begin
+        MediaPrefix := 'Imagem gerada com sucesso em: ';
+        if Pos(MediaPrefix, MediaResp) = 1 then
+        begin
+          MediaPath := Trim(Copy(MediaResp, Length(MediaPrefix) + 1, MaxInt));
+          AResponse := MNoteBuildMediaTaskJSON('Imagem gerada pela IA de Imagem: ',
+            MediaPath, MNoteExtractMediaTargetPath(TaskSection,
+              'imgs/imagem_gerada.png', ['.png', '.jpg', '.jpeg', '.webp', '.bmp']));
+        end
+        else
+          AResponse := MediaResp;
+        ClearError;
+      end
+      else
+        SetError(ErrorText);
+      Exit;
+    end;
+    Result := ExecuteProfileCall(TaskRole, 'task_execution', AInput,
       ADeveloperMessage, 0, 1, AResponse, ErrorText);
     if Result then ClearError else SetError(ErrorText);
     Exit;
@@ -2460,18 +3211,105 @@ begin
         [AITraceProviderName(FMainProfile.Config.Provider),
          FMainProfile.Config.ModelName, FMainProfile.Config.ContextWindow,
          FMainProfile.Config.InputBudget]));
-    WorkPrompt := BuildPrompt('IA principal',
-      'atender ao pedido do usuário; quando o pedido for fazer algo (criar/preencher fontes, criar projeto, compilar, criar tarefas/subtarefas), EXECUTAR usando as ferramentas em vez de apenas descrever; depois de criar ou alterar um programa, executá-lo com RunProject (ou RunTests) e corrigir o que falhar',
-      'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta; o código do ARQUIVO ATIVO já está no contexto (não precisa de ReadFile dele); antes de alterar, verificar se o código já atende ao pedido: se já atende, responder em texto que já está feito (sem ferramentas); se não for possível fazer, dizer isso com honestidade; usar os caminhos da ESTRUTURA DO PROJETO e nunca perguntar ao usuário onde fica um arquivo; avaliar se o pedido precisa ser fatiado: se exigir vários arquivos ou etapas (ex.: criar um projeto), criar o projeto se preciso (CreateProject) e chamar PlanTasks com tarefas claras, em ordem, com validação e testes automatizados, e depois só resumir; pedido simples: fazer direto; registrar convenções e decisões úteis com UpdateProjectMemory; ao terminar, responder com um resumo do que foi feito',
-      BuildConversationContext(AInput) + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
-        FActionExecutor.DescribeActionsFor(AInput),
-      'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');
+    TriageOutput := '';
+    TriageNote := '';
+    if FProfiles.Profile(airTriage).Config.Enabled and
+      (Trim(FProfiles.Profile(airTriage).Config.ModelName) <> '') then
+    begin
+      TriageInput := AInput;
+      if FTokenEstimator.Estimate(TriageInput, 0).TotalWithMargin >
+        Max(256, FProfiles.Profile(airTriage).Config.InputBudget - 600) then
+        TriageInput := MNoteUserRequestText(AInput);
+      if ExecuteTriage(TriageInput, '', TriageOutput, Confidence,
+        NeedsContext, TriageError) then
+      begin
+        TraceAI(atlDecision, 'ExecuteRouted', 'Resultado da Triagem',
+          Format('confiança %s • precisa de contexto: %s',
+            [FormatFloat('0.00', Confidence), AITraceBool(NeedsContext)]),
+          TriageOutput);
+        TriageNote := 'ENTENDIMENTO DA TRIAGEM:'#10 + TriageOutput + #10#10;
+      end
+      else
+      begin
+        TraceAI(atlWarning, 'ExecuteRouted',
+          'Triagem não concluída; seguindo com IA principal', TriageError);
+        TriageOutput := '';
+      end;
+    end;
     FUseMainProfile := True;
     try
-      Result := ExecuteWithTools(airLightWork, 'answer', WorkPrompt,
-        ADeveloperMessage, 0, AResponse, ErrorText);
+      SplitTasks := DecideTaskSplit(AInput, TriageOutput, SplitReason,
+        SuggestedTasks);
     finally
       FUseMainProfile := False;
+    end;
+    if SplitTasks then
+    begin
+      SplitNote := BuildTaskSplitDirective(SplitReason, SuggestedTasks);
+      AnswerRole := airLightWork;
+    end
+    else
+    begin
+      SplitNote := '';
+      AnswerRole := ResolveTargetRole(MNoteUserRequestText(AInput) + ' ' +
+        TriageOutput, TriageOutput, False, airLightWork);
+    end;
+    if AnswerRole = air3DModel then
+    begin
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para IA de Modelos 3D',
+        'Classificada como criação ou manipulação de modelo 3D.');
+      Result := ExecuteProfileCall(air3DModel, 'model3d_generation',
+        MNoteUserRequestText(AInput), '', 0, 1, AResponse, ErrorText);
+      if Result then ClearError else SetError(ErrorText);
+    end
+    else if AnswerRole = airVideo then
+    begin
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para IA de Filmes',
+        'Classificada como criação ou manipulação de filme/vídeo.');
+      Result := ExecuteProfileCall(airVideo, 'video_generation',
+        MNoteUserRequestText(AInput), '', 0, 1, AResponse, ErrorText);
+      if Result then ClearError else SetError(ErrorText);
+    end
+    else if AnswerRole = airImage then
+    begin
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para IA de Imagem',
+        'Classificada como criação ou manipulação de imagem/ícone.');
+      Result := ExecuteProfileCall(airImage, 'image_generation',
+        MNoteUserRequestText(AInput), '', 0, 1, AResponse, ErrorText);
+      if Result then ClearError else SetError(ErrorText);
+    end
+    else if AnswerRole in [airRecovery, airDatabase] then
+    begin
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para ' + MNoteAIRoleName(AnswerRole),
+        'Classificada para especialista.');
+      WorkPrompt := BuildPrompt(MNoteAIRoleName(AnswerRole),
+        'atender ao pedido especializado com base na Triagem confirmada; quando o pedido for fazer algo, EXECUTAR usando as ferramentas declaradas',
+        'alterar arquivos, projetos, tarefas e banco somente pelas ferramentas declaradas; uma ação JSON por resposta; ler antes de alterar; ao terminar, responder com um resumo do que foi feito',
+        SplitNote + TriageNote + BuildConversationContext(AInput) + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
+          FActionExecutor.DescribeActionsFor(AInput),
+        'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');
+      Result := ExecuteWithTools(AnswerRole, 'answer', WorkPrompt,
+        ADeveloperMessage, 0, AResponse, ErrorText);
+    end
+    else
+    begin
+      WorkPrompt := BuildPrompt('IA principal',
+        'atender ao pedido do usuário; quando o pedido for fazer algo (criar/preencher fontes, criar projeto, compilar, criar tarefas/subtarefas), EXECUTAR usando as ferramentas em vez de apenas descrever; depois de criar ou alterar um programa, executá-lo com RunProject (ou RunTests) e corrigir o que falhar',
+        'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta; o código do ARQUIVO ATIVO já está no contexto (não precisa de ReadFile dele); antes de alterar, verificar se o código já atende ao pedido: se já atende, responder em texto que já está feito (sem ferramentas); se não for possível fazer, dizer isso com honestidade; usar os caminhos da ESTRUTURA DO PROJETO e nunca perguntar ao usuário onde fica um arquivo; avaliar se o pedido precisa ser fatiado: se exigir vários arquivos ou etapas (ex.: criar um projeto), criar o projeto se preciso (CreateProject) e chamar PlanTasks com tarefas claras, em ordem, com validação e testes automatizados, e depois só resumir; pedido simples: fazer direto; registrar convenções e decisões úteis com UpdateProjectMemory; ao terminar, responder com um resumo do que foi feito',
+        SplitNote + TriageNote + BuildConversationContext(AInput) + #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
+          FActionExecutor.DescribeActionsFor(AInput),
+        'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');
+      FUseMainProfile := True;
+      try
+        Result := ExecuteWithTools(airLightWork, 'answer', WorkPrompt,
+          ADeveloperMessage, 0, AResponse, ErrorText);
+      finally
+        FUseMainProfile := False;
+      end;
     end;
   end
   else if AKind in [aikConversation, aikClassify, aikExtract] then
@@ -2526,14 +3364,61 @@ begin
       Exit(True);
     end;
     ParentOrder := FSession.Count;
-    WorkPrompt := BuildPrompt('Trabalho Leve',
+    SplitTasks := DecideTaskSplit(AInput, TriageOutput, SplitReason,
+      SuggestedTasks);
+    if SplitTasks then
+    begin
+      SplitNote := BuildTaskSplitDirective(SplitReason, SuggestedTasks);
+      AnswerRole := airLightWork;
+    end
+    else
+    begin
+      SplitNote := '';
+      AnswerRole := ResolveTargetRole(MNoteUserRequestText(AInput) + ' ' +
+        TriageOutput, TriageOutput, False, airLightWork);
+    end;
+    if AnswerRole = air3DModel then
+    begin
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para IA de Modelos 3D',
+        'Classificada como criação ou manipulação de modelo 3D.');
+      Result := ExecuteProfileCall(air3DModel, 'model3d_generation',
+        MNoteUserRequestText(AInput), '', 0, 1, AResponse, ErrorText);
+      if Result then ClearError else SetError(ErrorText);
+      Exit;
+    end;
+    if AnswerRole = airVideo then
+    begin
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para IA de Filmes',
+        'Classificada como criação ou manipulação de filme/vídeo.');
+      Result := ExecuteProfileCall(airVideo, 'video_generation',
+        MNoteUserRequestText(AInput), '', 0, 1, AResponse, ErrorText);
+      if Result then ClearError else SetError(ErrorText);
+      Exit;
+    end;
+    if AnswerRole = airImage then
+    begin
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para IA de Imagem',
+        'Classificada como criação ou manipulação de imagem/ícone.');
+      Result := ExecuteProfileCall(airImage, 'image_generation',
+        MNoteUserRequestText(AInput), '', 0, 1, AResponse, ErrorText);
+      if Result then ClearError else SetError(ErrorText);
+      Exit;
+    end;
+    if AnswerRole <> airLightWork then
+      TraceAI(atlDecision, 'ExecuteRouted',
+        'Demanda direcionada para ' + MNoteAIRoleName(AnswerRole),
+        'Classificada para especialista.');
+    WorkPrompt := BuildPrompt(MNoteAIRoleName(AnswerRole),
       'atender ao pedido do usuário com base na Triagem confirmada; quando o pedido for fazer algo (criar/preencher fontes, criar projeto, compilar, criar tarefas/subtarefas), EXECUTAR usando as ferramentas em vez de apenas descrever',
       'alterar arquivos, projetos e tarefas somente pelas ferramentas declaradas; uma ação JSON por resposta; ler antes de alterar; ao terminar, responder com um resumo do que foi feito',
-      'TRIAGEM:'#10 + TriageOutput + #10'PEDIDO:'#10 + AInput +
+      SplitNote + 'TRIAGEM:'#10 + TriageOutput + #10'PEDIDO:'#10 + AInput +
       #10#10'FERRAMENTAS DISPONÍVEIS:'#10 +
         FActionExecutor.DescribeActionsFor(AInput),
       'resposta direta ao usuário ou {"action":"Nome","parameters":{...}}');
-    Result := ExecuteWithTools(airLightWork, 'answer', WorkPrompt,
+    Result := ExecuteWithTools(AnswerRole, 'answer', WorkPrompt,
       ADeveloperMessage, ParentOrder, AResponse, ErrorText);
   end
   else
@@ -2684,14 +3569,18 @@ end;
 
 function TMNoteAIService.SendProfileTestAsync(ARole: TMNoteAIRole): Boolean;
 var
-  ConfigError: string;
+  ConfigError, TestPrompt: string;
 begin
   if not FProfiles.Profile(ARole).Config.Validate(ConfigError) then
   begin SetError(ConfigError); Exit(False); end;
   FPendingProfileRole := ARole;
+  if MNoteAIRoleIsMedia(ARole) then
+    TestPrompt := 'A minimal blue cube on a clean white studio background'
+  else
+    TestPrompt := 'Responda exatamente com uma frase curta confirmando o papel ' +
+      MNoteAIRoleName(ARole) + '.';
   Result := SendCodeActionAsync(aicaProfileTest,
-    'Responda exatamente com uma frase curta confirmando o papel ' +
-    MNoteAIRoleName(ARole) + '.',
+    TestPrompt,
     'Este é um teste real de provider/modelo solicitado pelo usuário.');
 end;
 
@@ -3020,10 +3909,17 @@ begin
   AResponse := '';
   AError := '';
   Cfg := FProfiles.Profile(airImage).Config;
-  Provider := Cfg.Provider;
   Model := Trim(Cfg.ModelName);
   Endpoint := Trim(Cfg.Endpoint);
-  if (Model = '') or not Cfg.Enabled then
+  if Cfg.Enabled and SameText(MNoteAIRoleProviderName(airImage, Cfg.Provider), 'OpenAI') and
+     (Pos('gpt-image', LowerCase(Model)) = 0) and
+     (Pos('dall-e', LowerCase(Model)) = 0) and (Model <> '') then
+    Provider := 0
+  else if Cfg.Enabled and SameText(MNoteAIRoleProviderName(airImage, Cfg.Provider), 'Gemini') and
+     (Pos('imagen', LowerCase(Model)) = 0) and
+     (Pos('banana', LowerCase(Model)) = 0) and (Model <> '') then
+    Provider := 4
+  else
   begin
     if FSetMain = nil then begin AError := 'IA não configurada.'; Exit; end;
     Provider := FSetMain.Provider;
@@ -3273,7 +4169,7 @@ end;
 
 function TMNoteAIService.ActiveProfile(ARole: TMNoteAIRole): TMNoteAIProfile;
 begin
-  if FUseMainProfile and (ARole <> airTriage) and (ARole <> airArbiter) then
+  if FUseMainProfile and (ARole in [airLightWork, airManagement]) then
     Result := FMainProfile
   else
     Result := FProfiles.Profile(ARole);

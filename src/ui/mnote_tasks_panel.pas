@@ -89,6 +89,7 @@ type
     FOnExecuteTaskAI: TMNoteTaskExecuteAIEvent;
     FOnOrchestratorAction: TMNoteOrchestratorActionEvent;
     FOnNeedProject: TNotifyEvent;
+    FOnFileWritten: TMNoteTaskLinkEvent;
     function EnsureProjectOpen: Boolean;
 
     // Construtores de interface
@@ -184,6 +185,7 @@ type
     procedure OrchLog(const AText: string);
     function ProjectRootDir: string;
     function TaskIndexByID(const AID: string): Integer;
+    function InFixChain(ATask: TJSONObject): Boolean;
     function LastDescendantIndex(AIndex: Integer): Integer;
     function ParentTaskIndex(AIndex: Integer): Integer;
     function NextTaskID: string;
@@ -242,6 +244,8 @@ type
     property OnExecuteTaskAI: TMNoteTaskExecuteAIEvent read FOnExecuteTaskAI write FOnExecuteTaskAI;
     property OnOrchestratorAction: TMNoteOrchestratorActionEvent read FOnOrchestratorAction write FOnOrchestratorAction;
     property OnNeedProject: TNotifyEvent read FOnNeedProject write FOnNeedProject;
+    { Disparado com o caminho completo de cada arquivo gravado por uma tarefa. }
+    property OnFileWritten: TMNoteTaskLinkEvent read FOnFileWritten write FOnFileWritten;
   end;
 
 implementation
@@ -521,12 +525,15 @@ begin
   FDetails.Parent := DetailsPanel;
   FDetails.Align := alClient;
   FDetails.ReadOnly := True;
-  FDetails.ScrollBars := ssAutoBoth;
+  FDetails.WordWrap := True;
+  FDetails.ScrollBars := ssAutoVertical;
 
+  { Vínculos (arquivos/commits) embaixo, ocupando a largura toda: lado a lado
+    o histórico ficava espremido numa coluna estreita no painel lateral. }
   FLinks := TListBox.Create(Self);
   FLinks.Parent := DetailsPanel;
-  FLinks.Align := alRight;
-  FLinks.Width := 260;
+  FLinks.Align := alBottom;
+  FLinks.Height := 60;
   FLinks.OnDblClick := @LinkDoubleClick;
 end;
 
@@ -2408,6 +2415,24 @@ begin
     Result := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(FService.FileName)));
 end;
 
+function TMNoteTasksPanel.InFixChain(ATask: TJSONObject): Boolean;
+var
+  Cur: TJSONObject;
+  Idx, Guard: Integer;
+begin
+  Result := False;
+  Cur := ATask;
+  Guard := 0;
+  while (Cur <> nil) and (Guard < 10) do
+  begin
+    if Cur.Get('fix_for', '') <> '' then Exit(True);
+    Idx := TaskIndexByID(Cur.Get('parent_id', ''));
+    if Idx < 0 then Break;
+    Cur := FService.Tasks.Tasks.Objects[Idx];
+    Inc(Guard);
+  end;
+end;
+
 function TMNoteTasksPanel.TaskIndexByID(const AID: string): Integer;
 var
   Arr: TJSONArray;
@@ -2914,6 +2939,9 @@ begin
       '"priority":"alta|normal|baixa","files_affected":["pasta/arquivo.ext"]}]}');
     Lines.Add('Regras: caminhos relativos à raiz do projeto, com "/"; "content" é o arquivo inteiro ' +
       '(substitui o existente); escape aspas e quebras de linha conforme JSON; nada fora do JSON.');
+    Lines.Add('Falha de ambiente (ex.: "No module named pytest", programa não instalado) NÃO se corrige ' +
+      'editando setup.py/requirements: o MNote2 roda os testes Python mesmo sem pytest. Corrija só o código ' +
+      'ou o teste; se o arquivo já estiver certo, não o devolva igual.');
 
     Result := Lines.Text;
   finally
@@ -2986,8 +3014,8 @@ var
   Obj, FileObj, SubObj, TaskObj: TJSONObject;
   FilesArr, SubArr, Affected, NewAffected: TJSONArray;
   Idx, InsertAt, Level, I, J, Written, Written2: Integer;
-  ParseError, RelPath, Root, FullPath, BackupDir, Content, Summary, Status,
-    SubTitle, Priority, NewID, Notes, Preview: string;
+  ParseError, RelPath, Root, FullPath, BackupDir, Content, SourceFile,
+    Summary, Status, SubTitle, Priority, NewID, Notes, Preview: string;
   ValidPaths, ValidContents: TStringList;
   Stream: TFileStream;
 begin
@@ -3033,7 +3061,10 @@ begin
           Continue;
         end;
         Content := FileObj.Get('content', '');
-        if Trim(Content) = '' then Continue;
+        SourceFile := Trim(FileObj.Get('source_file', ''));
+        if (Trim(Content) = '') and (SourceFile <> '') and FileExists(SourceFile) then
+          Content := ReadFileToString(SourceFile);
+        if Content = '' then Continue;
         if Length(Content) > MaxAIFileBytes then
         begin
           OrchLog('  ignorado (grande demais): ' + RelPath);
@@ -3059,7 +3090,33 @@ begin
         end;
       end;
 
-    if Level >= 3 then SubArr := nil;
+    if (Level >= 3) or InFixChain(FService.Tasks.Tasks.Objects[Idx]) then SubArr := nil;
+
+    { A IA devolveu os arquivos exatamente como já estão: nada mudou. Repetir a
+      mesma tarefa só gera o mesmo resultado, então ela é bloqueada. }
+    if (ValidPaths.Count > 0) and ((SubArr = nil) or (SubArr.Count = 0)) then
+    begin
+      Written := 0;
+      for I := 0 to ValidPaths.Count - 1 do
+      begin
+        FullPath := Root + StringReplace(ValidPaths[I], '/', PathDelim, [rfReplaceAll]);
+        if FileExists(FullPath) and
+          (StringReplace(ReadFileToString(FullPath), #13#10, #10, [rfReplaceAll]) =
+           StringReplace(ValidContents[I], #13#10, #10, [rfReplaceAll])) then
+          Inc(Written);
+      end;
+      if (Written = ValidPaths.Count) and
+        ((FService.Tasks.Tasks.Objects[Idx].Get('ai_last_error', '') <> '') or
+         InFixChain(FService.Tasks.Tasks.Objects[Idx])) then
+      begin
+        AMessage := 'A IA devolveu os arquivos sem nenhuma mudança; a tentativa não resolve a falha.';
+        TaskObj := FService.Tasks.Tasks.Objects[Idx];
+        if TaskObj.IndexOfName('ai_attempts') >= 0 then TaskObj.Integers['ai_attempts'] := MaxTaskAttempts
+        else TaskObj.Add('ai_attempts', MaxTaskAttempts);
+        RegisterTaskFailure(ATaskID, AMessage);
+        Exit;
+      end;
+    end;
 
     if (ValidPaths.Count = 0) and ((SubArr = nil) or (SubArr.Count = 0)) then
     begin
@@ -3116,6 +3173,7 @@ begin
         end;
         Inc(Written);
         OrchLog('  arquivo: ' + ValidPaths[I] + ' (' + IntToStr(Length(Content)) + ' bytes)');
+        if Assigned(FOnFileWritten) then FOnFileWritten(Self, FullPath);
       except
         on E: Exception do
           OrchLog('  erro ao gravar ' + ValidPaths[I] + ': ' + E.Message);
@@ -3968,8 +4026,9 @@ begin
   Task := FService.Tasks.Tasks.Objects[AIndex];
   ID := Task.Get('id', '');
   Reason := Copy(AOutput, 1, 2500);
-  { 1) Tarefa de correção que falhou: tenta de novo (limite de tentativas). }
-  if Task.Get('fix_for', '') <> '' then
+  { 1) Tarefa de correção (ou parte dela) que falhou: tenta de novo, com
+       limite de tentativas; nunca cria correção de correção. }
+  if InFixChain(Task) then
   begin
     Task.Strings['status'] := 'confirmed';
     RegisterTaskFailure(ID, 'validação falhou: ' + Reason);
@@ -4087,7 +4146,7 @@ begin
       InsertFixTask(-1, 'Corrigir falhas da validação final do projeto',
         'A validação final (compilação e testes automatizados) falhou. ' +
         'Corrija o código (ou o teste, se o teste estiver errado) até tudo passar.' +
-        LineEnding + 'Saída:' + LineEnding + Copy(Output, 1, 3000), '', nil, 1, '');
+        LineEnding + 'Saída:' + LineEnding + Copy(Output, 1, 3000), 'final', nil, 1, '');
   end
   else
   begin

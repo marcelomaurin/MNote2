@@ -30,7 +30,7 @@ uses
   mnote_neural_api_bootstrap, mnote_memory_map_panel, mnote_ai_log_panel,
   mnote_ai_trace, IpHtml,
   mnote_ai_dialog_renderer, mnote_ai_questions_tree,
-  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_cmd_window, mnote_ssh_window, mnote_hash_tools, mnote_i18n, Clipbrd;
+  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_cmd_window, mnote_ssh_window, mnote_serial_analyzer_window, mnote_hash_tools, mnote_i18n, Clipbrd;
 
 type
 
@@ -297,6 +297,8 @@ type
     procedure miPromptCMDClick(Sender: TObject);
     procedure miSSHManagerClick(Sender: TObject);
     procedure InstallSSHMenu;
+    procedure miSerialAnalyzerClick(Sender: TObject);
+    procedure InstallSerialAnalyzerMenu;
     procedure OpenRemoteSSHFile(const ARemotePath, AContent,
       AHost: string; APort: Integer; const AUser: string; AAuthMethod: Integer;
       const APass, AKeyFile: string);
@@ -453,6 +455,7 @@ type
     procedure ProjectTaskExecuteAI(Sender: TObject; const ATaskID, APrompt: string);
     procedure ProjectOrchestratorAction(Sender: TObject; const AAction, AContext: string);
     procedure OpenTaskFile(Sender: TObject; const AFileName: string);
+    procedure TaskFileWritten(Sender: TObject; const AFileName: string);
     procedure OpenTaskCommit(Sender: TObject; const ACommit: string);
     procedure ChangesApplied(Sender: TObject);
     procedure CommandShowOutput(Sender: TObject);
@@ -2505,6 +2508,12 @@ begin
   end
   else
     MessageHint('Solicitação enviada ao orquestrador de IA...');
+end;
+
+procedure TfrmMNote.TaskFileWritten(Sender: TObject; const AFileName: string);
+begin
+  { Arquivo gravado por uma tarefa: atualiza a aba aberta para mostrar o fonte novo. }
+  ReloadReplacedSearchFile(AFileName);
 end;
 
 procedure TfrmMNote.OpenTaskFile(Sender: TObject; const AFileName: string);
@@ -5475,6 +5484,7 @@ begin
   FTasksPanel.Initialize(FIDEShell.TasksPage, ProjectRoot, ProjectName);
   FTasksPanel.OnPlanRequested := @ProjectPlanRequested;
   FTasksPanel.OnOpenFile := @OpenTaskFile;
+  FTasksPanel.OnFileWritten := @TaskFileWritten;
   FTasksPanel.OnOpenCommit := @OpenTaskCommit;
   FTasksPanel.OnExecuteTaskAI := @ProjectTaskExecuteAI;
   FTasksPanel.OnOrchestratorAction := @ProjectOrchestratorAction;
@@ -5502,6 +5512,7 @@ begin
     FSetMain.IDELeftTab, FSetMain.IDERightTab, FSetMain.IDEBottomTab);
 
   InstallSSHMenu;
+  InstallSerialAnalyzerMenu;
 
   basePath := ExtractFileDir(Application.ExeName);
   {$IFDEF WINDOWS}
@@ -7192,6 +7203,24 @@ begin
   if (Trim(WorkDir) = '') or (not DirectoryExists(WorkDir)) then
     WorkDir := GetCurrentDir;
   ShowSSHManagerWindow(Self, WorkDir, @OpenRemoteSSHFile);
+end;
+
+procedure TfrmMNote.InstallSerialAnalyzerMenu;
+var
+  MI: TMenuItem;
+begin
+  if (miPromptCMD <> nil) and (miPromptCMD.Parent <> nil) then
+  begin
+    MI := TMenuItem.Create(Self);
+    MI.Caption := MNoteUI('Analisador Serial...');
+    MI.OnClick := @miSerialAnalyzerClick;
+    miPromptCMD.Parent.Insert(miPromptCMD.MenuIndex + 2, MI);
+  end;
+end;
+
+procedure TfrmMNote.miSerialAnalyzerClick(Sender: TObject);
+begin
+  ShowSerialAnalyzerWindow(Self);
 end;
 
 procedure TfrmMNote.OpenRemoteSSHFile(const ARemotePath, AContent,

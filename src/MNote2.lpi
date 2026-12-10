@@ -38,7 +38,7 @@
         <Mode0 Name="default"/>
       </Modes>
     </RunParams>
-    <RequiredPackages Count="33">
+    <RequiredPackages Count="37">
       <Item1>
         <PackageName Value="openai_graph"/>
       </Item1>
@@ -138,6 +138,18 @@
       <Item33>
         <PackageName Value="TurboPowerIPro"/>
       </Item33>
+      <Item34>
+        <PackageName Value="openai_image"/>
+      </Item34>
+      <Item35>
+        <PackageName Value="openai_video"/>
+      </Item35>
+      <Item36>
+        <PackageName Value="openai_graphic"/>
+      </Item36>
+      <Item37>
+        <PackageName Value="openai_input"/>
+      </Item37>
     </RequiredPackages>
     <Units Count="60">
       <Unit0>

@@ -22,7 +22,7 @@ uses
   mnote_process_service, mnote_build_service, mnote_ai_types,
   mnote_ai_router, mnote_ai_session, mnote_ai_bus, mnote_ai_actions,
   mnote_ai_system_actions, mnote_ai_backup, mnote_ai_extra_actions,
-  mnote_task_validator,
+  mnote_task_validator, setmain,
   mnote_ai_service,
   mnote_ai_plan_contract, mnote_project_inventory_service,
   mnote_project_context,
@@ -1734,6 +1734,14 @@ begin
       airLightWork, ResultJSON, ErrorText) and
       (Pos('procedure Gerado', ResultJSON) > 0),
       'Conteúdo preenchido não foi lido de volta');
+    SaveFixtureText(IncludeTrailingPathDelimiter(Root) + 'novo/indent.py',
+      'def f():'#13#10'    x = 1'#13#10'    return x'#13#10);
+    Check(Executor.ExecuteRequest(
+      '{"action":"ReplaceInFile","parameters":{"path":"novo/indent.py","old_text":"        x = 1\n        return x","new_text":"        x = 2\n        return x"}}',
+      airLightWork, ResultJSON, ErrorText) and
+      (Pos('    x = 2'#13#10'    return x',
+        LoadFixtureText(IncludeTrailingPathDelimiter(Root) + 'novo/indent.py')) > 0),
+      'ReplaceInFile não normalizou CRLF/indentação deslocada: ' + ErrorText);
     Check(not Executor.ExecuteRequest(
       '{"action":"ReplaceInFile","parameters":{"path":"novo/gerado.pas","old_text":"inexistente","new_text":"x"}}',
       airLightWork, ResultJSON, ErrorText) and
@@ -2011,6 +2019,7 @@ var
   Root, SourceFile, UnitBFile, ProfileFile, Response, ErrorText: string;
   Service: TMNoteAIService;
   Stub: TAIProfileStub;
+  MainCfg: TSetMain;
   I, ProcessCount: Integer;
   FoundKind, FoundCodeStep, FoundReadStep: Boolean;
 
@@ -2203,6 +2212,322 @@ begin
       (TMNoteProcessService.ExecutionCount = ProcessCount),
       'Fluxo de código permitiu ferramenta com efeito de build');
     Release(Service, Stub);
+
+    { Promessa de ação em texto sem JSON dispara cobrança para executar. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('Vamos ajustar o código com uma ReplaceInFile.');
+    Stub.Responses.Add(
+      '{"action":"ReplaceInFile","parameters":{"path":"sample.pas","old_text":"begin end;","new_text":"begin { ok } end;"}}');
+    Stub.Responses.Add('Ajuste aplicado em sample.pas.');
+    Check(Service.ExecuteToolRequest(airLightWork, 'nudge_test',
+      'Corrija sample.pas.', 'teste local sem rede', Response, ErrorText, False),
+      'Cobrança de ação prometida falhou: ' + ErrorText);
+    Check((Stub.Kinds.Count = 3) and
+      (Pos('action_nudge', Stub.Kinds[1]) > 0) and
+      (Pos('begin { ok } end;', LoadFixtureText(SourceFile)) > 0) and
+      (Response = 'Ajuste aplicado em sample.pas.'),
+      'Cobrança de ação prometida não forçou ReplaceInFile em JSON');
+    Release(Service, Stub);
+
+    { Fluxo roteado de conversa passa por Triagem para entender e separar tarefas. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add(
+      '{"intention":"implement","confidence":0.95,"entities":["sample.pas"],"summary":"Criar modulo e testes","needs_context":false,"question":""}');
+    Stub.Responses.Add(
+      '{"dividir":true,"motivo":"Exige modulo e testes","tarefas":["Criar modulo","Criar testes"]}');
+    Stub.Responses.Add('Plano pronto.');
+    Check(Service.SendRoutedAsync(aikConversation,
+      'PEDIDO DO USUÁRIO:'#10'Implemente um módulo de cálculo e testes.',
+      'teste local sem rede'),
+      'Fluxo roteado com Triagem não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Stub.Kinds.Count = 3) and
+      (Stub.Kinds[0] = 'triage_part') and
+      (Stub.Kinds[1] = 'split_decision') and
+      (Stub.Kinds[2] = 'answer') and
+      (Service.Session.Count >= 3) and
+      (Service.Session[0].Role = airTriage) and
+      (Service.Session[1].Role = airTriage) and
+      (Service.Session[2].Role = airLightWork) and
+      (Pos('DECISÃO DE PLANEJAMENTO', Stub.Prompts[2]) > 0) and
+      (Pos('PlanTasks', Stub.Prompts[2]) > 0) and
+      (Pos('Tarefas sugeridas pela Triagem: Criar modulo; Criar testes',
+        Stub.Prompts[2]) > 0),
+      'Triagem não conduziu entendimento e separação de tarefas no fluxo roteado');
+    Release(Service, Stub);
+
+    { Demanda direta de banco vai para airDatabase após Triagem. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add(
+      '{"intention":"database_query","confidence":0.94,"entities":["clientes"],"summary":"Criar tabela clientes no banco SQLite","needs_context":false,"question":""}');
+    Stub.Responses.Add(
+      '{"dividir":false,"motivo":"Ajuste único de banco"}');
+    Stub.Responses.Add('Tabela clientes criada.');
+    Check(Service.SendRoutedAsync(aikConversation,
+      'PEDIDO DO USUÁRIO:'#10'Crie a tabela clientes no banco de dados SQLite.',
+      'teste local sem rede'),
+      'Fluxo de banco não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Stub.Kinds.Count = 3) and
+      (Service.Session.Count >= 3) and
+      (Service.Session[0].Role = airTriage) and
+      (Service.Session[1].Role = airTriage) and
+      (Service.Session[2].Role = airDatabase),
+      'Demanda de banco não foi direcionada para airDatabase');
+    Release(Service, Stub);
+
+    { aikTaskExecution: só tarefa de banco vai para airDatabase; UI fica em airManagement. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('{"files":[]}');
+    Check(Service.SendRoutedAsync(aikTaskExecution,
+      '=== PROJETO ==='#10'Bancos de dados: tipo=sqlite'#10#10 +
+      '=== TAREFA A EXECUTAR ==='#10'Título: Criar tela de login'#10 +
+      'Descrição: Montar formulário de autenticação.',
+      'teste local sem rede'),
+      'Execução de tarefa UI não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Service.Session.Count = 1) and
+      (Service.Session[0].Role = airManagement),
+      'Tarefa de UI foi roteada indevidamente para fora de airManagement');
+    Release(Service, Stub);
+
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('{"files":[]}');
+    Check(Service.SendRoutedAsync(aikTaskExecution,
+      '=== PROJETO ==='#10'Bancos de dados: tipo=sqlite'#10#10 +
+      '=== TAREFA A EXECUTAR ==='#10'Título: Criar tabela clientes e migration SQL'#10 +
+      'Descrição: Gerar script schema.sql com CREATE TABLE clientes.',
+      'teste local sem rede'),
+      'Execução de tarefa de banco não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Service.Session.Count = 1) and
+      (Service.Session[0].Role = airDatabase),
+      'Tarefa de banco não foi direcionada para airDatabase');
+    Release(Service, Stub);
+
+    { Demanda direta de imagem/ícone vai para airImage após Triagem. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add(
+      '{"intention":"image_generation","confidence":0.95,"entities":["icone"],"summary":"Criar ícone do aplicativo","needs_context":false,"question":""}');
+    Stub.Responses.Add(
+      '{"dividir":false,"motivo":"Geração única de ícone"}');
+    Stub.Responses.Add('Imagem gerada com sucesso em: C:\tmp\icone.png');
+    Check(Service.SendRoutedAsync(aikConversation,
+      'PEDIDO DO USUÁRIO:'#10'Crie um ícone minimalista azul para o aplicativo.',
+      'teste local sem rede'),
+      'Fluxo de imagem não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Stub.Kinds.Count = 3) and
+      (Stub.Kinds[2] = 'image_generation') and
+      (Service.Session.Count >= 3) and
+      (Service.Session[0].Role = airTriage) and
+      (Service.Session[1].Role = airTriage) and
+      (Service.Session[2].Role = airImage),
+      'Demanda de imagem/ícone não foi direcionada para airImage');
+    Release(Service, Stub);
+
+    { aikTaskExecution: tarefa de imagem/ícone vai para airImage e gera contrato de arquivo. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('Imagem gerada com sucesso em: C:\tmp\app_icon.png');
+    Check(Service.SendRoutedAsync(aikTaskExecution,
+      '=== PROJETO ==='#10'Nome: MeuApp'#10#10 +
+      '=== TAREFA A EXECUTAR ==='#10'Título: Criar ícone do aplicativo'#10 +
+      'Descrição: Gerar ícone moderno em imgs/app.png.',
+      'teste local sem rede'),
+      'Execução de tarefa de imagem não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Service.Session.Count = 1) and
+      (Service.Session[0].Role = airImage) and
+      (Stub.Kinds[0] = 'task_execution_image') and
+      (Pos('"path":"imgs/app.png"', Service.Session[0].OutputSummary) > 0) and
+      (Pos('app_icon.png', Service.Session[0].OutputSummary) > 0),
+      'Tarefa de imagem/ícone não foi direcionada para airImage ou não gerou contrato JSON');
+    Release(Service, Stub);
+
+    { Demanda direta de filme/vídeo vai para airVideo após Triagem. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add(
+      '{"intention":"video_generation","confidence":0.95,"entities":["filme"],"summary":"Criar filme promocional","needs_context":false,"question":""}');
+    Stub.Responses.Add(
+      '{"dividir":false,"motivo":"Geração única de filme"}');
+    Stub.Responses.Add('Filme gerado com sucesso em: C:\tmp\promo.mp4');
+    Check(Service.SendRoutedAsync(aikConversation,
+      'PEDIDO DO USUÁRIO:'#10'Gere um filme curto de apresentação do aplicativo.',
+      'teste local sem rede'),
+      'Fluxo de filmes não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Stub.Kinds.Count = 3) and
+      (Stub.Kinds[2] = 'video_generation') and
+      (Service.Session.Count >= 3) and
+      (Service.Session[0].Role = airTriage) and
+      (Service.Session[1].Role = airTriage) and
+      (Service.Session[2].Role = airVideo),
+      'Demanda de filme/vídeo não foi direcionada para airVideo');
+    Release(Service, Stub);
+
+    { aikTaskExecution: tarefa de filme/vídeo vai para airVideo e gera contrato de arquivo. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('Filme gerado com sucesso em: C:\tmp\abertura.mp4');
+    Check(Service.SendRoutedAsync(aikTaskExecution,
+      '=== PROJETO ==='#10'Nome: MeuApp'#10#10 +
+      '=== TAREFA A EXECUTAR ==='#10'Título: Criar filme de abertura'#10 +
+      'Descrição: Manipular e gerar filme introdutório em videos/abertura.mp4.',
+      'teste local sem rede'),
+      'Execução de tarefa de filme não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Service.Session.Count = 1) and
+      (Service.Session[0].Role = airVideo) and
+      (Stub.Kinds[0] = 'task_execution_video') and
+      (Pos('"path":"videos/abertura.mp4"', Service.Session[0].OutputSummary) > 0) and
+      (Pos('abertura.mp4', Service.Session[0].OutputSummary) > 0),
+      'Tarefa de filme/vídeo não foi direcionada para airVideo ou não gerou contrato JSON');
+    Release(Service, Stub);
+
+    { Demanda direta de modelo 3D vai para air3DModel após Triagem. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add(
+      '{"intention":"model3d_generation","confidence":0.95,"entities":["modelo 3d"],"summary":"Criar modelo 3D de personagem","needs_context":false,"question":""}');
+    Stub.Responses.Add(
+      '{"dividir":false,"motivo":"Geração única de modelo 3D"}');
+    Stub.Responses.Add('Tarefa 3D enviada com sucesso (TaskId: task_3d_001).');
+    Check(Service.SendRoutedAsync(aikConversation,
+      'PEDIDO DO USUÁRIO:'#10'Crie um modelo 3D de um robô futurista.',
+      'teste local sem rede'),
+      'Fluxo de Modelos 3D não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Stub.Kinds.Count = 3) and
+      (Stub.Kinds[2] = 'model3d_generation') and
+      (Service.Session.Count >= 3) and
+      (Service.Session[0].Role = airTriage) and
+      (Service.Session[1].Role = airTriage) and
+      (Service.Session[2].Role = air3DModel),
+      'Demanda de modelo 3D não foi direcionada para air3DModel');
+    Release(Service, Stub);
+
+    { aikTaskExecution: tarefa de modelo 3D vai para air3DModel e gera contrato JSON. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('Tarefa 3D enviada com sucesso (TaskId: task_3d_999).');
+    Check(Service.SendRoutedAsync(aikTaskExecution,
+      '=== PROJETO ==='#10'Nome: MeuJogo'#10#10 +
+      '=== TAREFA A EXECUTAR ==='#10'Título: Criar modelo 3D da nave'#10 +
+      'Descrição: Gerar e manipular malha 3D em assets/nave.glb.',
+      'teste local sem rede'),
+      'Execução de tarefa 3D não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Service.Session.Count = 1) and
+      (Service.Session[0].Role = air3DModel) and
+      (Stub.Kinds[0] = 'task_execution_3d') and
+      (Pos('"path":"assets/nave.glb.tripo3d.json"', Service.Session[0].OutputSummary) > 0) and
+      (Pos('task_3d_999', Service.Session[0].OutputSummary) > 0),
+      'Tarefa de modelo 3D não foi direcionada para air3DModel ou não gerou contrato JSON');
+    Release(Service, Stub);
+
+    { aikTaskExecution: tarefa com falha anterior vai para airRecovery. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('{"files":[]}');
+    Check(Service.SendRoutedAsync(aikTaskExecution,
+      '=== PROJETO ==='#10'Nome: MeuApp'#10#10 +
+      '=== TAREFA A EXECUTAR ==='#10'Título: Implementar cálculo'#10 +
+      'ATENÇÃO, a tentativa anterior falhou: erro de compilação na linha 10.',
+      'teste local sem rede'),
+      'Execução de tarefa em recuperação não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Service.Session.Count = 1) and
+      (Service.Session[0].Role = airRecovery),
+      'Tarefa com falha anterior não foi direcionada para airRecovery');
+    Release(Service, Stub);
+
+    { Demanda no chat relatando erro pós-mudança vai para airRecovery. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add(
+      '{"intention":"bug_recovery","confidence":0.93,"entities":["compile"],"summary":"Erro após alteração","needs_context":false,"question":""}');
+    Stub.Responses.Add(
+      '{"dividir":false,"motivo":"Correção pontual de erro pós-alteração"}');
+    Stub.Responses.Add('Erro analisado e corrigido.');
+    Check(Service.SendRoutedAsync(aikConversation,
+      'PEDIDO DO USUÁRIO:'#10'A solução proposta não funcionou e deu erro depois da alteração.',
+      'teste local sem rede'),
+      'Fluxo de recuperação no chat não iniciou: ' + Service.LastError);
+    Service.WaitFor;
+    Check((Stub.Kinds.Count = 3) and
+      (Service.Session.Count >= 3) and
+      (Service.Session[0].Role = airTriage) and
+      (Service.Session[1].Role = airTriage) and
+      (Service.Session[2].Role = airRecovery),
+      'Demanda de erro pós-alteração não foi direcionada para airRecovery');
+    Release(Service, Stub);
+
+    { ExecuteWithTools: falha em Compile aciona airRecovery na continuação. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    Configure(Service, Stub);
+    Stub.Responses.Add('{"action":"Compile","parameters":{"rebuild":false}}');
+    Stub.Responses.Add('Diagnóstico de recuperação após falha de compilação.');
+    Check(Service.ExecuteToolRequest(airLightWork, 'recovery_tool_test',
+      'Compile o projeto.', 'teste local sem rede', Response, ErrorText, False),
+      'Fluxo de recuperação após falha de Compile falhou: ' + ErrorText);
+    Check((Service.Session.Count >= 3) and
+      (Service.Session[0].Role = airLightWork) and
+      (Service.Session[2].Role = airRecovery),
+      'Falha em Compile não acionou airRecovery na continuação');
+    Release(Service, Stub);
+
+    { IA principal avalia e classifica especialidade quando SetMain está configurado. }
+    Service := TMNoteAIService.Create;
+    Stub := TAIProfileStub.Create;
+    MainCfg := TSetMain.Create;
+    try
+      MainCfg.Provider := 0;
+      MainCfg.ModelOpenAI := 'gpt-4o-mini';
+      FSetMain := MainCfg;
+      Configure(Service, Stub);
+      Stub.Responses.Add(
+        '{"especialidade":"database","motivo":"Persistência de clientes pertence ao banco"}');
+      Stub.Responses.Add('{"files":[]}');
+      Check(Service.SendRoutedAsync(aikTaskExecution,
+        '=== PROJETO ==='#10'Nome: MeuApp'#10#10 +
+        '=== TAREFA A EXECUTAR ==='#10'Título: Otimizar persistência de clientes'#10 +
+        'Descrição: Melhorar camada de gravação de registros.',
+        'teste local sem rede'),
+        'Classificação pela IA principal não iniciou: ' + Service.LastError);
+      Service.WaitFor;
+      Check((Stub.Kinds.Count = 2) and
+        (Stub.Kinds[0] = 'classify_specialty') and
+        (Stub.Kinds[1] = 'task_execution') and
+        (Service.Session.Count = 2) and
+        (Service.Session[1].Role = airDatabase),
+        'IA principal não classificou a especialidade nem roteou para airDatabase');
+    finally
+      FSetMain := nil;
+      MainCfg.Free;
+      Release(Service, Stub);
+    end;
   finally
     Release(Service, Stub);
     RemoveFixtureTree(Root);

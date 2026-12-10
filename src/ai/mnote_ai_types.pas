@@ -10,10 +10,10 @@ uses
 
 type
   TMNoteAIRole = (airTriage, airLightWork, airRecovery, airArbiter,
-    airDatabase, airManagement, airImage);
+    airDatabase, airManagement, airImage, airVideo, air3DModel);
   TMNoteAIRequestKind = (aikClassify, aikExtract, aikSmallWork,
     aikDatabase, aikPlanning, aikArbitrate, aikConversation, aikImage,
-    aikTaskExecution);
+    aikVideo, aik3DModel, aikTaskExecution);
   TMNoteAIErrorClass = (aieNone, aiePermanent, aieTransient,
     aieInvalidContract, aieLowConfidence);
 
@@ -53,6 +53,7 @@ type
 function MNoteAIRoleName(ARole: TMNoteAIRole): string;
 function MNoteAIRoleID(ARole: TMNoteAIRole): string;
 function MNoteAIRoleFromID(const AValue: string; out ARole: TMNoteAIRole): Boolean;
+function MNoteAIRoleIsMedia(ARole: TMNoteAIRole): Boolean;
 function MNoteAIErrorClassName(AClass: TMNoteAIErrorClass): string;
 
 implementation
@@ -66,6 +67,8 @@ begin
     airArbiter: Result := 'Árbitro';
     airDatabase: Result := 'Banco';
     airImage: Result := 'Imagem';
+    airVideo: Result := 'Filmes';
+    air3DModel: Result := 'Modelos 3D';
   else
     Result := 'Gestão';
   end;
@@ -80,6 +83,8 @@ begin
     airArbiter: Result := 'arbiter';
     airDatabase: Result := 'database';
     airImage: Result := 'image';
+    airVideo: Result := 'video';
+    air3DModel: Result := 'model_3d';
   else
     Result := 'management';
   end;
@@ -97,6 +102,11 @@ begin
       ARole := Role;
       Exit(True);
     end;
+end;
+
+function MNoteAIRoleIsMedia(ARole: TMNoteAIRole): Boolean;
+begin
+  Result := ARole in [airImage, airVideo, air3DModel];
 end;
 
 function MNoteAIErrorClassName(AClass: TMNoteAIErrorClass): string;
@@ -153,7 +163,27 @@ begin
     airRecovery: begin InputBudget := 16000; OutputBudget := 3000; end;
     airArbiter: begin InputBudget := 8000; OutputBudget := 1000; end;
     airDatabase: begin InputBudget := 32000; OutputBudget := 4000; end;
-    airImage: begin InputBudget := 32000; OutputBudget := 4000; end;
+    airImage:
+      begin
+        InputBudget := 32000;
+        OutputBudget := 4000;
+        ModelName := 'gpt-image-2.6-flare';
+        Endpoint := 'https://api.openai.com/v1/images/generations';
+      end;
+    airVideo:
+      begin
+        InputBudget := 32000;
+        OutputBudget := 4000;
+        ModelName := 'sora-2';
+        Endpoint := 'https://api.openai.com/v1/videos';
+      end;
+    air3DModel:
+      begin
+        InputBudget := 32000;
+        OutputBudget := 4000;
+        ModelName := 'v3.1-20260211';
+        Endpoint := 'https://openapi.tripo3d.ai/v3';
+      end;
     { Gestão executa tarefas de projeto e devolve arquivos inteiros dentro
       de JSON: precisa de saída maior. }
     airManagement: begin InputBudget := 16000; OutputBudget := 8000; end;
