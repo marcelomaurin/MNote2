@@ -2,7 +2,7 @@
 
 MNote2 is a cross-platform text and code editor built with Lazarus/Free Pascal. It combines tabbed editing, script execution, database tooling, AI integration, document extraction, and auxiliary voice tools.
 
-Current source version: **2.86**.
+Current source version: **2.87**.
 
 ## Screenshots
 
@@ -122,7 +122,7 @@ MQuery2 works as the built-in SQL manager.
 ### Installation and distribution
 
 - Windows installer built with Inno Setup at instalador/MNote2.iss.
-- Windows installer version: 2.86 (`bin/win_MNote2_86.exe`).
+- Windows installer version: 2.87 (`bin/win_MNote2_87.exe`).
 - Copies MNote2.exe, DLLs, .dci files, .txt lists, .bat scripts, samples, and the default database.
 - Copies the default database to C:db.
 - Historical packages and binaries live under bin.
