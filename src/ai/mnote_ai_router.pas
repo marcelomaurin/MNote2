@@ -162,7 +162,15 @@ begin
         if Current <> '' then
         begin
           AParts.Add(Current);
-          Current := Lines[I];
+          Estimate := AEstimator.Estimate(Lines[I], ABudget);
+          if Estimate.TotalWithMargin > ABudget then
+          begin
+            AIndivisibleOverflow := True;
+            AParts.Add(Lines[I]);
+            Current := '';
+          end
+          else
+            Current := Lines[I];
         end
         else
         begin
@@ -266,6 +274,7 @@ begin
   begin AReason := 'A arbitragem deve conter somente JSON puro.'; Exit; end;
   Data := nil;
   try
+    try
     Data := GetJSON(AJSON);
     if not (Data is TJSONObject) then begin AReason := 'Objeto JSON esperado.'; Exit; end;
     Root := TJSONObject(Data);
@@ -278,10 +287,13 @@ begin
     begin AReason := 'O veredito precisa explicar a decisão.'; Exit; end;
     FArbitrationUsed := True;
     Result := True;
-  except
-    on E: Exception do AReason := E.Message;
+    except
+      on E: Exception do AReason := E.Message;
+    end;
+  finally
+    Data.Free;
   end;
-  Data.Free;
+
 end;
 
 end.
