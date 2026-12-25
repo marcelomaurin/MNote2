@@ -197,8 +197,12 @@ begin
   Text := LowerCase(AError);
   if Text = '' then Exit(aieNone);
   if (Pos('401', Text) > 0) or (Pos('403', Text) > 0) or
-    (Pos('auth', Text) > 0) or (Pos('token', Text) > 0) or
-    (Pos('api key', Text) > 0) or (Pos('model not found', Text) > 0) or
+    (Pos('invalid token', Text) > 0) or
+    (Pos('expired token', Text) > 0) or
+    (Pos('authentication', Text) > 0) or
+    (Pos('unauthorized', Text) > 0) or
+    (Pos('invalid api key', Text) > 0) or
+    (Pos('missing api key', Text) > 0) or (Pos('model not found', Text) > 0) or
     (Pos('modelo inexistente', Text) > 0) or
     (Pos('configura', Text) > 0) then Exit(aiePermanent);
   if (Pos('429', Text) > 0) or (Pos('timeout', Text) > 0) or
@@ -217,7 +221,7 @@ class function TMNoteAIRouter.StepFingerprint(ARole: TMNoteAIRole;
   const AInput: string; AErrorClass: TMNoteAIErrorClass): string;
 begin
   Result := MD5Print(MD5String(MNoteAIRoleID(ARole) + '|' +
-    LowerCase(Trim(AInput)) + '|' + MNoteAIErrorClassName(AErrorClass)));
+    Trim(AInput) + '|' + MNoteAIErrorClassName(AErrorClass)));
 end;
 
 function TMNoteAIRouter.RegisterFingerprint(const AFingerprint: string): Boolean;
