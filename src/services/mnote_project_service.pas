@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, mnote_service_base, mnote_git_read_service,
-  aiproject_core;
+  aiproject_core, mnote_task_execution_flow;
 
 type
   TMNoteProjectService = class(TMNoteServiceBase)
@@ -25,6 +25,8 @@ type
     function Save: Boolean;
     function SaveAs(const AFileName: string): Boolean;
     function ValidateDependencies(AErrors: TStrings): Boolean;
+    function OpenTaskFlow(const ATaskID: string; APlanOnly: Boolean;
+      out AFlow: TMNoteTaskExecutionFlow): Boolean;
     function CurrentGitHead(out AHead, AReason: string): Boolean;
     function ApplyTaskAction(const ATaskID, AActor: string;
       AAction: TAIProjectTaskAction; const AComment, AHeadToLink: string): Boolean;
@@ -148,6 +150,47 @@ begin
   Result := FStorage.SaveToFile(AFileName);
   if Result then FFileName := ExpandFileName(AFileName)
   else SetError(FStorage.LastError);
+end;
+
+function TMNoteProjectService.OpenTaskFlow(const ATaskID: string;
+  APlanOnly: Boolean; out AFlow: TMNoteTaskExecutionFlow): Boolean;
+var
+  Task: TJSONObject;
+  ID, EncodedID, Folder, StatePath: string;
+  I: Integer;
+begin
+  ClearError;
+  Result := False;
+  AFlow := nil;
+  try
+    Task := FTasks.GetTaskByID(ATaskID);
+    if Task = nil then
+      raise Exception.Create('Tarefa não encontrada.');
+    ID := Task.Get('id', '');
+    if (ID = '') or (Length(ID) > 100) then
+      raise Exception.Create('Identificador de tarefa inválido.');
+    if (FFileName = '') or (not FileExists(FFileName)) then
+      raise Exception.Create('Salve o projeto antes de executar tarefas.');
+    EncodedID := '';
+    for I := 1 to Length(ID) do
+      EncodedID := EncodedID + IntToHex(Ord(ID[I]), 2);
+    Folder := ExpandFileName(FFileName) + '.execution';
+    if not ForceDirectories(Folder) then
+      raise Exception.Create('Não foi possível criar a pasta de execução.');
+    if APlanOnly then EncodedID := EncodedID + '-plan';
+    StatePath := IncludeTrailingPathDelimiter(Folder) + EncodedID + '.json';
+    AFlow := TMNoteTaskExecutionFlow.Create(ID, APlanOnly);
+    if FileExists(StatePath) and (not AFlow.LoadStateFromFile(StatePath)) then
+      raise Exception.Create(AFlow.LastError);
+    AFlow.StateFile := StatePath;
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      FreeAndNil(AFlow);
+      SetError(E.Message);
+    end;
+  end;
 end;
 
 function TMNoteProjectService.CurrentGitHead(out AHead,
