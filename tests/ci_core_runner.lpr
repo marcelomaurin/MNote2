@@ -61,6 +61,20 @@ begin
     Check(DeleteFile(StateFile), 'Delete fixture failed');
     Check(not Restored.LoadStateFromFile(StateFile), 'Missing file accepted');
     Check(Restored.ExportState = Flow.ExportState, 'Failed load changed state');
+    Flow.StateFile := StateFile;
+    Check(Flow.RecordStep(tesTest, esCompleted, 'automatic test'),
+      'Automatic save failed: ' + Flow.LastError);
+    Check(Restored.LoadStateFromFile(StateFile) and
+      (Restored.ExportState = Flow.ExportState), 'Automatic save mismatch');
+    Snapshot := Flow.ExportState;
+    Flow.StateFile := IncludeTrailingPathDelimiter(StateFile) + 'invalid.json';
+    Check(not Flow.RecordStep(tesConclude, esCompleted, 'cannot save'),
+      'Unwritable destination accepted');
+    Check(Flow.ExportState = Snapshot, 'Failed automatic save changed state');
+    Flow.StateFile := StateFile;
+    Check(Flow.RecordStep(tesConclude, esCompleted, 'saved conclusion') and
+      Restored.LoadStateFromFile(StateFile) and Restored.IsReallyCompleted,
+      'Automatic conclusion not persisted');
   finally
     if StateFile <> '' then DeleteFile(StateFile);
     Restored.Free;
