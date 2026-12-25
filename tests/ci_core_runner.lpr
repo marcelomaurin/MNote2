@@ -4,7 +4,7 @@ program ci_core_runner;
 {$codepage utf8}
 
 uses
-  SysUtils, mnote_search_types, mnote_text_search_service,
+  Classes, SysUtils, mnote_ai_router, mnote_ai_types, mnote_search_types, mnote_text_search_service,
   mnote_token_estimator, mnote_token_usage, mnote_voice_command,
   mnote_unified_diff, mnote_completion_types, mnote_pascal_semantic_resolver,
   mnote_editor_theme, mnote_secret_store;
@@ -12,6 +12,40 @@ uses
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then raise Exception.Create(AMessage);
+end;
+
+procedure CheckAIRouter;
+var
+  Router: TMNoteAIRouter;
+  Estimator: TMNoteTokenEstimator;
+  Parts: TStringList;
+  Overflow: Boolean;
+  Verdict, Reason: string;
+begin
+  Router := TMNoteAIRouter.Create;
+  Estimator := TMNoteTokenEstimator.Create;
+  Parts := TStringList.Create;
+  try
+    Check(Router.ClassifyError('HTTP 429 token rate limit', False, False) =
+      aieTransient, '429 token rate limit');
+    Check(Router.StepFingerprint(airLightWork, 'ReadFile A.pas', aieNone) <>
+      Router.StepFingerprint(airLightWork, 'ReadFile a.pas', aieNone),
+      'Fingerprint case-sensitive');
+    Check(Router.SplitTriage('x'#10 + StringOfChar('X', 4096), 32,
+      Estimator, Parts, Overflow) and Overflow and (Parts.Count = 2) and
+      (Parts[1] = StringOfChar('X', 4096)), 'Split overflow');
+    Check(not Router.ValidateArbitration('{"desconhecido":"x"}',
+      Verdict, Reason), 'Invalid verdict');
+    Check(not Router.ValidateArbitration('{"executavel":null}',
+      Verdict, Reason), 'Null verdict');
+    Check(not Router.ArbitrationUsed, 'Invalid verdict consumed arbitration');
+    Check(Router.ValidateArbitration('{"executavel":"ok"}', Verdict, Reason),
+      'Valid verdict rejected');
+  finally
+    Parts.Free;
+    Estimator.Free;
+    Router.Free;
+  end;
 end;
 
 procedure CheckSecretStore;
@@ -171,6 +205,7 @@ begin
       ThemeService.Free;
     end;
     CheckSecretStore;
+    CheckAIRouter;
     WriteLn('OK: núcleo portátil compilado e validado em ',
       {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%});
     Halt(0);
