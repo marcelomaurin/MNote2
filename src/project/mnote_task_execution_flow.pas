@@ -43,6 +43,10 @@ type
 
 implementation
 
+{$IFDEF WINDOWS}
+uses Windows;
+{$ENDIF}
+
 constructor TMNoteTaskExecutionFlow.Create(const ATaskID: string;
   APlanOnly: Boolean);
 var
@@ -220,7 +224,13 @@ begin
     finally
       Stream.Free;
     end;
+    {$IFDEF WINDOWS}
+    if not MoveFileExW(PWideChar(UTF8Decode(TempName)),
+      PWideChar(UTF8Decode(AFileName)),
+      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+    {$ELSE}
     if not RenameFile(TempName, AFileName) then
+    {$ENDIF}
       raise Exception.Create('Não foi possível substituir o arquivo de estado.');
     TempName := '';
     Result := True;
