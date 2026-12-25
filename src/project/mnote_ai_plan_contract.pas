@@ -179,6 +179,14 @@ begin
   begin AError := 'ID e título da tarefa não podem ser vazios.'; Exit; end;
   if ATaskIDs.IndexOf(ID) >= 0 then
   begin AError := 'ID de tarefa duplicado: ' + ID; Exit; end;
+  if (ATask.Find('progress_percent').AsFloat < 0) or
+    (ATask.Find('progress_percent').AsFloat > 100) then
+  begin AError := 'progress_percent deve estar entre 0 e 100.'; Exit; end;
+  if ATask.Find('estimated_duration_days').AsFloat < 0 then
+  begin AError := 'Duração estimada não pode ser negativa.'; Exit; end;
+  for I := Low(HOUR_FIELDS) to High(HOUR_FIELDS) do
+    if Hours.Find(HOUR_FIELDS[I]).AsFloat < 0 then
+    begin AError := 'Estimativa negativa: ' + HOUR_FIELDS[I]; Exit; end;
   ATaskIDs.Add(ID);
   for I := 0 to 1 do
   begin
@@ -186,11 +194,11 @@ begin
     else Values := ATask.Arrays['exclusive_files'];
     for J := 0 to Values.Count - 1 do
     begin
-      PathValue := StringReplace(Values.Strings[J], '/', PathDelim,
-        [rfReplaceAll]);
+      PathValue := StringReplace(Values.Strings[J], '\', '/', [rfReplaceAll]);
+      PathValue := StringReplace(PathValue, '/', PathDelim, [rfReplaceAll]);
       if (PathValue <> '') and ((ExtractFileDrive(PathValue) <> '') or
-        (PathValue[1] = PathDelim) or (Pos('..' + PathDelim, PathValue) > 0) or
-        (PathValue = '..')) then
+        (PathValue[1] = PathDelim) or (Pos(':', PathValue) > 0) or
+        (Pos(PathDelim + '..' + PathDelim, PathDelim + PathValue + PathDelim) > 0)) then
       begin
         AError := 'Caminho inseguro na tarefa ' + ID + ': ' + Values.Strings[J];
         Exit;
