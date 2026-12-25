@@ -203,8 +203,8 @@ var
   TaskArray: TJSONArray;
   Task: TJSONObject;
   Errors: TStringList;
-  I: Integer;
-  ID: string;
+  I, Pass: Integer;
+  ID, WantedStatus: string;
 begin
   ClearError;
   Result := False;
@@ -220,19 +220,24 @@ begin
     Errors.Free;
   end;
   TaskArray := FTasks.Tasks;
-  for I := 0 to TaskArray.Count - 1 do
+  for Pass := 0 to 1 do
   begin
-    Task := TaskArray.Objects[I];
-    if not SameText(Task.Get('status', ''), 'confirmed') then Continue;
-    ID := Task.Get('id', '');
-    if (ID <> '') and CanStartTask(ID) then
+    if Pass = 0 then WantedStatus := 'in_progress'
+    else WantedStatus := 'confirmed';
+    for I := 0 to TaskArray.Count - 1 do
     begin
-      ATaskID := ID;
-      ClearError;
-      Exit(True);
+      Task := TaskArray.Objects[I];
+      if not SameText(Task.Get('status', ''), WantedStatus) then Continue;
+      ID := Task.Get('id', '');
+      if (ID <> '') and CanStartTask(ID) then
+      begin
+        ATaskID := ID;
+        ClearError;
+        Exit(True);
+      end;
     end;
   end;
-  SetError('Nenhuma tarefa confirmada com dependências concluídas.');
+  SetError('Nenhuma tarefa em andamento ou confirmada com dependências concluídas.');
 end;
 
 function TMNoteProjectService.OpenNextReadyFlow(out ATaskID: string;
