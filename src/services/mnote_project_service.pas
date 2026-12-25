@@ -25,6 +25,7 @@ type
     function Save: Boolean;
     function SaveAs(const AFileName: string): Boolean;
     function ValidateDependencies(AErrors: TStrings): Boolean;
+    function CanStartTask(const ATaskID: string): Boolean;
     function OpenTaskFlow(const ATaskID: string; APlanOnly: Boolean;
       out AFlow: TMNoteTaskExecutionFlow): Boolean;
     function CurrentGitHead(out AHead, AReason: string): Boolean;
@@ -152,6 +153,48 @@ begin
   else SetError(FStorage.LastError);
 end;
 
+function TMNoteProjectService.CanStartTask(const ATaskID: string): Boolean;
+var
+  Task, Dependency: TJSONObject;
+  Dependencies: TJSONArray;
+  Errors: TStringList;
+  I: Integer;
+begin
+  ClearError;
+  Result := False;
+  Task := FTasks.GetTaskByID(ATaskID);
+  if Task = nil then
+  begin
+    SetError('Tarefa não encontrada.');
+    Exit;
+  end;
+  Errors := TStringList.Create;
+  try
+    if not ValidateDependencies(Errors) then
+    begin
+      SetError(Trim(Errors.Text));
+      Exit;
+    end;
+  finally
+    Errors.Free;
+  end;
+  if Task.Find('dependencies') is TJSONArray then
+  begin
+    Dependencies := Task.Arrays['dependencies'];
+    for I := 0 to Dependencies.Count - 1 do
+    begin
+      Dependency := FTasks.GetTaskByID(Dependencies.Strings[I]);
+      if (Dependency = nil) or
+        (not SameText(Dependency.Get('status', ''), 'completed')) then
+      begin
+        SetError('Dependência não concluída: ' + Dependencies.Strings[I]);
+        Exit;
+      end;
+    end;
+  end;
+  Result := True;
+end;
+
 function TMNoteProjectService.OpenTaskFlow(const ATaskID: string;
   APlanOnly: Boolean; out AFlow: TMNoteTaskExecutionFlow): Boolean;
 var
@@ -220,6 +263,8 @@ function TMNoteProjectService.ApplyTaskAction(const ATaskID, AActor: string;
   AAction: TAIProjectTaskAction; const AComment, AHeadToLink: string): Boolean;
 begin
   ClearError;
+  if (AAction = taStartTask) and (not CanStartTask(ATaskID)) then
+    Exit(False);
   Result := FActions.ApplyAction(ATaskID, AActor, AAction, AComment);
   if not Result then
   begin
