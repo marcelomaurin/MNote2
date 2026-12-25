@@ -728,6 +728,26 @@ begin
   end;
 end;
 
+procedure CheckRejectedPlanField(const AField: string; AValue: TJSONData;
+  const AMessage: string);
+var
+  Fixture, Parsed, Task: TJSONObject;
+  ErrorText: string;
+begin
+  Fixture := TJSONObject(GetJSON(ValidPlanJSON));
+  Parsed := nil;
+  try
+    Task := Fixture.Arrays['tasks'].Objects[0];
+    Task.Delete(AField);
+    Task.Add(AField, AValue);
+    Check(not TMNoteAIPlanContract.ParsePlan(Fixture.AsJSON, Parsed,
+      ErrorText), AMessage);
+  finally
+    Parsed.Free;
+    Fixture.Free;
+  end;
+end;
+
 procedure TestAIPlanContract;
 var
   Project: TAIProject;
@@ -752,6 +772,22 @@ begin
     '{"objective":"x","scopes":[],"assumptions":[],"ambiguities":[],' +
     '"questions":[],"ready_to_plan":false}', Ready, Questions, ErrorText),
     'Entender ambíguo sem pergunta foi aceito');
+
+  CheckRejectedPlanField('progress_percent', TJSONIntegerNumber.Create(101),
+    'Progresso acima de 100 foi aceito');
+  CheckRejectedPlanField('progress_percent', TJSONIntegerNumber.Create(-1),
+    'Progresso negativo foi aceito');
+  CheckRejectedPlanField('estimated_duration_days', TJSONIntegerNumber.Create(-1),
+    'Duracao negativa foi aceita');
+  CheckRejectedPlanField('estimated_hours', TJSONObject.Create([
+    'intern', -1, 'junior', 1, 'mid_level', 1, 'senior', 1]),
+    'Horas negativas foram aceitas');
+  CheckRejectedPlanField('files_affected', TJSONArray.Create(['C:\temp\x.pas']),
+    'Caminho absoluto Windows foi aceito');
+  CheckRejectedPlanField('exclusive_files', TJSONArray.Create(['src/..']),
+    'Segmento pai final foi aceito');
+  CheckRejectedPlanField('files_affected', TJSONArray.Create(['..\x.pas']),
+    'Traversal Windows foi aceito');
 
   PlanJSON := ValidPlanJSON;
   Plan := nil;
