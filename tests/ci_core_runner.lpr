@@ -14,6 +14,53 @@ begin
   if not ACondition then raise Exception.Create(AMessage);
 end;
 
+type
+  TTaskHandlerFixture = class
+    Mode: Integer;
+    function RunStep(AStep: TMNoteTaskExecutionStep;
+      out AEvidence, AError: string): Boolean;
+  end;
+
+function TTaskHandlerFixture.RunStep(AStep: TMNoteTaskExecutionStep;
+  out AEvidence, AError: string): Boolean;
+begin
+  AEvidence := '';
+  AError := '';
+  if Mode = 2 then raise Exception.Create('fixture exception');
+  Result := Mode <> 1;
+  if Mode = 0 then AEvidence := 'fixture step ' + IntToStr(Ord(AStep));
+  if Mode = 1 then AError := 'fixture failure';
+end;
+
+procedure CheckTaskHandler;
+var
+  Flow: TMNoteTaskExecutionFlow;
+  Handler: TTaskHandlerFixture;
+  Step: TMNoteTaskExecutionStep;
+begin
+  Flow := TMNoteTaskExecutionFlow.Create('HANDLER', False);
+  Handler := TTaskHandlerFixture.Create;
+  try
+    Check(not Flow.ExecuteNextStep(nil), 'Missing handler accepted');
+    Handler.Mode := 1;
+    Check(not Flow.ExecuteNextStep(@Handler.RunStep) and
+      (Flow.State(tesPrepareContext).Status = esFailed), 'Failure not recorded');
+    Handler.Mode := 2;
+    Check(not Flow.ExecuteNextStep(@Handler.RunStep) and
+      (Flow.LastError = 'fixture exception'), 'Exception not recorded');
+    Handler.Mode := 3;
+    Check(not Flow.ExecuteNextStep(@Handler.RunStep), 'Empty evidence accepted');
+    Handler.Mode := 0;
+    for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+      Check(Flow.ExecuteNextStep(@Handler.RunStep), 'Handler step failed');
+    Check(Flow.IsReallyCompleted, 'Handler flow did not complete');
+    Check(not Flow.ExecuteNextStep(@Handler.RunStep), 'Completed flow reran');
+  finally
+    Handler.Free;
+    Flow.Free;
+  end;
+end;
+
 procedure CheckTaskFlow;
 var
   Flow, Restored: TMNoteTaskExecutionFlow;
@@ -284,6 +331,7 @@ begin
     CheckSecretStore;
     CheckAIRouter;
   CheckTaskFlow;
+  CheckTaskHandler;
     WriteLn('OK: núcleo portátil compilado e validado em ',
       {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%});
     Halt(0);
