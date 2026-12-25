@@ -7,11 +7,39 @@ uses
   Classes, SysUtils, mnote_ai_router, mnote_ai_types, mnote_search_types, mnote_text_search_service,
   mnote_token_estimator, mnote_token_usage, mnote_voice_command,
   mnote_unified_diff, mnote_completion_types, mnote_pascal_semantic_resolver,
-  mnote_editor_theme, mnote_secret_store;
+  mnote_editor_theme, mnote_secret_store, mnote_task_execution_flow;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then raise Exception.Create(AMessage);
+end;
+
+procedure CheckTaskFlow;
+var
+  Flow: TMNoteTaskExecutionFlow;
+  Step: TMNoteTaskExecutionStep;
+begin
+  Flow := TMNoteTaskExecutionFlow.Create('CI001', False);
+  try
+    for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+      Check(Flow.RecordStep(Step, esCompleted, 'evidence'), 'Initial step');
+    Check(Flow.IsReallyCompleted, 'Initial completion');
+    Check(Flow.RecordStep(tesApply, esCompleted, 'evidence') and
+      Flow.IsReallyCompleted, 'Identical evidence');
+    Check(Flow.RecordStep(tesApply, esCompleted, 'new evidence') and
+      (Flow.State(tesTest).Status = esPending) and
+      (Flow.State(tesTest).Evidence = '') and
+      (not Flow.IsReallyCompleted), 'Stale completion');
+    Check(not Flow.RecordStep(tesConclude, esCompleted, 'premature'),
+      'Conclusion without retest');
+    Check(Flow.RecordStep(tesTest, esCompleted, 'retest') and
+      Flow.RecordStep(tesConclude, esCompleted, 'done') and
+      Flow.IsReallyCompleted, 'Retest completion');
+    Check(Flow.RecordStep(tesApply, esFailed, 'failure') and
+      (not Flow.IsReallyCompleted), 'Failure invalidation');
+  finally
+    Flow.Free;
+  end;
 end;
 
 procedure CheckAIRouter;
@@ -206,6 +234,7 @@ begin
     end;
     CheckSecretStore;
     CheckAIRouter;
+  CheckTaskFlow;
     WriteLn('OK: núcleo portátil compilado e validado em ',
       {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%});
     Halt(0);
