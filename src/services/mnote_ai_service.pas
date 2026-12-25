@@ -2794,7 +2794,7 @@ end;
 function TMNoteAIService.DecideTaskSplit(const AInput, ATriageJSON: string;
   out AReason, ASuggestedTasks: string): Boolean;
 var
-  Request, Prompt, Response, CallError, Lower, TriageBlock, TaskText: string;
+  Request, Prompt, Response, CallError, TriageBlock, TaskText: string;
   SplitRole: TMNoteAIRole;
   Data, TasksData: TJSONData;
   Obj: TJSONObject;
@@ -2878,11 +2878,10 @@ begin
   finally
     Data.Free;
   end;
-  if (Data = nil) and (AReason = '') then
+  if Result and (ASuggestedTasks = '') then
   begin
-    Lower := LowerCase(Response);
-    Result := (Pos('"dividir"', Lower) > 0) and (Pos('true', Lower) > 0) and
-      (Pos('false', Lower) = 0);
+    Result := False;
+    AReason := 'Divisão sem tarefas válidas; seguindo sem dividir.';
   end;
   TraceAI(atlDecision, 'DecideTaskSplit',
     StrUtils.IfThen(Result, 'Pedido será dividido em tarefas', 'Pedido será feito direto'),
