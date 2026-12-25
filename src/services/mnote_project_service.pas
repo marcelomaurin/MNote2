@@ -27,6 +27,8 @@ type
     function ValidateDependencies(AErrors: TStrings): Boolean;
     function CanStartTask(const ATaskID: string): Boolean;
     function NextReadyTask(out ATaskID: string): Boolean;
+    function OpenNextReadyFlow(out ATaskID: string;
+      out AFlow: TMNoteTaskExecutionFlow): Boolean;
     function OpenTaskFlow(const ATaskID: string; APlanOnly: Boolean;
       out AFlow: TMNoteTaskExecutionFlow): Boolean;
     function CurrentGitHead(out AHead, AReason: string): Boolean;
@@ -231,6 +233,27 @@ begin
     end;
   end;
   SetError('Nenhuma tarefa confirmada com dependências concluídas.');
+end;
+
+function TMNoteProjectService.OpenNextReadyFlow(out ATaskID: string;
+  out AFlow: TMNoteTaskExecutionFlow): Boolean;
+begin
+  AFlow := nil;
+  Result := NextReadyTask(ATaskID);
+  if not Result then Exit;
+  Result := OpenTaskFlow(ATaskID, False, AFlow);
+  if not Result then
+  begin
+    ATaskID := '';
+    Exit;
+  end;
+  if AFlow.IsReallyCompleted then
+  begin
+    FreeAndNil(AFlow);
+    ATaskID := '';
+    SetError('Estado de execução concluído diverge do estado da tarefa. Revise antes de continuar.');
+    Result := False;
+  end;
 end;
 
 function TMNoteProjectService.OpenTaskFlow(const ATaskID: string;
