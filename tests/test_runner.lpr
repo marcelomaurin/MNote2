@@ -1418,6 +1418,21 @@ begin
     Check(Router.RegisterFingerprint(Router.TaskFingerprint('mesma tarefa')) and
       (not Router.RegisterFingerprint(Router.TaskFingerprint('mesma tarefa'))),
       'Detector de repetição lógica não bloqueou fingerprint repetido');
+    Check(Router.ClassifyError('HTTP 429 token rate limit', False, False) =
+      aieTransient, 'Limite temporario de tokens deve permitir retry');
+    Check(Router.StepFingerprint(airLightWork, 'ReadFile A.pas', aieNone) <>
+      Router.StepFingerprint(airLightWork, 'ReadFile a.pas', aieNone),
+      'Fingerprint de acao deve preservar maiusculas');
+    Check(Router.SplitTriage('x'#10 + StringOfChar('X', 4096), 32,
+      Estimator, Parts, Overflow) and Overflow and (Parts.Count = 2) and
+      (Parts[1] = StringOfChar('X', 4096)),
+      'Linha indivisivel apos fragmento curto deve sinalizar overflow');
+    Check(not Router.ValidateArbitration('{"desconhecido":"x"}',
+      Verdict, Reason), 'Veredito desconhecido deve ser recusado');
+    Check(not Router.ValidateArbitration('{"executavel":null}',
+      Verdict, Reason), 'Veredito nulo deve ser recusado');
+    Check(not Router.ArbitrationUsed,
+      'Contrato invalido nao deve consumir arbitragem');
     Check(Router.ValidateArbitration('{"executavel":"reorientar"}',
       Verdict, Reason) and (Verdict = 'executavel'),
       'Contrato válido de arbitragem foi recusado: ' + Reason);
