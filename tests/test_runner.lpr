@@ -1150,6 +1150,21 @@ begin
       RealFlow.RecordStep(tesConclude, esCompleted, 'tarefa finalizada') and
       RealFlow.IsReallyCompleted,
       'Fluxo real não percorreu todas as etapas com evidência');
+    Check(RealFlow.RecordStep(tesApply, esCompleted, 'hash aplicado') and
+      RealFlow.IsReallyCompleted, 'Registro identico invalidou conclusao');
+    Check(RealFlow.RecordStep(tesApply, esCompleted, 'novo hash') and
+      (RealFlow.State(tesTest).Status = esPending) and
+      (RealFlow.State(tesTest).Evidence = '') and
+      (RealFlow.State(tesConclude).Status = esPending) and
+      (not RealFlow.IsReallyCompleted),
+      'Nova aplicacao preservou testes ou conclusao antigos');
+    Check(not RealFlow.RecordStep(tesConclude, esCompleted, 'sem reteste'),
+      'Conclusao sem novo teste foi aceita');
+    Check(RealFlow.RecordStep(tesTest, esCompleted, 'novo teste ok') and
+      RealFlow.RecordStep(tesConclude, esCompleted, 'nova conclusao') and
+      RealFlow.IsReallyCompleted, 'Reteste nao recuperou conclusao');
+    Check(RealFlow.RecordStep(tesApply, esFailed, 'falha posterior') and
+      (not RealFlow.IsReallyCompleted), 'Falha preservou conclusao antiga');
   finally
     RealFlow.Free;
     PlanFlow.Free;
