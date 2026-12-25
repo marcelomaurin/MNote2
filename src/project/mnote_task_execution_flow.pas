@@ -75,6 +75,8 @@ end;
 
 function TMNoteTaskExecutionFlow.RecordStep(AStep: TMNoteTaskExecutionStep;
   AStatus: TMNoteExecutionStatus; const AEvidence: string): Boolean;
+var
+  Step: TMNoteTaskExecutionStep;
 begin
   FLastError := '';
   Result := False;
@@ -89,6 +91,14 @@ begin
     ((FStates[tesApply].Status <> esCompleted) or
      (FStates[tesTest].Status <> esCompleted)) then
   begin FLastError := 'Conclusão exige Apply e testes reais.'; Exit; end;
+  if (FStates[AStep].Status <> AStatus) or
+    (FStates[AStep].Evidence <> AEvidence) then
+    for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+      if Ord(Step) > Ord(AStep) then
+      begin
+        FStates[Step].Status := esPending;
+        FStates[Step].Evidence := '';
+      end;
   FStates[AStep].Status := AStatus;
   FStates[AStep].Evidence := AEvidence;
   Result := True;
