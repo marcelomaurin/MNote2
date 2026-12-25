@@ -6,7 +6,7 @@ unit mnote_task_execution_flow;
 interface
 
 uses
-  Classes, SysUtils;
+  Classes, SysUtils, fpjson, jsonparser;
 
 type
   TMNoteTaskExecutionStep = (tesPrepareContext, tesRequestSolution,
@@ -32,6 +32,8 @@ type
       AStatus: TMNoteExecutionStatus; const AEvidence: string): Boolean;
     function State(AStep: TMNoteTaskExecutionStep): TMNoteExecutionStepState;
     function IsReallyCompleted: Boolean;
+    function ExportState: string;
+    function RestoreState(const AJSON: string): Boolean;
     property TaskID: string read FTaskID;
     property PlanOnly: Boolean read FPlanOnly;
     property LastError: string read FLastError;
@@ -114,6 +116,85 @@ function TMNoteTaskExecutionFlow.IsReallyCompleted: Boolean;
 begin
   Result := (not FPlanOnly) and
     (FStates[tesConclude].Status = esCompleted);
+end;
+
+
+function TMNoteTaskExecutionFlow.ExportState: string;
+var
+  Root: TJSONObject;
+  Steps: TJSONArray;
+  Step: TMNoteTaskExecutionStep;
+begin
+  Root := TJSONObject.Create;
+  try
+    Root.Add('version', 1);
+    Root.Add('task_id', FTaskID);
+    Root.Add('plan_only', FPlanOnly);
+    Steps := TJSONArray.Create;
+    Root.Add('steps', Steps);
+    for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+      Steps.Add(TJSONObject.Create(['status', Ord(FStates[Step].Status),
+        'evidence', FStates[Step].Evidence]));
+    Result := Root.AsJSON;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TMNoteTaskExecutionFlow.RestoreState(const AJSON: string): Boolean;
+var
+  Data: TJSONData;
+  Root, Item: TJSONObject;
+  Steps: TJSONArray;
+  Candidate: TMNoteTaskExecutionFlow;
+  Step: TMNoteTaskExecutionStep;
+  Status: Integer;
+begin
+  Result := False;
+  FLastError := '';
+  Data := nil;
+  Candidate := nil;
+  try
+    try
+      Data := GetJSON(AJSON);
+      if not (Data is TJSONObject) then
+        raise Exception.Create('Estado deve ser um objeto.');
+      Root := TJSONObject(Data);
+      if (Root.Get('version', 0) <> 1) or
+        (Root.Get('task_id', '') <> FTaskID) or
+        (Root.Get('plan_only', not FPlanOnly) <> FPlanOnly) then
+        raise Exception.Create('Estado incompatível com a tarefa.');
+      Steps := Root.Arrays['steps'];
+      if Steps.Count <> Ord(High(TMNoteTaskExecutionStep)) + 1 then
+        raise Exception.Create('Quantidade de etapas inválida.');
+      Candidate := TMNoteTaskExecutionFlow.Create(FTaskID, FPlanOnly);
+      for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+      begin
+        Item := Steps.Objects[Ord(Step)];
+        Status := Item.Get('status', -1);
+        if (Status < Ord(Low(TMNoteExecutionStatus))) or
+          (Status > Ord(High(TMNoteExecutionStatus))) then
+          raise Exception.Create('Estado de etapa inválido.');
+        if Status = Ord(esPending) then
+        begin
+          if Item.Get('evidence', '') <> '' then
+            raise Exception.Create('Etapa pendente contém evidência.');
+          Continue;
+        end;
+        if not Candidate.RecordStep(Step, TMNoteExecutionStatus(Status),
+          Item.Get('evidence', '')) then
+          raise Exception.Create(Candidate.LastError);
+      end;
+      for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+        FStates[Step] := Candidate.FStates[Step];
+      Result := True;
+    except
+      on E: Exception do FLastError := E.Message;
+    end;
+  finally
+    Candidate.Free;
+    Data.Free;
+  end;
 end;
 
 end.
