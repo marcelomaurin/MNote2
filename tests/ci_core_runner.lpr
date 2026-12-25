@@ -17,12 +17,14 @@ end;
 procedure CheckTaskFlow;
 var
   Flow, Restored: TMNoteTaskExecutionFlow;
-  Snapshot: string;
+  Snapshot, StateFile: string;
   Step: TMNoteTaskExecutionStep;
 begin
   Flow := TMNoteTaskExecutionFlow.Create('CI001', False);
   Restored := TMNoteTaskExecutionFlow.Create('CI001', False);
+  StateFile := '';
   try
+    StateFile := GetTempFileName(GetTempDir(False), 'mnt');
     for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
       Check(Flow.RecordStep(Step, esCompleted, 'evidence'), 'Initial step');
     Check(Flow.IsReallyCompleted, 'Initial completion');
@@ -49,7 +51,18 @@ begin
     Check(not Restored.RestoreState(StringReplace(Snapshot, 'CI001',
       'OTHER', [])), 'Foreign task snapshot accepted');
     Check(Restored.ExportState = Snapshot, 'Foreign restore modified state');
+    Check(Flow.SaveStateToFile(StateFile), 'Save failed: ' + Flow.LastError);
+    Check(Restored.LoadStateFromFile(StateFile), 'Load failed: ' + Restored.LastError);
+    Check(Restored.ExportState = Snapshot, 'Disk roundtrip mismatch');
+    Check(Flow.RecordStep(tesApply, esCompleted, 'second apply'), 'Second apply');
+    Check(Flow.SaveStateToFile(StateFile), 'Overwrite failed: ' + Flow.LastError);
+    Check(Restored.LoadStateFromFile(StateFile), 'Reload failed: ' + Restored.LastError);
+    Check(Restored.ExportState = Flow.ExportState, 'Overwrite mismatch');
+    Check(DeleteFile(StateFile), 'Delete fixture failed');
+    Check(not Restored.LoadStateFromFile(StateFile), 'Missing file accepted');
+    Check(Restored.ExportState = Flow.ExportState, 'Failed load changed state');
   finally
+    if StateFile <> '' then DeleteFile(StateFile);
     Restored.Free;
     Flow.Free;
   end;
