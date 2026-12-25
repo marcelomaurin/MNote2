@@ -26,6 +26,7 @@ type
     function SaveAs(const AFileName: string): Boolean;
     function ValidateDependencies(AErrors: TStrings): Boolean;
     function CanStartTask(const ATaskID: string): Boolean;
+    function NextReadyTask(out ATaskID: string): Boolean;
     function OpenTaskFlow(const ATaskID: string; APlanOnly: Boolean;
       out AFlow: TMNoteTaskExecutionFlow): Boolean;
     function CurrentGitHead(out AHead, AReason: string): Boolean;
@@ -193,6 +194,43 @@ begin
     end;
   end;
   Result := True;
+end;
+
+function TMNoteProjectService.NextReadyTask(out ATaskID: string): Boolean;
+var
+  TaskArray: TJSONArray;
+  Task: TJSONObject;
+  Errors: TStringList;
+  I: Integer;
+  ID: string;
+begin
+  ClearError;
+  Result := False;
+  ATaskID := '';
+  Errors := TStringList.Create;
+  try
+    if not ValidateDependencies(Errors) then
+    begin
+      SetError(Trim(Errors.Text));
+      Exit;
+    end;
+  finally
+    Errors.Free;
+  end;
+  TaskArray := FTasks.Tasks;
+  for I := 0 to TaskArray.Count - 1 do
+  begin
+    Task := TaskArray.Objects[I];
+    if not SameText(Task.Get('status', ''), 'confirmed') then Continue;
+    ID := Task.Get('id', '');
+    if (ID <> '') and CanStartTask(ID) then
+    begin
+      ATaskID := ID;
+      ClearError;
+      Exit(True);
+    end;
+  end;
+  SetError('Nenhuma tarefa confirmada com dependências concluídas.');
 end;
 
 function TMNoteProjectService.OpenTaskFlow(const ATaskID: string;
