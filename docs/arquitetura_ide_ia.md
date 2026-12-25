@@ -12,6 +12,40 @@ objeto JSON estrito — puro ou dentro de uma única cerca `json` — validado p
 catálogo e pela matriz de permissões. Mudanças de fonte continuam no fluxo
 separado de Changes, com diff, confirmação, gravação atômica e rollback.
 
+## Perfis de IA (2.87)
+
+O enum TMNoteAIRole, em src/ai/mnote_ai_types.pas, define nove perfis:
+
+| Identificador | Responsabilidade |
+|---|---|
+| management | Planejamento e execução de tarefas |
+| triage | Classificação e extração |
+| light_work | Trabalho leve e ações contextuais |
+| recovery | Recuperação de falhas |
+| arbiter | Arbitragem de impasses |
+| database | Banco de dados |
+| image | Imagem e visão |
+| video | Filmes |
+| model_3d | Modelagem 3D |
+
+Os perfis textuais usam TCHATGPT; os de mídia possuem clientes específicos
+(TAIUnifiedImage, TAIUnifiedVideo e TAITripo3DClient). O catálogo de modelos
+não garante disponibilidade nos provedores. A existência dos clientes não
+comprova execução ponta a ponta. Cada perfil possui orçamento, timeout e
+configuração próprios.
+
+O roteador determinístico está em src/ai/mnote_ai_router.pas. Os limites
+padrão desse objeto são 16 chamadas, 80.000 tokens estimados e 30 minutos;
+a configuração do serviço pode alterar os limites efetivos. Uma arbitragem
+válida por sessão é permitida. Contratos inválidos não consomem essa cota.
+
+As regressões de divisão de texto, classificação de erros, fingerprint de
+ações e arbitragem foram adicionadas ao runner portátil e ao runner desktop.
+A execução dos novos testes ainda deve ser confirmada no CI.
+
+Consulte [a auditoria dos agentes](auditoria_agentes_2_87.md) para riscos e
+critérios de aceite.
+
 ## Caminho das ações contextuais
 
 1. `StartCodeAction`, em `src/main.pas`, captura a seleção ou o buffer inteiro e
