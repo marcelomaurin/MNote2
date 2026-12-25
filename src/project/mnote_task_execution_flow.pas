@@ -24,6 +24,7 @@ type
     FPlanOnly: Boolean;
     FStates: array[TMNoteTaskExecutionStep] of TMNoteExecutionStepState;
     FLastError: string;
+    FStateFile: string;
     function PreviousReady(AStep: TMNoteTaskExecutionStep): Boolean;
   public
     constructor Create(const ATaskID: string; APlanOnly: Boolean);
@@ -36,6 +37,7 @@ type
     function SaveStateToFile(const AFileName: string): Boolean;
     function LoadStateFromFile(const AFileName: string): Boolean;
     function RestoreState(const AJSON: string): Boolean;
+    property StateFile: string read FStateFile write FStateFile;
     property TaskID: string read FTaskID;
     property PlanOnly: Boolean read FPlanOnly;
     property LastError: string read FLastError;
@@ -85,6 +87,7 @@ function TMNoteTaskExecutionFlow.RecordStep(AStep: TMNoteTaskExecutionStep;
   AStatus: TMNoteExecutionStatus; const AEvidence: string): Boolean;
 var
   Step: TMNoteTaskExecutionStep;
+  PreviousStates: array[TMNoteTaskExecutionStep] of TMNoteExecutionStepState;
 begin
   FLastError := '';
   Result := False;
@@ -99,6 +102,8 @@ begin
     ((FStates[tesApply].Status <> esCompleted) or
      (FStates[tesTest].Status <> esCompleted)) then
   begin FLastError := 'Conclusão exige Apply e testes reais.'; Exit; end;
+  for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+    PreviousStates[Step] := FStates[Step];
   if (FStates[AStep].Status <> AStatus) or
     (FStates[AStep].Evidence <> AEvidence) then
     for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
@@ -109,6 +114,12 @@ begin
       end;
   FStates[AStep].Status := AStatus;
   FStates[AStep].Evidence := AEvidence;
+  if (FStateFile <> '') and (not SaveStateToFile(FStateFile)) then
+  begin
+    for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+      FStates[Step] := PreviousStates[Step];
+    Exit;
+  end;
   Result := True;
 end;
 
