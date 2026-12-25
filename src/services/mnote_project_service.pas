@@ -26,6 +26,8 @@ type
     function SaveAs(const AFileName: string): Boolean;
     function ValidateDependencies(AErrors: TStrings): Boolean;
     function CanStartTask(const ATaskID: string): Boolean;
+    function FinishVerifiedTask(const ATaskID, AActor, AComment: string;
+      AFlow: TMNoteTaskExecutionFlow): Boolean;
     function NextReadyTask(out ATaskID: string): Boolean;
     function OpenNextReadyFlow(out ATaskID: string;
       out AFlow: TMNoteTaskExecutionFlow): Boolean;
@@ -154,6 +156,39 @@ begin
   Result := FStorage.SaveToFile(AFileName);
   if Result then FFileName := ExpandFileName(AFileName)
   else SetError(FStorage.LastError);
+end;
+
+function TMNoteProjectService.FinishVerifiedTask(const ATaskID, AActor,
+  AComment: string; AFlow: TMNoteTaskExecutionFlow): Boolean;
+var
+  Task: TJSONObject;
+  StoredFlow: TMNoteTaskExecutionFlow;
+begin
+  ClearError;
+  Result := False;
+  Task := FTasks.GetTaskByID(ATaskID);
+  if (Task = nil) or (AFlow = nil) then
+  begin
+    SetError('Tarefa ou fluxo inexistente.');
+    Exit;
+  end;
+  if not AFlow.IsReallyCompleted then
+  begin
+    SetError('A execução precisa de aplicação, testes e conclusão registrados.');
+    Exit;
+  end;
+  if not OpenTaskFlow(ATaskID, False, StoredFlow) then Exit;
+  try
+    if (not StoredFlow.IsReallyCompleted) or
+      (StoredFlow.ExportState <> AFlow.ExportState) then
+    begin
+      SetError('O estado persistido não confirma a conclusão desta tarefa.');
+      Exit;
+    end;
+  finally
+    StoredFlow.Free;
+  end;
+  Result := ApplyTaskAction(ATaskID, AActor, taFinishTask, AComment, '');
 end;
 
 function TMNoteProjectService.CanStartTask(const ATaskID: string): Boolean;
