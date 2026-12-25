@@ -584,9 +584,12 @@ begin
     Check(Service.ApplyTaskAction('T002', 'tester', taConfirmTask, '', '') and
       Service.NextReadyTask(NextID) and (NextID = 'T002'),
       'Fila nao selecionou predecessora confirmada');
-    Check(Service.ApplyTaskAction('T002', 'tester', taStartTask, '', '') and
-      Service.ApplyTaskAction('T002', 'tester', taFinishTask, 'evidencia', ''),
-      'Execucao da predecessora falhou');
+    Check(Service.ApplyTaskAction('T002', 'tester', taStartTask, '', ''),
+      'Inicio da predecessora falhou');
+    Check(Service.NextReadyTask(NextID) and (NextID = 'T002'),
+      'Fila nao recuperou tarefa em andamento');
+    Check(Service.ApplyTaskAction('T002', 'tester', taFinishTask, 'evidencia', ''),
+      'Conclusao da predecessora falhou');
     Check(Service.NextReadyTask(NextID) and (NextID = 'T001') and
       Service.ApplyTaskAction('T001', 'tester', taStartTask, '', '') and
       Service.ApplyTaskAction('T001', 'tester', taFinishTask, 'evidência', ''),
