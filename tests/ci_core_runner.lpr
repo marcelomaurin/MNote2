@@ -25,9 +25,12 @@ begin
   StateFile := '';
   try
     StateFile := GetTempFileName(GetTempDir(False), 'mnt');
+    Check(Flow.NextPendingStep(Step) and (Step = tesPrepareContext),
+      'New flow must prepare context');
     for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
       Check(Flow.RecordStep(Step, esCompleted, 'evidence'), 'Initial step');
     Check(Flow.IsReallyCompleted, 'Initial completion');
+    Check(not Flow.NextPendingStep(Step), 'Completed flow returned a step');
     Check(Flow.RecordStep(tesApply, esCompleted, 'evidence') and
       Flow.IsReallyCompleted, 'Identical evidence');
     Check(Flow.RecordStep(tesApply, esCompleted, 'new evidence') and
@@ -41,11 +44,15 @@ begin
       Flow.IsReallyCompleted, 'Retest completion');
     Check(Flow.RecordStep(tesApply, esFailed, 'failure') and
       (not Flow.IsReallyCompleted), 'Failure invalidation');
+    Check(Flow.NextPendingStep(Step) and (Step = tesApply),
+      'Failed apply must be retried first');
     Snapshot := Flow.ExportState;
     Check(Restored.RestoreState(Snapshot), 'Restore failed: ' + Restored.LastError);
     Check((Restored.State(tesApply).Status = esFailed) and
       (Restored.State(tesApply).Evidence = 'failure') and
       (Restored.State(tesTest).Status = esPending), 'Restore lost evidence');
+    Check(Restored.NextPendingStep(Step) and (Step = tesApply),
+      'Restored flow must resume failed apply');
     Check(not Restored.RestoreState('{invalid'), 'Malformed snapshot accepted');
     Check(Restored.ExportState = Snapshot, 'Invalid restore modified state');
     Check(not Restored.RestoreState(StringReplace(Snapshot, 'CI001',
@@ -55,6 +62,8 @@ begin
     Check(Restored.LoadStateFromFile(StateFile), 'Load failed: ' + Restored.LastError);
     Check(Restored.ExportState = Snapshot, 'Disk roundtrip mismatch');
     Check(Flow.RecordStep(tesApply, esCompleted, 'second apply'), 'Second apply');
+    Check(Flow.NextPendingStep(Step) and (Step = tesTest),
+      'Retried apply must advance to tests');
     Check(Flow.SaveStateToFile(StateFile), 'Overwrite failed: ' + Flow.LastError);
     Check(Restored.LoadStateFromFile(StateFile), 'Reload failed: ' + Restored.LastError);
     Check(Restored.ExportState = Flow.ExportState, 'Overwrite mismatch');
