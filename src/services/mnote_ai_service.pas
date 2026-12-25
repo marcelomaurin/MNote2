@@ -2870,7 +2870,10 @@ begin
         end;
       end;
     except
-      Data := nil;
+      FreeAndNil(Data);
+      Result := False;
+      AReason := '';
+      ASuggestedTasks := '';
     end;
   finally
     Data.Free;
