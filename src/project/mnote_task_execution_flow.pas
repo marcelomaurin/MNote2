@@ -18,6 +18,9 @@ type
     Evidence: string;
   end;
 
+  TMNoteExecutionHandler = function(AStep: TMNoteTaskExecutionStep;
+    out AEvidence, AError: string): Boolean of object;
+
   TMNoteTaskExecutionFlow = class
   private
     FTaskID: string;
@@ -34,6 +37,7 @@ type
     function State(AStep: TMNoteTaskExecutionStep): TMNoteExecutionStepState;
     function IsReallyCompleted: Boolean;
     function NextPendingStep(out AStep: TMNoteTaskExecutionStep): Boolean;
+    function ExecuteNextStep(AHandler: TMNoteExecutionHandler): Boolean;
     function ExportState: string;
     function SaveStateToFile(const AFileName: string): Boolean;
     function LoadStateFromFile(const AFileName: string): Boolean;
@@ -144,6 +148,44 @@ begin
       AStep := Step;
       Exit(PreviousReady(Step));
     end;
+end;
+
+function TMNoteTaskExecutionFlow.ExecuteNextStep(
+  AHandler: TMNoteExecutionHandler): Boolean;
+var
+  Step: TMNoteTaskExecutionStep;
+  Evidence, ErrorText: string;
+  Success: Boolean;
+begin
+  Result := False;
+  FLastError := '';
+  if not Assigned(AHandler) then
+  begin
+    FLastError := 'Executor de etapa não configurado.';
+    Exit;
+  end;
+  if not NextPendingStep(Step) then
+  begin
+    FLastError := 'Nenhuma etapa disponível para execução.';
+    Exit;
+  end;
+  Evidence := '';
+  ErrorText := '';
+  try
+    Success := AHandler(Step, Evidence, ErrorText);
+  except
+    on E: Exception do
+    begin
+      Success := False;
+      ErrorText := E.Message;
+    end;
+  end;
+  if Success and (Trim(Evidence) <> '') then
+    Exit(RecordStep(Step, esCompleted, Evidence));
+  if Trim(ErrorText) = '' then
+    ErrorText := 'Etapa sem evidência de sucesso.';
+  if RecordStep(Step, esFailed, ErrorText) then
+    FLastError := ErrorText;
 end;
 
 function TMNoteTaskExecutionFlow.IsReallyCompleted: Boolean;
