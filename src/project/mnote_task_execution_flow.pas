@@ -33,6 +33,7 @@ type
       AStatus: TMNoteExecutionStatus; const AEvidence: string): Boolean;
     function State(AStep: TMNoteTaskExecutionStep): TMNoteExecutionStepState;
     function IsReallyCompleted: Boolean;
+    function NextPendingStep(out AStep: TMNoteTaskExecutionStep): Boolean;
     function ExportState: string;
     function SaveStateToFile(const AFileName: string): Boolean;
     function LoadStateFromFile(const AFileName: string): Boolean;
@@ -127,6 +128,22 @@ function TMNoteTaskExecutionFlow.State(
   AStep: TMNoteTaskExecutionStep): TMNoteExecutionStepState;
 begin
   Result := FStates[AStep];
+end;
+
+function TMNoteTaskExecutionFlow.NextPendingStep(
+  out AStep: TMNoteTaskExecutionStep): Boolean;
+var
+  Step: TMNoteTaskExecutionStep;
+begin
+  Result := False;
+  AStep := Low(TMNoteTaskExecutionStep);
+  if FPlanOnly or IsReallyCompleted then Exit;
+  for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
+    if FStates[Step].Status in [esPending, esFailed] then
+    begin
+      AStep := Step;
+      Exit(PreviousReady(Step));
+    end;
 end;
 
 function TMNoteTaskExecutionFlow.IsReallyCompleted: Boolean;
