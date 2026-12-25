@@ -33,6 +33,8 @@ type
     function State(AStep: TMNoteTaskExecutionStep): TMNoteExecutionStepState;
     function IsReallyCompleted: Boolean;
     function ExportState: string;
+    function SaveStateToFile(const AFileName: string): Boolean;
+    function LoadStateFromFile(const AFileName: string): Boolean;
     function RestoreState(const AJSON: string): Boolean;
     property TaskID: string read FTaskID;
     property PlanOnly: Boolean read FPlanOnly;
@@ -194,6 +196,61 @@ begin
   finally
     Candidate.Free;
     Data.Free;
+  end;
+end;
+
+function TMNoteTaskExecutionFlow.SaveStateToFile(const AFileName: string): Boolean;
+var
+  Stream: TFileStream;
+  Payload: string;
+  TempName: string;
+begin
+  Result := False;
+  FLastError := '';
+  TempName := '';
+  try
+    if Trim(AFileName) = '' then
+      raise Exception.Create('Arquivo de estado não informado.');
+    TempName := GetTempFileName(ExtractFileDir(ExpandFileName(AFileName)), 'mnt');
+    Payload := ExportState;
+    Stream := TFileStream.Create(TempName, fmCreate);
+    try
+      if Length(Payload) > 0 then
+        Stream.WriteBuffer(Payload[1], Length(Payload));
+    finally
+      Stream.Free;
+    end;
+    if not RenameFile(TempName, AFileName) then
+      raise Exception.Create('Não foi possível substituir o arquivo de estado.');
+    TempName := '';
+    Result := True;
+  except
+    on E: Exception do FLastError := E.Message;
+  end;
+  if TempName <> '' then DeleteFile(TempName);
+end;
+
+function TMNoteTaskExecutionFlow.LoadStateFromFile(const AFileName: string): Boolean;
+var
+  Stream: TFileStream;
+  Payload: string;
+begin
+  Result := False;
+  FLastError := '';
+  try
+    Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+    try
+      if Stream.Size > 16 * 1024 * 1024 then
+        raise Exception.Create('Arquivo de estado excede o limite de 16 MB.');
+      SetLength(Payload, Stream.Size);
+      if Length(Payload) > 0 then
+        Stream.ReadBuffer(Payload[1], Length(Payload));
+    finally
+      Stream.Free;
+    end;
+    Result := RestoreState(Payload);
+  except
+    on E: Exception do FLastError := E.Message;
   end;
 end;
 
