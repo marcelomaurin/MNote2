@@ -107,18 +107,41 @@ jobs:
 
   main-project-build:
     name: Main project build (informativo)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Lazarus and Free Pascal
-        uses: gcarreno/setup-lazarus@v3.4.1
+      - name: Install Free Pascal and GTK2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fpc libgtk2.0-dev libsqlite3-dev libpq-dev git
+          printf '#INCLUDE /etc/fpc.cfg\n-dWITH_GTK2_IM\n' > ~/.fpc.cfg
+
+      - name: Cache Lazarus
+        id: cache-lazarus
+        uses: actions/cache@v4
         with:
-          lazarus-version: "4.4"
-          with-cache: false
+          path: ~/lazarus
+          key: lazarus-lazarus_4_4-ubuntu-22.04-gtk2im-v2
+
+      - name: Build lazbuild
+        if: steps.cache-lazarus.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch lazarus_4_4 https://gitlab.com/freepascal.org/lazarus/lazarus.git ~/lazarus
+          make -C ~/lazarus lazbuild
+
+      - name: Fetch package dependencies
+        run: python3 scripts/ci_fetch_deps.py ~/lazarus "$RUNNER_TEMP/deps"
+
+      - name: Register packages
+        run: |
+          LAZ=~/lazarus
+          while IFS= read -r lpk; do
+            [ -n "$lpk" ] || continue
+            "$LAZ/lazbuild" --lazarusdir="$LAZ" --add-package-link "$lpk"
+          done < "$RUNNER_TEMP/deps/packages.txt"
 
       - name: Build src/MNote2.lpi
-        shell: bash
-        run: lazbuild -B src/MNote2.lpi
+        run: ~/lazarus/lazbuild -B --lazarusdir="$HOME/lazarus" --ws=gtk2 src/MNote2.lpi
