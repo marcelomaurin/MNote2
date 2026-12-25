@@ -542,7 +542,7 @@ var
   Service, Loaded: TMNoteProjectService;
   TaskOne, TaskTwo: TJSONObject;
   Errors: TStringList;
-  FixtureRoot, ProjectFile, ExportFile, Markdown: string;
+  FixtureRoot, ProjectFile, ExportFile, Markdown, NextID: string;
 begin
   FixtureRoot := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'project_fixture';
@@ -576,15 +576,27 @@ begin
     TaskTwo.Arrays['dependencies'].Clear;
     Check(Service.ValidateDependencies(Errors),
       'Dependências válidas foram recusadas');
-    Check(Service.Actions.ApplyAction('T001', 'tester', taConfirmTask,
-      'confirmada') and Service.Actions.ApplyAction('T001', 'tester',
-      taStartTask, '') and Service.Actions.ApplyAction('T001', 'tester',
-      taFinishTask, 'evidência'), 'Fluxo real de ações da tarefa falhou');
+    Check(Service.ApplyTaskAction('T001', 'tester', taConfirmTask,
+      'confirmada', ''), 'Confirmacao T001 falhou');
+    Check(not Service.CanStartTask('T001') and
+      not Service.ApplyTaskAction('T001', 'tester', taStartTask, '', ''),
+      'Dependencia pendente nao bloqueou inicio');
+    Check(Service.ApplyTaskAction('T002', 'tester', taConfirmTask, '', '') and
+      Service.NextReadyTask(NextID) and (NextID = 'T002'),
+      'Fila nao selecionou predecessora confirmada');
+    Check(Service.ApplyTaskAction('T002', 'tester', taStartTask, '', '') and
+      Service.ApplyTaskAction('T002', 'tester', taFinishTask, 'evidencia', ''),
+      'Execucao da predecessora falhou');
+    Check(Service.NextReadyTask(NextID) and (NextID = 'T001') and
+      Service.ApplyTaskAction('T001', 'tester', taStartTask, '', '') and
+      Service.ApplyTaskAction('T001', 'tester', taFinishTask, 'evidência', ''),
+      'Fluxo real de ações da tarefa falhou');
+    Check(not Service.NextReadyTask(NextID), 'Fila concluida retornou tarefa');
     Check((TaskOne.Get('status', '') = 'completed') and
       (TaskOne.Get('progress_percent', 0) = 100) and
-      (Service.Project.ProjectData.Arrays['task_actions'].Count = 3),
+      (Service.Project.ProjectData.Arrays['task_actions'].Count = 6),
       'Ação não registrou estados anterior/novo e progresso');
-    Check(not Service.Actions.ApplyAction('T002', 'tester', taFinishTask, ''),
+    Check(not Service.Actions.ApplyAction('T002', 'tester', taStartTask, ''),
       'Transição inválida de tarefa foi aceita');
     JSONSetString(TaskOne, 'acceptance_criteria', 'Todos os testes passam.');
     TaskOne.Arrays['files_affected'].Add('src/main.pas');
