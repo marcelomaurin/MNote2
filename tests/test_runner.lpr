@@ -542,6 +542,7 @@ var
   Service, Loaded: TMNoteProjectService;
   TaskOne, TaskTwo: TJSONObject;
   Errors: TStringList;
+  Flow: TMNoteTaskExecutionFlow;
   FixtureRoot, ProjectFile, ExportFile, Markdown, NextID: string;
 begin
   FixtureRoot := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
@@ -591,8 +592,19 @@ begin
     Check(Service.ApplyTaskAction('T002', 'tester', taFinishTask, 'evidencia', ''),
       'Conclusao da predecessora falhou');
     Check(Service.NextReadyTask(NextID) and (NextID = 'T001') and
-      Service.ApplyTaskAction('T001', 'tester', taStartTask, '', '') and
-      Service.ApplyTaskAction('T001', 'tester', taFinishTask, 'evidência', ''),
+      Service.ApplyTaskAction('T001', 'tester', taStartTask, '', ''),
+      'Inicio da tarefa dependente falhou');
+    Check(Service.SaveAs(ProjectFile), 'Falha ao salvar projeto para execucao');
+    Check(Service.OpenTaskFlow('T001', False, Flow), 'Falha ao abrir fluxo');
+    try
+      Check(not Service.FinishVerifiedTask('T001', 'tester', '', Flow),
+        'Fluxo incompleto permitiu conclusao');
+      Check(TaskOne.Get('status', '') <> 'completed',
+        'Conclusao recusada alterou estado da tarefa');
+    finally
+      Flow.Free;
+    end;
+    Check(Service.ApplyTaskAction('T001', 'tester', taFinishTask, 'evidência', ''),
       'Fluxo real de ações da tarefa falhou');
     Check(not Service.NextReadyTask(NextID), 'Fila concluida retornou tarefa');
     Check((TaskOne.Get('status', '') = 'completed') and
@@ -633,6 +645,7 @@ begin
     Service.Free;
     if ExportFile <> '' then DeleteFile(ExportFile);
     RemoveDir(IncludeTrailingPathDelimiter(FixtureRoot) + 'tasks');
+    RemoveDir(ProjectFile + '.execution');
     DeleteFile(ProjectFile);
     RemoveDir(FixtureRoot);
   end;
