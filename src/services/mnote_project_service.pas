@@ -29,6 +29,7 @@ type
     function FinishVerifiedTask(const ATaskID, AActor, AComment: string;
       AFlow: TMNoteTaskExecutionFlow): Boolean;
     function NextReadyTask(out ATaskID: string): Boolean;
+    function RunTaskStep(const ATaskID: string; AHandler: TMNoteExecutionHandler): Boolean;
     function OpenNextReadyFlow(out ATaskID: string;
       out AFlow: TMNoteTaskExecutionFlow): Boolean;
     function OpenTaskFlow(const ATaskID: string; APlanOnly: Boolean;
@@ -273,6 +274,40 @@ begin
     end;
   end;
   SetError('Nenhuma tarefa em andamento ou confirmada com dependências concluídas.');
+end;
+
+function TMNoteProjectService.RunTaskStep(const ATaskID: string;
+  AHandler: TMNoteExecutionHandler): Boolean;
+var
+  Flow: TMNoteTaskExecutionFlow;
+  Task: TJSONObject;
+begin
+  ClearError;
+  Result := False;
+  if not Assigned(AHandler) then
+  begin
+    SetError('Executor não configurado.');
+    Exit;
+  end;
+  if not CanStartTask(ATaskID) then Exit;
+  Task := FTasks.GetTaskByID(ATaskID);
+  if not SameText(Task.Get('status', ''), 'in_progress') then
+  begin
+    SetError('A tarefa precisa estar em andamento antes da execução.');
+    Exit;
+  end;
+  if not OpenTaskFlow(ATaskID, False, Flow) then Exit;
+  try
+    if Flow.IsReallyCompleted then
+    begin
+      SetError('Fluxo concluído; utilize a finalização verificada.');
+      Exit;
+    end;
+    Result := Flow.ExecuteNextStep(AHandler);
+    if not Result then SetError(Flow.LastError);
+  finally
+    Flow.Free;
+  end;
 end;
 
 function TMNoteProjectService.OpenNextReadyFlow(out ATaskID: string;
