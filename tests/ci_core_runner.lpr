@@ -16,10 +16,12 @@ end;
 
 procedure CheckTaskFlow;
 var
-  Flow: TMNoteTaskExecutionFlow;
+  Flow, Restored: TMNoteTaskExecutionFlow;
+  Snapshot: string;
   Step: TMNoteTaskExecutionStep;
 begin
   Flow := TMNoteTaskExecutionFlow.Create('CI001', False);
+  Restored := TMNoteTaskExecutionFlow.Create('CI001', False);
   try
     for Step := Low(TMNoteTaskExecutionStep) to High(TMNoteTaskExecutionStep) do
       Check(Flow.RecordStep(Step, esCompleted, 'evidence'), 'Initial step');
@@ -37,7 +39,18 @@ begin
       Flow.IsReallyCompleted, 'Retest completion');
     Check(Flow.RecordStep(tesApply, esFailed, 'failure') and
       (not Flow.IsReallyCompleted), 'Failure invalidation');
+    Snapshot := Flow.ExportState;
+    Check(Restored.RestoreState(Snapshot), 'Restore failed: ' + Restored.LastError);
+    Check((Restored.State(tesApply).Status = esFailed) and
+      (Restored.State(tesApply).Evidence = 'failure') and
+      (Restored.State(tesTest).Status = esPending), 'Restore lost evidence');
+    Check(not Restored.RestoreState('{invalid'), 'Malformed snapshot accepted');
+    Check(Restored.ExportState = Snapshot, 'Invalid restore modified state');
+    Check(not Restored.RestoreState(StringReplace(Snapshot, 'CI001',
+      'OTHER', [])), 'Foreign task snapshot accepted');
+    Check(Restored.ExportState = Snapshot, 'Foreign restore modified state');
   finally
+    Restored.Free;
     Flow.Free;
   end;
 end;
