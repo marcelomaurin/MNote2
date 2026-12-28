@@ -104,6 +104,9 @@ procedure TMNoteLanguageRegistry.RegisterDefaults;
   end;
 
 begin
+  Add('multicad', 'MultiCAD Script', '.mcscript', 4, hkPascal, '//',
+    '{', '}', 2, False, '._',
+    'outline.show;project.run;symbol.navigate;editor.toggle_comment');
   Add('pascal', 'Pascal', '.pas;.pp;.lpr;.lpk;.inc', 4, hkPascal, '//',
     '{', '}', 2, False, '._',
     'outline.show;project.build;project.run;symbol.navigate;editor.toggle_comment');
