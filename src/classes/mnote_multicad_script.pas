@@ -5,7 +5,7 @@ uses Classes, SysUtils;
 procedure MultiCADCompletion(Values: TStrings);
 function MultiCADAIInstructions: string;
 function MultiCADRun(const ScriptFile: string; out Report, ErrorText: string;
-  out ErrorLine, ErrorColumn: Integer): Boolean;
+  out ErrorLine, ErrorColumn: Integer; AllowOverwrite: Boolean = False): Boolean;
 implementation
 uses Process, fpjson, jsonparser;
 procedure MultiCADCompletion(Values: TStrings);
@@ -129,7 +129,7 @@ begin
   finally Values.Free;end;
 end;
 function MultiCADRun(const ScriptFile: string; out Report, ErrorText: string;
-  out ErrorLine, ErrorColumn: Integer): Boolean;
+  out ErrorLine, ErrorColumn: Integer; AllowOverwrite: Boolean): Boolean;
 var Exe, Target, ResultFile, Temp, Captured: string;
     F: TStringList; D: TJSONData; O: TJSONObject; OK: Boolean;
 begin
@@ -144,8 +144,9 @@ begin
       if not FileExists(Exe) then
         raise Exception.Create('MultiCAD não encontrado. Configure MNOTE_MULTICAD_EXE com o executável.');
       Target:=ChangeFileExt(ExpandFileName(ScriptFile),'.mcad');
-      if FileExists(Target) then raise Exception.Create('A peça já existe: '+Target+
-        '. Salve o script com outro nome para gerar uma nova peça.');
+      if FileExists(Target) and not AllowOverwrite then
+        raise Exception.Create('A peça já existe: '+Target+
+          '. Salve o script com outro nome para gerar uma nova peça.');
       Temp:=GetTempFileName(ExtractFilePath(Target),'mcs');
       ResultFile:=Temp+'.json';
       OK:=RunCommand(Exe,['--script',ExpandFileName(ScriptFile),'--result',ResultFile,

@@ -12,7 +12,7 @@ uses
   SynHighlighterJScript, SynHighlighterCss,
   Graphics, SynEditKeyCmds, SynEditTypes, SynEditHighlighter, LCLType, Variants,
   PythonEngine, PythonGUIInputOutput, setmain, funcoes, hint, Dialogs, StdCtrls,
-  Menus, Forms, mnote_python_service, mnote_language_registry,
+  Menus, Forms, Controls, mnote_python_service, mnote_language_registry,
   mnote_language_profile, mnote_highlighter_factory, mnote_completion_types,
   mnote_completion_provider, mnote_completion_aggregator,
   mnote_static_completion_provider, mnote_document_completion_provider,
@@ -1122,12 +1122,29 @@ var
   Output: string = '';
   filenamerun: string;
   PyMainModule: PPyObject;
-  CADReport: string;
+  CADReport, ScriptFull, TargetMCad: string;
+  AllowOverwrite: Boolean;
 begin
   if SameText(FileExt, '.mcscript') then
   begin
-    FError := not MultiCADRun(IncludeTrailingPathDelimiter(DirName)+FileName,
-      CADReport, FFileError, FLinhaError, FColumError);
+    ScriptFull := IncludeTrailingPathDelimiter(DirName)+FileName;
+    TargetMCad := ChangeFileExt(ExpandFileName(ScriptFull), '.mcad');
+    AllowOverwrite := False;
+    if FileExists(TargetMCad) then
+    begin
+      if MessageDlg('Script MultiCAD',
+        Format('A peça já existe: %s' + LineEnding + 'Deseja substituir?', [TargetMCad]),
+        mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+      begin
+        FError := False;
+        FFileError := 'Execução cancelada pelo usuário.';
+        if FResultado <> nil then FResultado.Lines.Text := FFileError;
+        Exit;
+      end;
+      AllowOverwrite := True;
+    end;
+    FError := not MultiCADRun(ScriptFull,
+      CADReport, FFileError, FLinhaError, FColumError, AllowOverwrite);
     if FResultado <> nil then
     begin
       FResultado.Lines.Text := CADReport;
