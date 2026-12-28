@@ -30,7 +30,7 @@ uses
   mnote_neural_api_bootstrap, mnote_memory_map_panel, mnote_ai_log_panel,
   mnote_ai_trace, IpHtml,
   mnote_ai_dialog_renderer, mnote_ai_questions_tree,
-  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_cmd_window, mnote_ssh_window, mnote_serial_analyzer_window, mnote_hash_tools, mnote_i18n, Clipbrd;
+  voice_output_config, voice_recognition_config, confpython, mnote_voice_output_service, mnote_visual_identity, mnote_window_manager, mnote_python_debug_window, mnote_diagnostics, mnote_multiarm_language, mnote_multiarm_client, mnote_multiarm_panel, mnote_cmd_window, mnote_ssh_window, mnote_serial_analyzer_window, mnote_hash_tools, mnote_i18n, Clipbrd;
 
 type
 
@@ -548,6 +548,13 @@ type
     function CanReplaceSearchFile(const AFileName: string): Boolean;
     procedure ReloadReplacedSearchFile(const AFileName: string);
     procedure OnPythonDebugLocation(Sender: TObject; const AFileName: string; ALine: Integer);
+    procedure OnMultiArmGetProgram(Sender: TObject; out AFileName, ASource: string);
+    procedure OnMultiArmLocation(Sender: TObject; const AFileName: string; ALine: Integer);
+    procedure OnMultiArmProblems(Sender: TObject; AClient: TMNoteMultiArmClient);
+    procedure OnMultiArmNames(Sender: TObject);
+    procedure OnOpenMultiArm(Sender: TObject);
+    function PickMultiArmExe(out APath: string): Boolean;
+    procedure mnMultiArmClick(Sender: TObject);
     procedure AttachTopBarHideMenu;
     procedure BuildLanguageMenu;
     procedure RefreshPropertiesInspector;
@@ -5319,6 +5326,7 @@ var
    ProjectRoot, ProjectName: string;
    ChatMemoryTab: TTabSheet;
    ChatLogTab: TTabSheet;
+   mnMultiArmItem: TMenuItem;
 begin
   LimpaEventosLog;
   RegistraEventosLog('========================================');
@@ -5397,6 +5405,17 @@ begin
   FProblemsPanel := TMNoteProblemsPanel.Create(Self);
   FProblemsPanel.OnNavigate := @NavigateSearchResult;
   FProblemsPanel.Initialize(FIDEShell.ProblemsPage, FIDEShell.ProblemsList);
+  if (mndebug <> nil) and (mndebug.Parent <> nil) then
+  begin
+    mnMultiArmItem := TMenuItem.Create(Self);
+    mnMultiArmItem.Caption := 'MultiArm...';
+    mnMultiArmItem.OnClick := @mnMultiArmClick;
+    mndebug.Parent.Add(mnMultiArmItem);
+    mnMultiArmItem := TMenuItem.Create(Self);
+    mnMultiArmItem.Caption := MNoteTr('multiarm_open_app') + '...';
+    mnMultiArmItem.OnClick := @OnOpenMultiArm;
+    mndebug.Parent.Add(mnMultiArmItem);
+  end;
   FBuildService := TMNoteBuildService.Create;
   FBuildService.OnOutput := @BuildOutput;
   FBuildService.OnCompleted := @BuildCompleted;
@@ -6320,6 +6339,135 @@ begin
   NavigateSearchResult(AFileName, ALine, 1, 0);
 end;
 
+procedure TfrmMNote.OnMultiArmGetProgram(Sender: TObject; out AFileName,
+  ASource: string);
+var
+  tb: TTabSheet;
+  item: TItem;
+begin
+  AFileName := '';
+  ASource := '';
+  if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+  begin
+    tb := pgMain.ActivePage;
+    item := TItem(tb.Tag);
+    if item <> nil then
+    begin
+      AFileName := Trim(item.FileName);
+      if AFileName = '' then AFileName := tb.Caption;
+      if not SameText(ExtractFileExt(AFileName), '.mpas') then
+      begin
+        AFileName := '';
+        ASource := '';
+        Exit;
+      end;
+      if item.syn <> nil then ASource := item.syn.Lines.Text;
+    end;
+  end;
+end;
+
+procedure TfrmMNote.OnMultiArmLocation(Sender: TObject;
+  const AFileName: string; ALine: Integer);
+var
+  tb: TTabSheet;
+  item: TItem;
+begin
+  if ALine < 1 then Exit;
+  if (AFileName <> '') and FileExists(AFileName) then
+  begin
+    NavigateSearchResult(AFileName, ALine, 1, 0);
+    Exit;
+  end;
+  if (pgMain <> nil) and (pgMain.ActivePage <> nil) and (pgMain.ActivePage.Tag <> 0) then
+  begin
+    tb := pgMain.ActivePage;
+    item := TItem(tb.Tag);
+    if (item <> nil) and (item.syn <> nil) and
+      (SameText(Trim(item.FileName), AFileName) or SameText(tb.Caption, AFileName)) then
+    begin
+      item.syn.CaretXY := Point(1, ALine);
+      item.syn.EnsureCursorPosVisible;
+    end;
+  end;
+end;
+
+procedure TfrmMNote.OnMultiArmProblems(Sender: TObject;
+  AClient: TMNoteMultiArmClient);
+var
+  I: Integer;
+  P: TMNoteMultiArmProblem;
+begin
+  if FProblemsPanel = nil then Exit;
+  for I := FProblemsPanel.Diagnostics.Count - 1 downto 0 do
+    if SameText(FProblemsPanel.Diagnostics[I].Origin, 'MultiArm') then
+      FProblemsPanel.Diagnostics.Delete(I);
+  if AClient <> nil then
+  begin
+    for I := 0 to AClient.ProblemCount - 1 do
+    begin
+      P := AClient.ProblemAt(I);
+      FProblemsPanel.Diagnostics.AddDiagnostic(
+        P.FileName, P.Line, P.Column, mdsError, '', P.MessageText, 'MultiArm');
+    end;
+  end;
+  FProblemsPanel.Refresh;
+  if (AClient <> nil) and (AClient.ProblemCount > 0) and (FIDEShell <> nil) then
+    FIDEShell.ShowToolWindow(twkProblems);
+end;
+
+procedure TfrmMNote.OnMultiArmNames(Sender: TObject);
+var
+  P: TfrmMultiArmPanel;
+begin
+  if not (Sender is TfrmMultiArmPanel) then Exit;
+  P := TfrmMultiArmPanel(Sender);
+  if P.Client <> nil then
+    MNoteMultiArmLanguage.SetDynamicNames(
+      P.Client.Cameras, P.Client.Areas, P.Client.Objects);
+end;
+
+function TfrmMNote.PickMultiArmExe(out APath: string): Boolean;
+var
+  Dlg: TOpenDialog;
+begin
+  Result := False;
+  APath := '';
+  Dlg := TOpenDialog.Create(Self);
+  try
+    Dlg.Title := MNoteTr('multiarm_pick_exe');
+    {$IFDEF WINDOWS}
+    Dlg.Filter := 'MultiArm (multiarm.exe)|multiarm.exe|Executável (*.exe)|*.exe';
+    {$ELSE}
+    Dlg.Filter := 'MultiArm (*)|*';
+    {$ENDIF}
+    Dlg.Options := [ofFileMustExist, ofPathMustExist];
+    if Dlg.Execute then
+    begin
+      APath := Dlg.FileName;
+      Result := True;
+    end;
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TfrmMNote.OnOpenMultiArm(Sender: TObject);
+var
+  Msg, ExeName: string;
+begin
+  {$IFDEF WINDOWS}ExeName := 'multiarm.exe';{$ELSE}ExeName := 'multiarm';{$ENDIF}
+  if not MultiArmOpenExternalApp(ExeName, 'multiarm', '', @PickMultiArmExe, nil, nil, Msg) then
+    MessageDlg(MNoteTr('multiarm_open_app'), Msg, mtWarning, [mbOK], 0)
+  else if Msg <> '' then
+    MessageHint(Msg);
+end;
+
+procedure TfrmMNote.mnMultiArmClick(Sender: TObject);
+begin
+  ShowMultiArmPanel(Self, @OnMultiArmGetProgram, @OnMultiArmLocation,
+    @OnMultiArmProblems, @OnMultiArmNames, @OnOpenMultiArm);
+end;
+
 procedure TfrmMNote.mndebugClick(Sender: TObject);
 var
   Output: string;
@@ -6332,6 +6480,13 @@ begin
   begin
     tb := pgMain.ActivePage;
     item := TItem(tb.Tag);
+    if (item <> nil) and (
+       SameText(ExtractFileExt(item.FileName), '.mpas') or
+       SameText(ExtractFileExt(tb.Caption), '.mpas')) then
+    begin
+      mnMultiArmClick(Sender);
+      Exit;
+    end;
     IsPy := (item <> nil) and (
       (item.PythonCtrl <> nil) or
       (item.ItemType = ti_PY) or

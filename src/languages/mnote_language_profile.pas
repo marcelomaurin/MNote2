@@ -9,7 +9,7 @@ uses
   Classes, SysUtils;
 
 type
-  TMNoteHighlighterKind = (hkNone, hkPascal, hkPython, hkSQL, hkJavaScript,
+  TMNoteHighlighterKind = (hkNone, hkPascal, hkMultiArm, hkPython, hkSQL, hkJavaScript,
     hkCSS, hkHTML, hkXML, hkINI, hkPHP, hkCpp, hkJava, hkShell, hkBat,
     hkGeneric);
 

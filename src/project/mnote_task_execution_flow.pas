@@ -285,7 +285,7 @@ begin
   try
     if Trim(AFileName) = '' then
       raise Exception.Create('Arquivo de estado não informado.');
-    TempName := GetTempFileName(ExtractFileDir(ExpandFileName(AFileName)), 'mnt');
+    TempName := SysUtils.GetTempFileName(ExtractFileDir(ExpandFileName(AFileName)), 'mnt');
     Payload := ExportState;
     Stream := TFileStream.Create(TempName, fmCreate);
     try
@@ -297,7 +297,7 @@ begin
     {$IFDEF WINDOWS}
     if not MoveFileExW(PWideChar(UTF8Decode(TempName)),
       PWideChar(UTF8Decode(AFileName)),
-      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+      MOVEFILE_REPLACE_EXISTING or $00000008) then
     {$ELSE}
     if not RenameFile(TempName, AFileName) then
     {$ENDIF}
@@ -307,7 +307,7 @@ begin
   except
     on E: Exception do FLastError := E.Message;
   end;
-  if TempName <> '' then DeleteFile(TempName);
+  if TempName <> '' then SysUtils.DeleteFile(TempName);
 end;
 
 function TMNoteTaskExecutionFlow.LoadStateFromFile(const AFileName: string): Boolean;

@@ -5,7 +5,7 @@ unit mnote_highlighter_factory;
 interface
 
 uses
-  Classes, SynEditHighlighter, mnote_language_profile;
+  Classes, SysUtils, SynEditHighlighter, mnote_language_profile;
 
 type
   TMNoteHighlighterFactory = class
@@ -22,7 +22,27 @@ uses
   SynHighlighterJScript, SynHighlighterCss, SynHighlighterHTML,
   SynHighlighterXML, SynHighlighterIni, SynHighlighterPHP,
   SynHighlighterCpp, SynHighlighterJava, SynHighlighterUnixShellScript,
-  SynHighlighterBat, SynHighlighterAny;
+  SynHighlighterBat, SynHighlighterAny, mnote_multiarm_language;
+
+type
+  TSynMultiArmSyn = class(TSynPasSyn)
+  public
+    function GetTokenAttribute: TSynHighlighterAttributes; override;
+  end;
+
+function TSynMultiArmSyn.GetTokenAttribute: TSynHighlighterAttributes;
+var
+  Tok: string;
+begin
+  Result := inherited GetTokenAttribute;
+  if Result = IdentifierAttri then
+  begin
+    Tok := GetToken;
+    if MNoteMultiArmLanguage.IsMultiArmObject(Tok) or
+       MNoteMultiArmLanguage.IsMultiArmType(Tok) then
+      Result := KeyAttri;
+  end;
+end;
 
 class function TMNoteHighlighterFactory.CreateHighlighter(AOwner: TComponent;
   AProfile: TMNoteLanguageProfile): TSynCustomHighlighter;
@@ -31,6 +51,7 @@ begin
   if AProfile = nil then Exit;
   case AProfile.HighlighterKind of
     hkPascal: Result := TSynPasSyn.Create(AOwner);
+    hkMultiArm: Result := TSynMultiArmSyn.Create(AOwner);
     hkPython: Result := TSynPythonSyn.Create(AOwner);
     hkSQL: Result := TSynSQLSyn.Create(AOwner);
     hkJavaScript: Result := TSynJScriptSyn.Create(AOwner);
@@ -52,6 +73,7 @@ class function TMNoteHighlighterFactory.ClassNameFor(
 begin
   case AKind of
     hkPascal: Result := 'TSynPasSyn';
+    hkMultiArm: Result := 'TSynMultiArmSyn';
     hkPython: Result := 'TSynPythonSyn';
     hkSQL: Result := 'TSynSQLSyn';
     hkJavaScript: Result := 'TSynJScriptSyn';

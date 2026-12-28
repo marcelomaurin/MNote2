@@ -110,6 +110,9 @@ begin
   Add('pascal', 'Pascal', '.pas;.pp;.lpr;.lpk;.inc', 4, hkPascal, '//',
     '{', '}', 2, False, '._',
     'outline.show;project.build;project.run;symbol.navigate;editor.toggle_comment');
+  Add('multiarm', 'MultiArm', '.mpas', 4, hkMultiArm, '//',
+    '{', '}', 2, False, '._',
+    'outline.show;symbol.navigate;editor.toggle_comment');
   Add('python', 'Python', '.py;.pyw', 10, hkPython, '#', '', '', 4, False,
     '._', 'python.run;python.stop;python.environment;output.show;variables.show;editor.toggle_comment');
   Add('sql', 'SQL', '.sql', 9, hkSQL, '--', '/*', '*/', 2, False, '._',
