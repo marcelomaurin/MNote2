@@ -19,7 +19,7 @@ uses
   {$ENDIF}
   ,uDocText, uPdfText, ChangeSource, mnote_ai_service, mnote_smoke_test,
   mnote_token_calibration, mnote_neural_api_bootstrap, mnote_ssl_loader,
-  mnote_legacy_ui_bridge;
+  mnote_legacy_ui_bridge, mnote_single_instance;
 
 
 {$R *.res}
@@ -32,6 +32,22 @@ var
   NeuralApiStatus: TMNoteNeuralApiStatus;
   NeuralApiInstaller, NeuralApiError: string;
   RunCloseTabTest, RunSolutionTreeTest: Boolean;
+
+{ Ja ha um MNote2 aberto: ele abre os arquivos, e este termina. }
+function GivenToOpenMNote: Boolean;
+var
+  Files: TStringList;
+  I: Integer;
+begin
+  Files := TStringList.Create;
+  try
+    for I := 1 to ParamCount do
+      if FileExists(ParamStr(I)) then Files.Add(ExpandFileName(ParamStr(I)));
+    Result := MNoteHandOver(Files, SysUtils.GetEnvironmentVariable('MNOTE_MULTICAD_EXE'));
+  finally
+    Files.Free;
+  end;
+end;
 
 function ConsoleAvailable: Boolean;
 const
@@ -144,6 +160,8 @@ begin
       Halt(1);
     end;
   end;
+  if not RunCloseTabTest and not RunSolutionTreeTest and GivenToOpenMNote then
+    Halt(0);
   InitializeMNoteAIService;
   try
     //RequireDerivedFormResource := True;
