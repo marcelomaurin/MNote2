@@ -5549,7 +5549,7 @@ var
 
   function NovaPasta(const ATitulo: string; ATipo: TEleTipoDB): TTreeNode;
   begin
-    Result := TV.Items.AddChildObject(Banco, ATitulo, Pointer(ATipo));
+    Result := TV.Items.AddChildObject(Banco, ATitulo, Pointer(PtrInt(Ord(ATipo))));
     Result.ImageIndex := 15;
   end;
 
