@@ -998,6 +998,7 @@ var
 begin
   Result := False;
   if (FConsoleRunner = nil) or (AItem = nil) or (AArquivo = '') then Exit;
+  if SameText(AItem.FileExt, '.mcscript') then Exit;
   Python := AForcarPython or (AItem.ItemType = ti_PY);
   if Python then
   begin
