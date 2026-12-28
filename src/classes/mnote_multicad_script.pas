@@ -4,6 +4,9 @@ interface
 uses Classes, SysUtils;
 procedure MultiCADCompletion(Values: TStrings);
 function MultiCADAIInstructions: string;
+var
+  { MultiCAD que pediu para abrir o script; vazio usa MNOTE_MULTICAD_EXE }
+  MultiCADExecutable: string = '';
 function MultiCADRun(const ScriptFile: string; out Report, ErrorText: string;
   out ErrorLine, ErrorColumn: Integer; AllowOverwrite: Boolean = False): Boolean;
 implementation
@@ -138,7 +141,8 @@ begin
   try
     try
       if not FileExists(ScriptFile) then raise Exception.Create('Salve o script antes de executar.');
-      Exe := GetEnvironmentVariable('MNOTE_MULTICAD_EXE');
+      Exe := MultiCADExecutable;
+      if Exe='' then Exe := GetEnvironmentVariable('MNOTE_MULTICAD_EXE');
       if Exe='' then Exe := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)))+
         'multicad'{$IFDEF WINDOWS}+'.exe'{$ENDIF};
       if not FileExists(Exe) then

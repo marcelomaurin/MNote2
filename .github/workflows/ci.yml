@@ -91,6 +91,12 @@ jobs:
         shell: bash
         run: lazbuild -B --cpu=x86_64 tests/ci_core_runner.lpi
 
+      - name: Second MNote2 hands its files to the open one
+        shell: bash
+        run: |
+          lazbuild -B --cpu=x86_64 tests/test_single_instance.lpi
+          tests/ci-bin/x86_64-*/test_single_instance*
+
       - name: Run portable core on Linux
         if: runner.os == 'Linux'
         shell: bash

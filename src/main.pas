@@ -352,6 +352,10 @@ type
     { Linha de raciocínio ao vivo no diálogo: cronômetro + etapas do trace +
       texto que a IA está escrevendo (streaming do TCHATGPT). }
     FThinkTimer: TTimer;
+    { arquivos que outro MNote2 pediu para abrir aqui }
+    FInstanceTimer: TTimer;
+    FInstanceFiles: TStringList;
+    FInstanceShow: Boolean;
     FThinkSteps: TStringList;
     FThinkStart: QWord;
     FThinkStartTime: TDateTime;
@@ -528,6 +532,8 @@ type
     procedure AplicarEstilo(SynEdit: TSynEdit; StartLine, EndLine: Integer);
     procedure AnalisarSynEdit(SynEdit: TSynEdit);
     procedure CarregarParametros();
+    procedure AbrirArquivos(Arquivos: TStrings);
+    procedure InstanceTimer(Sender: TObject);
     procedure CarregarOld();
     procedure Carregar(arquivo : String);
     procedure SalvarTab(tb : TTabSheet);
@@ -611,7 +617,7 @@ implementation
 uses
   Sobre, base, ZDataset, DateUtils, aidb_types, ZConnection, uquerychart,
   mnote_ai_system_actions, mnote_ai_backup, mnote_ai_extra_actions,
-  mnote_multicad_script, SynHighlighterDiff;
+  mnote_multicad_script, mnote_single_instance, SynHighlighterDiff;
 
 { -------------------------------------------------------------------- }
 {  Helper para extrair texto de DOC/DOCX/PDF                           }
@@ -1764,11 +1770,50 @@ end;
 procedure TfrmMNote.CarregarParametros();
 var
   i: Integer;
+  Lista: TStringList;
+begin
+  Lista := TStringList.Create;
+  try
+    for i := 1 to ParamCount do Lista.Add(ParamStr(i));
+    AbrirArquivos(Lista);
+  finally
+    Lista.Free;
+  end;
+end;
+
+{ O MNote2 que a pessoa abriu depois entregou os arquivos dele e saiu. Com uma
+  pergunta na tela, eles esperam ela ser respondida. }
+procedure TfrmMNote.InstanceTimer(Sender: TObject);
+var
+  MultiCAD: string;
+begin
+  FInstanceTimer.Enabled := False;
+  try
+    if MNoteTakeRequest(FInstanceFiles, MultiCAD) then
+    begin
+      FInstanceShow := True;
+      if (MultiCAD <> '') and FileExists(MultiCAD) then MultiCADExecutable := MultiCAD;
+    end;
+    if not FInstanceShow or (Application.ModalLevel > 0) then Exit;
+    FInstanceShow := False;
+    if WindowState = wsMinimized then WindowState := wsNormal;
+    Application.BringToFront;
+    BringToFront;
+    AbrirArquivos(FInstanceFiles);
+    FInstanceFiles.Clear;
+  finally
+    FInstanceTimer.Enabled := True;
+  end;
+end;
+
+procedure TfrmMNote.AbrirArquivos(Arquivos: TStrings);
+var
+  i: Integer;
   p: string;
 begin
-  for i := 1 to ParamCount do
+  for i := 0 to Arquivos.Count - 1 do
   begin
-    p := ParamStr(i);
+    p := Arquivos[i];
     { Projeto MNote passado na linha de comando: ativa o projeto em vez de
       abrir o JSON como texto. }
     if FileExists(p) and SameText(Copy(p, Length(p) - 14, 15), '.mnoteproj.json') then
@@ -1776,7 +1821,8 @@ begin
       ActivateProject(ExpandFileName(p), True);
       Continue;
     end;
-    if FileExists(p) and (not ExistFileOpen(p)) then
+    { ja aberto: Carregar so mostra a aba, sem reler o arquivo }
+    if FileExists(p) then
     begin
       Carregar(p);
 
@@ -5319,7 +5365,6 @@ end;
 
 procedure TfrmMNote.FormCreate(Sender: TObject);
 var
-   filename: string;
    plataforma: string;
    biblioteca : string;
    basePath : string;
@@ -5347,13 +5392,6 @@ begin
   frmSplash := TfrmSplash.Create(self);
   frmSplash.lbversao.Caption := MNOTE_APP_VERSION + ' - ' + plataforma;
   frmSplash.ShowAnimated;
-
-  filename := extractfilename(application.ExeName);
-  if IsRun(filename) then
-  begin
-    if KillAppByName(filename) then
-      MessageHint('Assumindo funções MNote anterior!');
-  end;
 
   frmSplash.UpdateStatus('Carregando preferências e projeto...', 28);
 
@@ -5580,6 +5618,11 @@ begin
 
   CarregarOld();
   CarregarParametros();
+  FInstanceFiles := TStringList.Create;
+  FInstanceTimer := TTimer.Create(Self);
+  FInstanceTimer.Interval := 300;
+  FInstanceTimer.OnTimer := @InstanceTimer;
+  MNoteStartReceiving;
   ApplyThemeToAll;
   MNoteBuildProfessionalIcons(ImageList1);
   FIDEShell.ApplyIcons(ImageList1);
@@ -5880,6 +5923,9 @@ var
   LeftVisible, RightVisible, BottomVisible: Boolean;
   ProjectRoot, CacheFile: string;
 begin
+  MNoteStopReceiving;
+  if FInstanceTimer <> nil then FInstanceTimer.Enabled := False;
+  FreeAndNil(FInstanceFiles);
   if FNeuralApiBootstrap <> nil then
   begin
     FNeuralApiBootstrap.OnCompleted := nil;
