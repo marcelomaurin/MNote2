@@ -300,3 +300,15 @@ Comandos de referência existentes: `python tools/verify_suite.py console multic
 - Fonte local do motor: `C:\lazarus\components\PascalScript\Source\uPSCompiler.pas`, `TPSPascalCompiler.AddDelphiFunction`; `uPSRuntime.pas`, `RegisterDelphiMethod` — auditado por leitura, não por execução nesta entrega.
 
 **Estado da entrega:** especificação baseada nos fontes e capturas reais, ainda sem alteração do interpretador ou compilação de comandos propostos. Implementar após coordenação com a IA responsável pelo MultiCAD; não declarar a API v1 disponível até validar toda a matriz.
+
+
+## Estado da implementação (28/12/2026)
+
+A frente isolada `multicad-script-v1` implementou um subconjunto experimental, identificado pelo catálogo `0.1-overloads`. O inventário em `--script-capabilities novo.json` é a fonte de verdade: 38 nomes e 53 assinaturas registradas. As tabelas de especificação 1.0 deste documento **não implicam que todos os comandos e todos os controles já foram implementados**.
+
+- Plano, eixo, esboço, extrusão, corte e furo com sobrecargas; registros completos TExtrusao, TDirecaoExtrusao e TFuro. Máximo três assinaturas por nome registrado. Plano com quantidade superior a 1 é rejeitado.
+- Novo teste de integração: 34 verificações aprovadas, zero falhas, FPC Windows com kernel Pascal. Inclui volume, malha fechada, opções completas, linha de erro e variável legada chamada furo. A suíte histórica ainda precisa ser reexecutada integralmente após a correção: antes dela foram 17 aprovados/3 falhas, incluindo rosca e placa.
+- CLI: `multicad --script arquivo.mcscript --result novo.json --output nova.mcad --mode new`. Sem output é verificação em documento temporário; não modifica documento aberto nem sobrescreve saídas. Injeção em documento existente e conversão completa da árvore visual em script estão pendentes.
+- Unidade de menu Script MultiCAD compilada no Windows: criar, abrir MNote2 e gerar proposta de script pela IA de texto configurada. Antes de gravar a resposta, interpreta em documento temporário, valida malhas e exige confirmação. Ainda não foi testada a interface completa ou uma chamada real ao provedor de IA.
+- MNote2: extensão .mcscript, realce sintático Pascal, autocomplete com assinaturas agrupadas e execução pelo CLI do CAD. `MNOTE_MULTICAD_EXE` define o caminho do MultiCAD, `MNOTE_MULTICAD_CATALOG` pode indicar catálogo JSON; `MULTICAD_MNOTE2_EXE` define o MNote2 a abrir. Módulo do editor testado por console gerando peça de 8000 mm³.
+- A IA do MNote2 recebe o guia operacional e o catálogo no chat e nas ações de código, especialmente com arquivo .mcscript ativo. Documento operacional em `mnote2/docs/MultiCAD Script - Comandos para IA.md` e no repositório independente MNote2, master. A integração completa da GUI/IA, ferramentas específicas da linguagem, edição de peça existente, cobertura visual integral, sincronização geral de todas as funcionalidades do MNote2 e testes OCCT/Linux ainda precisam de homologação.
