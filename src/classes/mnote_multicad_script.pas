@@ -3,6 +3,7 @@ unit mnote_multicad_script;
 interface
 uses Classes, SysUtils;
 procedure MultiCADCompletion(Values: TStrings);
+function MultiCADAIInstructions: string;
 function MultiCADRun(const ScriptFile: string; out Report, ErrorText: string;
   out ErrorLine, ErrorColumn: Integer): Boolean;
 implementation
@@ -89,6 +90,43 @@ begin
   Values.Add('Ponto|function Ponto(X,Y:Double):Integer; Ponto');
   Values.Add('PadraoExtrusao|function PadraoExtrusao(Corte:Boolean):TExtrusao; Opcoes padrao');
   Values.Add('PadraoFuro|function PadraoFuro:TFuro; Opcoes padrao de furo');
+end;
+function MultiCADAIInstructions: string;
+var Values:TStringList; I:Integer;
+begin
+  Result := '# MultiCAD Script — instruções operacionais para a IA do MNote2'+LineEnding+
+    ''+LineEnding+
+    'Versão do catálogo: 0.1-overloads (API experimental; não confundir com a proposta 1.0).'+LineEnding+
+    'Extensão: .mcscript. Código Pascal Script, não é um projeto compilável por FPC.'+LineEnding+
+    'A IA do MNote2 deve gerar ou modificar exclusivamente o script solicitado. Não execute'+LineEnding+
+    'comandos de máquina, shell, rede, sistema de arquivos pelo script; não chame funções internas.'+LineEnding+
+    'Use WriteFile/ReplaceInFile do próprio MNote2 somente para o arquivo .mcscript autorizado,'+LineEnding+
+    'mantendo as confirmações do editor. Não execute o script automaticamente sem pedido.'+LineEnding+
+    'Para validar e construir use o comando Executar do MNote2 (MultiCAD --script); não use'+LineEnding+
+    'Compile/RunProject de Pascal comum. A geração cria uma nova peça .mcad e não sobrescreve.'+LineEnding+
+    'Se houver erro, mostre linha/coluna e proponha correção. Não diga que validou se não executou.'+LineEnding+
+    'Retorne código Pascal completo, begin ... end., ou trecho solicitado; não invente APIs.'+LineEnding+
+    'Medidas em mm, ângulos em graus, decimal com ponto. Identificadores de operações são'+LineEnding+
+    'retornados pelo interpretador: guarde em variáveis Integer e use referências explícitas.'+LineEnding+
+    'Crie esboço, desenhe perfis fechados e realize operação. Para furo crie esboço na face,'+LineEnding+
+    'Ponto(0,0), Furo(esboco,diametro), ou use TFuro. Para plano use Plano em 2, 4 ou 8'+LineEnding+
+    'argumentos; quantidade maior que 1 ainda não é suportada. Não use campos ou variantes'+LineEnding+
+    'da especificação futura que não constem do catálogo abaixo.'+LineEnding+
+    'Exemplo: begin EsbocoPlano(''superior''); Retangulo(0,0,40,20); Extrudar(10); end.'+LineEnding+
+    'Exemplo completo: var E:Integer; O:TExtrusao; begin E:=EsbocoPlano(''superior'');'+LineEnding+
+    'Retangulo(0,0,40,20); O:=PadraoExtrusao(False); O.Direcao1.Condicao:=''mid_plane'';'+LineEnding+
+    'O.Direcao1.Profundidade:=10; Extrudar(E,O); end.'+LineEnding+
+    'Tipos completos: TDirecaoExtrusao:'+LineEnding+
+    'Condicao:string; Profundidade:Double; Expressao:string; Inverter:Boolean; ReferenciaDirecao:string; Alvo:string; Deslocamento:Double; InverterDeslocamento:Boolean; TransladarSuperficie:Boolean; Inclinacao:Double; InclinacaoParaFora:Boolean'+LineEnding+
+    'TExtrusao: Inicio:string; ReferenciaInicio:string; DeslocamentoInicio:Double; InverterInicio:Boolean; Direcao1:TDirecaoExtrusao; Direcao2:TDirecaoExtrusao; UsarDirecao2:Boolean; Fino:Boolean; TipoFino:string; Espessura1:Double; Espessura2:Double; InverterFino:Boolean; TamparExtremidades:Boolean; EspessuraTampa:Double; Contornos:string; Mesclar:Boolean; InverterLadoCorte:Boolean; EscopoTodos:Boolean; EscopoAutomatico:Boolean; Corpos:string'+LineEnding+
+    'TFuro: Esboco:Integer; Tipo:string; Medida:string; Ajuste:string; PassoFino:Boolean; Diametro:Double; Condicao:string; Profundidade:Double; PontaBroca:Boolean; Inverter:Boolean; ComprimentoRosca:Double'+LineEnding+
+    '';
+  Result := Result+LineEnding+'Assinaturas disponíveis (snapshot ou catálogo do executável):'+LineEnding;
+  Values:=TStringList.Create;
+  try
+    MultiCADCompletion(Values);
+    for I:=0 to Values.Count-1 do Result:=Result+Values[I]+LineEnding;
+  finally Values.Free;end;
 end;
 function MultiCADRun(const ScriptFile: string; out Report, ErrorText: string;
   out ErrorLine, ErrorColumn: Integer): Boolean;
