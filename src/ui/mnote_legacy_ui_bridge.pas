@@ -39,6 +39,7 @@ type
     procedure SelectBlockClick(Sender: TObject);
     procedure LanguageNoneClick(Sender: TObject);
     procedure LanguagePascalClick(Sender: TObject);
+    procedure LanguageMultiCADClick(Sender: TObject);
     procedure LanguagePythonClick(Sender: TObject);
     procedure LanguageCppClick(Sender: TObject);
     procedure LanguageSQLClick(Sender: TObject);
@@ -125,7 +126,7 @@ end;
 procedure TMNoteLegacyUIBridge.Bind;
 begin
   BindClick('miSelectAll', @SelectAllClick); BindClick('miSelectCmd', @SelectCommandClick); BindClick('miSelectBlock', @SelectBlockClick);
-  BindClick('mnNone', @LanguageNoneClick); BindClick('mnLazarus', @LanguagePascalClick); BindClick('mnPython', @LanguagePythonClick); BindClick('mnC', @LanguageCppClick); BindClick('mnSQL', @LanguageSQLClick); BindClick('mnPHP', @LanguagePHPClick); BindClick('mnJava', @LanguageJavaClick);
+  BindClick('mnNone', @LanguageNoneClick); BindClick('mnLazarus', @LanguagePascalClick); BindClick('mnMultiCADScript', @LanguageMultiCADClick); BindClick('mnPython', @LanguagePythonClick); BindClick('mnC', @LanguageCppClick); BindClick('mnSQL', @LanguageSQLClick); BindClick('mnPHP', @LanguagePHPClick); BindClick('mnJava', @LanguageJavaClick);
   CreateDeveloperMenu;
 end;
 
@@ -222,20 +223,27 @@ begin
 end;
 
 procedure TMNoteLegacyUIBridge.ApplyLanguage(const AProfileID: string);
-var Syn: TSynEdit; EditorItem: TItem; Profile: TMNoteLanguageProfile; NewHighlighter, OldHighlighter: TSynCustomHighlighter;
+var
+  EditorItem: TItem;
+  Pages: TPageControl;
 begin
-  Syn := ActiveEditor; EditorItem := ActiveItem; if (Syn = nil) or (EditorItem = nil) then Exit; Profile := MNoteLanguages.FindByID(AProfileID);
-  if Profile = nil then begin MessageDlg('Linguagem', 'Perfil não encontrado: ' + AProfileID, mtError, [mbOK], 0); Exit; end;
-  OldHighlighter := Syn.Highlighter; if Profile.HighlighterKind = hkNone then NewHighlighter := nil else NewHighlighter := TMNoteHighlighterFactory.CreateHighlighter(Syn, Profile);
-  Syn.Highlighter := NewHighlighter; EditorItem.ItemType := TTypeItem(Profile.LegacyType); if (OldHighlighter <> nil) and (OldHighlighter <> NewHighlighter) and (OldHighlighter.Owner = Syn) then OldHighlighter.Free; Syn.Invalidate; Syn.SetFocus;
+  EditorItem := ActiveItem;
+  if (EditorItem = nil) or (EditorItem.syn = nil) then Exit;
+  if MNoteLanguages.FindByID(AProfileID) = nil then
+  begin
+    MessageDlg('Linguagem', 'Perfil não encontrado: ' + AProfileID, mtError, [mbOK], 0);
+    Exit;
+  end;
+  EditorItem.ChooseLanguage(AProfileID);
+  Pages := ActivePageControl;
+  { barra da linguagem, tema e estado, como ao trocar de aba }
+  if Assigned(Pages.OnChange) then Pages.OnChange(Pages);
+  EditorItem.syn.Invalidate;
+  EditorItem.syn.SetFocus;
 end;
 
-procedure TMNoteLegacyUIBridge.LanguageNoneClick(Sender: TObject);
-var Syn: TSynEdit; OldHighlighter: TSynCustomHighlighter; EditorItem: TItem;
-begin
-  Syn := ActiveEditor; EditorItem := ActiveItem; if (Syn = nil) or (EditorItem = nil) then Exit; OldHighlighter := Syn.Highlighter; Syn.Highlighter := nil; EditorItem.ItemType := ti_NODEFINE; if (OldHighlighter <> nil) and (OldHighlighter.Owner = Syn) then OldHighlighter.Free; Syn.Invalidate;
-end;
-
+procedure TMNoteLegacyUIBridge.LanguageNoneClick(Sender: TObject); begin ApplyLanguage('text'); end;
+procedure TMNoteLegacyUIBridge.LanguageMultiCADClick(Sender: TObject); begin ApplyLanguage('multicad'); end;
 procedure TMNoteLegacyUIBridge.LanguagePascalClick(Sender: TObject); begin ApplyLanguage('pascal'); end;
 procedure TMNoteLegacyUIBridge.LanguagePythonClick(Sender: TObject); begin ApplyLanguage('python'); end;
 procedure TMNoteLegacyUIBridge.LanguageCppClick(Sender: TObject); begin ApplyLanguage('cpp'); end;

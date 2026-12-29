@@ -1785,6 +1785,7 @@ object frmMNote: TfrmMNote
   end
   object popSysEdit: TPopupMenu
     Images = ImageList1
+    OnPopup = popSysEditPopup
     Left = 352
     Top = 216
     object mnAssociar: TMenuItem
@@ -1795,6 +1796,9 @@ object frmMNote: TfrmMNote
       end
       object mnLazarus: TMenuItem
         Caption = 'Lazarus/Pascal'
+      end
+      object mnMultiCADScript: TMenuItem
+        Caption = 'Pascal Script MultiCAD'
       end
       object mnPython: TMenuItem
         Caption = 'Python'
@@ -1812,6 +1816,10 @@ object frmMNote: TfrmMNote
       object mnJava: TMenuItem
         Caption = 'Java'
       end
+    end
+    object mnRunMultiCAD: TMenuItem
+      Caption = 'Rodar no MultiCAD'
+      OnClick = mnRunMultiCADClick
     end
     object mnFechar2: TMenuItem
       Caption = 'Close'

@@ -87,8 +87,9 @@ type
       ABottomHeight: Integer; out ALeftVisible, ARightVisible,
       ABottomVisible: Boolean; out ALeftTab, ARightTab, ABottomTab: Integer);
     procedure ResetLayout;
+    { ALanguage vazio usa a extensao do arquivo }
     procedure SetActiveEditor(AEditor: TSynEdit; const AFileName,
-      AProject: string);
+      AProject: string; const ALanguage: string = '');
     procedure SetAIState(const AState: string);
     procedure ShowToolWindow(AKind: TMNoteToolWindowKind);
     procedure ApplyIcons(AImages: TCustomImageList);
@@ -406,7 +407,7 @@ begin
 end;
 
 procedure TMNoteIDEShell.SetActiveEditor(AEditor: TSynEdit;
-  const AFileName, AProject: string);
+  const AFileName, AProject: string; const ALanguage: string);
 begin
   if FActiveEditor <> AEditor then
   begin
@@ -418,7 +419,10 @@ begin
         [scCaretX, scCaretY, scModified]);
   end;
   FActiveFile := AFileName;
-  FActiveLanguage := LanguageFromFile(AFileName);
+  if ALanguage <> '' then
+    FActiveLanguage := ALanguage
+  else
+    FActiveLanguage := LanguageFromFile(AFileName);
   FActiveEncoding := 'UTF-8';
   FActiveProject := AProject;
   RefreshStatus;
