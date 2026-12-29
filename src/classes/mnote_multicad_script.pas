@@ -7,6 +7,10 @@ function MultiCADAIInstructions: string;
 var
   { MultiCAD que pediu para abrir o script; vazio usa MNOTE_MULTICAD_EXE }
   MultiCADExecutable: string = '';
+{ MultiCAD a usar; vazio se nao foi achado }
+function FindMultiCAD: string;
+{ Guarda o MultiCAD para a proxima vez que o MNote2 abrir sozinho }
+procedure RememberMultiCAD(const Exe: string);
 function MultiCADRun(const ScriptFile: string; out Report, ErrorText: string;
   out ErrorLine, ErrorColumn: Integer; AllowOverwrite: Boolean = False): Boolean;
 implementation
@@ -131,6 +135,70 @@ begin
     for I:=0 to Values.Count-1 do Result:=Result+Values[I]+LineEnding;
   finally Values.Free;end;
 end;
+const
+  MULTICAD_NAME = 'multicad'{$IFDEF WINDOWS}+'.exe'{$ENDIF};
+
+function RememberFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + 'multicad.txt';
+end;
+
+function RememberedMultiCAD: string;
+var F: TStringList;
+begin
+  Result := '';
+  if not FileExists(RememberFile) then Exit;
+  F := TStringList.Create;
+  try
+    try
+      F.LoadFromFile(RememberFile);
+      Result := Trim(F.Text);
+    except
+      Result := '';
+    end;
+  finally
+    F.Free;
+  end;
+end;
+
+procedure RememberMultiCAD(const Exe: string);
+var F: TStringList;
+begin
+  MultiCADExecutable := Exe;
+  if SameFileName(RememberedMultiCAD, Exe) then Exit;
+  F := TStringList.Create;
+  try
+    try
+      F.Text := Exe;
+      ForceDirectories(ExtractFileDir(RememberFile));
+      F.SaveToFile(RememberFile);
+    except
+      { sem guardar, vale so para esta vez }
+    end;
+  finally
+    F.Free;
+  end;
+end;
+
+function FindMultiCAD: string;
+var Home: string;
+  function Found(const S: string): Boolean;
+  begin
+    Result := (S <> '') and FileExists(S);
+    if Result then FindMultiCAD := ExpandFileName(S);
+  end;
+begin
+  Result := '';
+  Home := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)));
+  if Found(MultiCADExecutable) then Exit;
+  if Found(GetEnvironmentVariable('MNOTE_MULTICAD_EXE')) then Exit;
+  { instalado junto }
+  if Found(Home + MULTICAD_NAME) then Exit;
+  if Found(RememberedMultiCAD) then Exit;
+  { MNote2/src ou MNote2/bin, com o repositorio multicnc ao lado }
+  if Found(Home + SetDirSeparators('../../multicnc/bin/') + MULTICAD_NAME) then Exit;
+end;
+
 function MultiCADRun(const ScriptFile: string; out Report, ErrorText: string;
   out ErrorLine, ErrorColumn: Integer; AllowOverwrite: Boolean): Boolean;
 var Exe, Target, ResultFile, Temp, Captured: string;
@@ -141,12 +209,9 @@ begin
   try
     try
       if not FileExists(ScriptFile) then raise Exception.Create('Salve o script antes de executar.');
-      Exe := MultiCADExecutable;
-      if Exe='' then Exe := GetEnvironmentVariable('MNOTE_MULTICAD_EXE');
-      if Exe='' then Exe := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)))+
-        'multicad'{$IFDEF WINDOWS}+'.exe'{$ENDIF};
-      if not FileExists(Exe) then
-        raise Exception.Create('MultiCAD não encontrado. Configure MNOTE_MULTICAD_EXE com o executável.');
+      Exe := FindMultiCAD;
+      if Exe='' then
+        raise Exception.Create('MultiCAD não encontrado. Rode de novo e indique o programa.');
       Target:=ChangeFileExt(ExpandFileName(ScriptFile),'.mcad');
       if FileExists(Target) and not AllowOverwrite then
         raise Exception.Create('A peça já existe: '+Target+
@@ -160,6 +225,7 @@ begin
       F:=TStringList.Create; F.LoadFromFile(ResultFile); Report:=Report+F.Text;
       D:=GetJSON(F.Text);
       if not (D is TJSONObject) then raise Exception.Create('Relatório inválido.');
+      RememberMultiCAD(Exe);
       O:=TJSONObject(D);
       ErrorText:=O.Get('error','');
       ErrorLine:=O.Get('line',0); ErrorColumn:=O.Get('column',0);

@@ -115,6 +115,8 @@ type
 
     FHighlighter: TSynCustomHighlighter;
     FLanguageProfileID: string;
+    { tipo escolhido no menu Type; vazio usa a extensao }
+    FChosenLanguageID: string;
 
     FsynCompletion: TSynCompletion;
     FCompletionAggregator: TMNoteCompletionAggregator;
@@ -183,6 +185,10 @@ type
     procedure HandleEditorKeyPress(AKey: Char);
     function FindDefinitionAtCaret(out AFileName: string;
       out ALine: Integer): Boolean;
+    { O tipo escolhido pela pessoa vale mais que a extensao, tambem ao salvar }
+    procedure ChooseLanguage(const AProfileID: string);
+    function LanguageProfile: TMNoteLanguageProfile;
+    function IsMultiCADScript: Boolean;
 
     property ItemType: TTypeItem read FItemType write SetItemType;
     property syn: TSynEdit read Fsyn write SetSyn;
@@ -246,7 +252,7 @@ var
 begin
   FSynCompletion.ItemList.Clear;
   if (Fsyn = nil) or (FCompletionAggregator = nil) then Exit;
-  Profile := MNoteLanguages.FindByExtension(FileExt);
+  Profile := LanguageProfile;
   if Profile = nil then Exit;
   FullName := FileName;
   if DirName <> '' then
@@ -298,7 +304,7 @@ var
 begin
   FreeAndNil(FCompletionAggregator);
   FCompletionAggregator := TMNoteCompletionAggregator.Create;
-  Profile := MNoteLanguages.FindByExtension(FileExt);
+  Profile := LanguageProfile;
   if Profile = nil then Exit;
   Provider := TMNoteStaticCompletionProvider.Create(Profile.ID, 'linguagem',
     FPalavrasReservadas);
@@ -359,7 +365,7 @@ var
   SeparatorPosition: Integer;
 begin
   Result := '';
-  Profile := MNoteLanguages.FindByExtension(FileExt);
+  Profile := LanguageProfile;
   if Profile = nil then Exit;
   Token := TMNoteTokenParser.CurrentToken(CurrentTextBeforeCaret,
     Profile.TokenCharacters);
@@ -493,13 +499,36 @@ begin
   {$ENDIF}
 end;
 
+function TItem.LanguageProfile: TMNoteLanguageProfile;
+begin
+  Result := nil;
+  if FChosenLanguageID <> '' then
+    Result := MNoteLanguages.FindByID(FChosenLanguageID);
+  if Result = nil then
+    Result := MNoteLanguages.FindByExtension(FileExt);
+end;
+
+function TItem.IsMultiCADScript: Boolean;
+var
+  Profile: TMNoteLanguageProfile;
+begin
+  Profile := LanguageProfile;
+  Result := (Profile <> nil) and SameText(Profile.ID, 'multicad');
+end;
+
+procedure TItem.ChooseLanguage(const AProfileID: string);
+begin
+  FChosenLanguageID := AProfileID;
+  CheckTipoArquivo();
+end;
+
 procedure TItem.CheckTipoArquivo();
 var
   Profile: TMNoteLanguageProfile;
   EditorOptions: TSynEditorOptions;
 begin
   if Fsyn = nil then Exit;
-  Profile := MNoteLanguages.FindByExtension(FileExt);
+  Profile := LanguageProfile;
   if Profile = nil then
   begin
     Fsyn.Highlighter := nil;
@@ -745,7 +774,7 @@ begin
   Ftimer.Enabled := False;
   if (Fsyn = nil) or (not Fsyn.Focused) or FSynCompletion.IsActive then Exit;
   if (FSetMain <> nil) and (not FSetMain.CompletionAutoTrigger) then Exit;
-  Profile := MNoteLanguages.FindByExtension(FileExt);
+  Profile := LanguageProfile;
   if Profile = nil then Exit;
   TextBeforeCaret := CurrentTextBeforeCaret;
   Token := CurrentLeafToken;
@@ -1117,6 +1146,24 @@ begin
   end;
 end;
 
+{ Fora da pasta do MultiCAD, a pessoa indica uma vez onde ele esta }
+procedure ChooseMultiCAD;
+var
+  Dialog: TOpenDialog;
+begin
+  Dialog := TOpenDialog.Create(nil);
+  try
+    Dialog.Title := 'Onde está o MultiCAD?';
+    {$IFDEF WINDOWS}
+    Dialog.Filter := 'MultiCAD|multicad*.exe';
+    {$ENDIF}
+    Dialog.Options := Dialog.Options + [ofFileMustExist];
+    if Dialog.Execute then RememberMultiCAD(Dialog.FileName);
+  finally
+    Dialog.Free;
+  end;
+end;
+
 procedure TItem.Run();
 var
   Output: string = '';
@@ -1125,8 +1172,17 @@ var
   CADReport, ScriptFull, TargetMCad: string;
   AllowOverwrite: Boolean;
 begin
-  if SameText(FileExt, '.mcscript') then
+  if IsMultiCADScript then
   begin
+    { o MultiCAD so le estas extensoes }
+    if not SameText(FileExt, '.mcscript') and not SameText(FileExt, '.pas') then
+    begin
+      FError := True;
+      FFileError := 'Salve o script como .mcscript ou .pas para executar no MultiCAD.';
+      if FResultado <> nil then FResultado.Lines.Text := FFileError;
+      Exit;
+    end;
+    if FindMultiCAD = '' then ChooseMultiCAD;
     ScriptFull := IncludeTrailingPathDelimiter(DirName)+FileName;
     TargetMCad := ChangeFileExt(ExpandFileName(ScriptFull), '.mcad');
     AllowOverwrite := False;

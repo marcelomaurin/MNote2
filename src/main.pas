@@ -108,6 +108,8 @@ type
     mnclean: TMenuItem;
     mninstall: TMenuItem;
     mnPHP: TMenuItem;
+    mnMultiCADScript: TMenuItem;
+    mnRunMultiCAD: TMenuItem;
     pnResult: TPanel;
     pmResult: TPopupMenu;
     Separator1: TMenuItem;
@@ -260,6 +262,8 @@ type
     procedure mnFixarClick(Sender: TObject);
     procedure mnLazarusClick(Sender: TObject);
     procedure mnAssociarClick(Sender: TObject);
+    procedure mnRunMultiCADClick(Sender: TObject);
+    procedure popSysEditPopup(Sender: TObject);
     procedure mnfontClick(Sender: TObject);
     procedure mnPythonClick(Sender: TObject);
     procedure mnScriptClick(Sender: TObject);
@@ -1011,7 +1015,7 @@ var
 begin
   Result := False;
   if (FConsoleRunner = nil) or (AItem = nil) or (AArquivo = '') then Exit;
-  if SameText(AItem.FileExt, '.mcscript') then Exit;
+  if AItem.IsMultiCADScript then Exit;
   Python := AForcarPython or (AItem.ItemType = ti_PY);
   if Python then
   begin
@@ -1300,7 +1304,8 @@ begin
   if Item.DirName <> '' then
     FullName := IncludeTrailingPathDelimiter(Item.DirName) + Item.FileName;
   if FIDEShell <> nil then
-    FIDEShell.SetActiveEditor(Item.syn, FullName, ProjectName);
+    FIDEShell.SetActiveEditor(Item.syn, FullName, ProjectName,
+      Item.LanguageProfile.Name);
   if FSearchPanel <> nil then
     FSearchPanel.SetActiveEditor(Item.syn, FullName);
   if FSolutionExplorer <> nil then FSolutionExplorer.SelectFile(FullName);
@@ -1315,7 +1320,9 @@ begin
   if (FLanguageToolbar = nil) or (pgMain.ActivePage = nil) or
     (pgMain.ActivePage.Tag = 0) then Exit;
   PageItem := TItem(pgMain.ActivePage.Tag);
-  Profile := MNoteLanguages.FindByExtension(PageItem.FileExt);
+  Profile := PageItem.LanguageProfile;
+  if (FThemeService <> nil) and (PageItem.syn <> nil) then
+    TMNoteThemeApplier.Apply(PageItem.syn, FThemeService.Current);
   FLanguageToolbar.SetProfile(Profile);
   RefreshPropertiesInspector;
 end;
@@ -2775,7 +2782,7 @@ var
 begin
   if pgMain.ActivePage = nil then Exit;
   PageItem := TItem(pgMain.ActivePage.Tag);
-  Profile := MNoteLanguages.FindByExtension(PageItem.FileExt);
+  Profile := PageItem.LanguageProfile;
   if (Profile = nil) or (Profile.LineComment = '') then
   begin
     MessageHint('A linguagem atual não possui comentário de linha.');
@@ -2891,7 +2898,7 @@ begin
     EndLine := PageItem.syn.Lines.Count;
   end;
   CADInstructions := '';
-  if SameText(PageItem.FileExt, '.mcscript') then
+  if PageItem.IsMultiCADScript then
     CADInstructions := MultiCADAIInstructions;
   Estimate := MNoteAI.EstimateContext(CodeText + CADInstructions);
   meDialog.Lines.Text := Format('%s â€” estimativa: %d tokens + %d de margem; limite %d; %s',
@@ -2900,7 +2907,7 @@ begin
   if Estimate.ExceedsLimit and
     (not ShowConfirm('O contexto estimado excede o limite configurado. Continuar?')) then
     Exit;
-  LanguageName := MNoteLanguages.FindByExtension(PageItem.FileExt).Name;
+  LanguageName := PageItem.LanguageProfile.Name;
   RelativeName := '(não salvo)';
   FullName := IncludeTrailingPathDelimiter(PageItem.DirName) + PageItem.FileName;
   if GetProjectSearchFolder(ProjectRoot) then
@@ -3072,7 +3079,7 @@ begin
     '{"kind":"exact_replace|line_range|new_file","file":"relativo",' +
     '"expected_text":"obrigatório para replace/linha","new_text":"",' +
     '"expected_count":1,"start_line":1,"end_line":1,"content":"novo arquivo"}]}');
-  if SameText(PageItem.FileExt, '.mcscript') then
+  if PageItem.IsMultiCADScript then
     FAIProposalDeveloperMessage := FAIProposalDeveloperMessage + LineEnding + MultiCADAIInstructions;
   FPendingAIQuestion := 'Propor correção com IA para ' + RelativeName;
   FPendingAIInputWasVoice := False;
@@ -6867,6 +6874,19 @@ procedure TfrmMNote.mnAssociarClick(Sender: TObject);
 begin
 end;
 
+{ O mesmo que F5. O MultiCAD aberto mostra a peca; fechado, ele e aberto. }
+procedure TfrmMNote.mnRunMultiCADClick(Sender: TObject);
+begin
+  ExecuteCommand('project.run', Sender);
+end;
+
+procedure TfrmMNote.popSysEditPopup(Sender: TObject);
+begin
+  mnRunMultiCAD.Enabled := (pgMain.ActivePage <> nil) and
+    (pgMain.ActivePage.Tag <> 0) and
+    TItem(pgMain.ActivePage.Tag).IsMultiCADScript;
+end;
+
 procedure TfrmMNote.MudaTodasaFontes();
 var
    item : TItem;
@@ -7257,7 +7277,7 @@ begin
           PutProp(vlLocal, 'Arquivo', tb.Caption);
         PutProp(vlLocal, 'Diretório', ExtractFileDir(item.Nome));
 
-        Profile := MNoteLanguages.FindByExtension(ExtractFileExt(item.Nome));
+        Profile := item.LanguageProfile;
         if Profile <> nil then
           LangName := Profile.Name
         else
@@ -7650,6 +7670,11 @@ begin
     SaveDialog1.InitialDir := ExtractFilePath(item.FileName)
   else
     SaveDialog1.InitialDir := ExtractFilePath(Application.ExeName);
+
+  if item.IsMultiCADScript then
+    SaveDialog1.DefaultExt := '.mcscript'
+  else
+    SaveDialog1.DefaultExt := '';
 
   if SaveDialog1.Execute then
   begin
